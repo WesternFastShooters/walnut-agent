@@ -583,7 +583,7 @@ class PhoneBridgeServer private constructor(
                 writeJson(output, 200, sb.cleanupWorkspace(workspaceKey))
             }
 
-            req.method == "GET" && req.path == "/background/status" -> {
+            req.method == "GET" && req.path == "/health" -> {
                 val phoneEnv = env
                 val bg = phoneEnv?.backgroundStatus().orEmpty()
                 val body = JSONObject().apply {
@@ -599,7 +599,7 @@ class PhoneBridgeServer private constructor(
                 writeJson(output, 200, body)
             }
 
-            req.method == "GET" && req.path == "/health" -> {
+            req.method == "GET" && req.path == "/background/status" -> {
                 val phoneEnv = requirePhoneEnv()
                 val bg = phoneEnv.backgroundStatus()
                 val sh = phoneEnv.shellStatus()
