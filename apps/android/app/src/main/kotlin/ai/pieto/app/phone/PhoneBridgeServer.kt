@@ -55,6 +55,11 @@ class PhoneBridgeServer private constructor(
 
     /** Internal constructor for JVM unit tests exercising sandbox HTTP routes over real loopback HTTP. */
     internal constructor(sandboxEnv: PietoSandboxEnv) : this(null, null, PietoPreviewTap.shared, sandboxEnv, Unit)
+
+    init {
+        // 首次构造即开始监听亮屏/解锁事件；拿不到 context（JVM 单测）时静默降级
+        context?.let { PietoDeviceStateTracker.attach(it) }
+    }
     companion object {
         private const val TAG = "PietoPhoneBridge"
         private const val MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -578,7 +583,7 @@ class PhoneBridgeServer private constructor(
                 writeJson(output, 200, sb.cleanupWorkspace(workspaceKey))
             }
 
-            req.method == "GET" && req.path == "/health" -> {
+            req.method == "GET" && req.path == "/background/status" -> {
                 val phoneEnv = env
                 val bg = phoneEnv?.backgroundStatus().orEmpty()
                 val body = JSONObject().apply {
@@ -594,7 +599,7 @@ class PhoneBridgeServer private constructor(
                 writeJson(output, 200, body)
             }
 
-            req.method == "GET" && req.path == "/background/status" -> {
+            req.method == "GET" && req.path == "/health" -> {
                 val phoneEnv = requirePhoneEnv()
                 val bg = phoneEnv.backgroundStatus()
                 val sh = phoneEnv.shellStatus()
@@ -606,6 +611,31 @@ class PhoneBridgeServer private constructor(
                     put("shell", valueToJson(sh))
                 }
                 writeJson(output, 200, body)
+            }
+
+            // 夜间自进化调度用：只读快照，不触发任何手机操作
+            req.method == "GET" && req.path == "/device-state" -> {
+                val ctx = context
+                if (ctx == null) {
+                    writeJson(
+                        output,
+                        200,
+                        JSONObject()
+                            .put("ok", true)
+                            .put("degraded", true)
+                            .put("charging", false)
+                            .put("screenOn", true)
+                            .put("network", false)
+                            .put("lastInteractionAt", JSONObject.NULL),
+                    )
+                } else {
+                    val state = PietoDeviceStateTracker.snapshot(ctx)
+                    val body = JSONObject()
+                    for ((key, value) in state) {
+                        body.put(key, value ?: JSONObject.NULL)
+                    }
+                    writeJson(output, 200, body)
+                }
             }
 
             req.method == "GET" && req.path == "/state" -> {
@@ -678,6 +708,7 @@ class PhoneBridgeServer private constructor(
 
             req.method == "POST" && req.path == "/confirm" -> {
                 val phoneEnv = requirePhoneEnv()
+                PietoDeviceStateTracker.markInteraction()
                 val json = parseJsonBody(req.body)
                 val taskId = json.optString("taskId", "").trim().ifEmpty { null }
                 val promptId = json.optString("promptId", "").trim().ifEmpty { null }
@@ -689,6 +720,7 @@ class PhoneBridgeServer private constructor(
 
             req.method == "POST" && req.path == "/resume" -> {
                 val phoneEnv = requirePhoneEnv()
+                PietoDeviceStateTracker.markInteraction()
                 val json = parseJsonBody(req.body)
                 val taskId = json.optString("taskId", "").trim().ifEmpty { null }
                 val note = json.optString("note", "").trim()
@@ -698,6 +730,7 @@ class PhoneBridgeServer private constructor(
 
             req.method == "POST" && req.path == "/stop" -> {
                 val phoneEnv = requirePhoneEnv()
+                PietoDeviceStateTracker.markInteraction()
                 val json = parseJsonBody(req.body)
                 val taskId = json.optString("taskId", "").trim()
                 val reason = json.optString("reason", "user_stop").trim()
