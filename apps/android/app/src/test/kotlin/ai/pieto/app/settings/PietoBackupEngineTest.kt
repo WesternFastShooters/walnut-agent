@@ -1,0 +1,175 @@
+package ai.pieto.app.settings
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class PietoBackupEngineTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private fun File.writeFile(rel: String, text: String): File =
+        File(this, rel).also {
+            it.parentFile?.mkdirs()
+            it.writeText(text, Charsets.UTF_8)
+        }
+
+    private fun File.writeBytesFile(rel: String, bytes: ByteArray): File =
+        File(this, rel).also {
+            it.parentFile?.mkdirs()
+            it.writeBytes(bytes)
+        }
+
+    @Test
+    fun roundTripExportsAndRestoresDataPrefsAndLanguage() {
+        val srcData = tmp.newFolder("src-data")
+        val srcPrefs = tmp.newFolder("src-prefs")
+
+        val fakeDbBytes = byteArrayOf(0x53, 0x51, 0x4C, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6F, 0x72, 0x6D, 0x61, 0x74)
+        srcData.writeBytesFile("pieto.db", fakeDbBytes)
+        srcData.writeFile("attachments/note.txt", "hello pieto backup")
+        srcPrefs.writeFile(
+            "pieto_runtime_config.xml",
+            """<map><string name="deepseek_api_key">sk-test-12345</string></map>""",
+        )
+        srcPrefs.writeFile(
+            "pieto_ui_prefs.xml",
+            """<map><string name="theme_mode">Light</string><string name="theme_accent">Emerald</string></map>""",
+        )
+
+        val srcEngine = PietoBackupEngine(
+            dataDir = srcData,
+            sharedPrefsDir = srcPrefs,
+            clock = { 1_700_000_000_000L },
+            appVersionName = "0.1.0",
+            appVersionCode = 1L,
+            readAppLanguage = { "zh-Hant" },
+        )
+
+        val out = ByteArrayOutputStream()
+        val exported = srcEngine.export(out)
+        val zipBytes = out.toByteArray()
+
+        assertEquals(1, exported.formatVersion)
+        assertEquals("ai.pieto.app", exported.appId)
+        assertEquals("zh-Hant", exported.appLanguageTag)
+        assertTrue(exported.entries.contains("data/pieto.db"))
+        assertTrue(exported.entries.contains("data/attachments/note.txt"))
+        assertTrue(exported.entries.contains("shared_prefs/pieto_runtime_config.xml"))
+        assertTrue(exported.entries.contains("shared_prefs/pieto_ui_prefs.xml"))
+
+        val dstData = tmp.newFolder("dst-data")
+        val dstPrefs = tmp.newFolder("dst-prefs")
+        var restoredLang: String? = null
+        var afterImportCalled = false
+
+        val dstEngine = PietoBackupEngine(
+            dataDir = dstData,
+            sharedPrefsDir = dstPrefs,
+            applyAppLanguage = { restoredLang = it },
+            afterImport = { afterImportCalled = true },
+        )
+
+        val inspected = dstEngine.inspect(ByteArrayInputStream(zipBytes))
+        assertEquals(exported.entries, inspected.entries)
+        assertFalse(dstEngine.hasExistingData())
+
+        val imported = dstEngine.import(ByteArrayInputStream(zipBytes), replace = false)
+        assertEquals(exported.entries, imported.entries)
+        assertEquals("zh-Hant", restoredLang)
+        assertTrue(afterImportCalled)
+        assertArrayEquals(fakeDbBytes, File(dstData, "pieto.db").readBytes())
+        assertEquals("hello pieto backup", File(dstData, "attachments/note.txt").readText())
+        assertTrue(File(dstPrefs, "pieto_runtime_config.xml").readText().contains("sk-test-12345"))
+        assertTrue(File(dstPrefs, "pieto_ui_prefs.xml").readText().contains("Emerald"))
+    }
+
+    @Test
+    fun replaceDeletesStaleDataAndNonReplaceRefusesOverwrite() {
+        val srcData = tmp.newFolder("src2-data")
+        val srcPrefs = tmp.newFolder("src2-prefs")
+        srcData.writeFile("fresh.txt", "new-content")
+        srcPrefs.writeFile("pieto_ui_prefs.xml", """<map><string name="theme_mode">Dark</string></map>""")
+
+        val out = ByteArrayOutputStream()
+        PietoBackupEngine(srcData, srcPrefs, appVersionName = "0.1.0", appVersionCode = 1L).export(out)
+        val zipBytes = out.toByteArray()
+
+        val dstData = tmp.newFolder("dst2-data")
+        val dstPrefs = tmp.newFolder("dst2-prefs")
+        dstData.writeFile("stale.db-wal", "old-wal")
+        dstPrefs.writeFile("stale_old.xml", "<map/>")
+
+        val dstEngine = PietoBackupEngine(dstData, dstPrefs)
+        assertTrue(dstEngine.hasExistingData())
+
+        try {
+            dstEngine.import(ByteArrayInputStream(zipBytes), replace = false)
+            fail("Expected BackupException when replace=false and existing data present")
+        } catch (_: BackupException) {
+            // expected
+        }
+        assertTrue(File(dstData, "stale.db-wal").exists())
+
+        dstEngine.import(ByteArrayInputStream(zipBytes), replace = true)
+        assertFalse(File(dstData, "stale.db-wal").exists())
+        assertFalse(File(dstPrefs, "stale_old.xml").exists())
+        assertEquals("new-content", File(dstData, "fresh.txt").readText())
+    }
+
+    @Test
+    fun rejectsZipSlipAndInvalidArchiveWithoutModifyingDisk() {
+        val dstData = tmp.newFolder("dst3-data")
+        val dstPrefs = tmp.newFolder("dst3-prefs")
+        dstData.writeFile("keep.txt", "untouched")
+
+        val badZip = ByteArrayOutputStream().also { baos ->
+            ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(ZipEntry("data/../../evil.txt"))
+                zos.write("pwn".toByteArray())
+                zos.closeEntry()
+            }
+        }.toByteArray()
+
+        val engine = PietoBackupEngine(dstData, dstPrefs)
+        try {
+            engine.import(ByteArrayInputStream(badZip), replace = true)
+            fail("Expected BackupException for zip-slip entry")
+        } catch (_: BackupException) {
+            // expected
+        }
+        assertEquals("untouched", File(dstData, "keep.txt").readText())
+    }
+
+    @Test
+    fun rejectsMissingManifestAndWrongAppId() {
+        val dstData = tmp.newFolder("dst4-data")
+        val dstPrefs = tmp.newFolder("dst4-prefs")
+        val engine = PietoBackupEngine(dstData, dstPrefs)
+
+        val wrongAppZip = ByteArrayOutputStream().also { baos ->
+            ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(ZipEntry("manifest.json"))
+                zos.write("""{"formatVersion":1,"appId":"com.other.app","entries":[]}""".toByteArray())
+                zos.closeEntry()
+            }
+        }.toByteArray()
+
+        try {
+            engine.inspect(ByteArrayInputStream(wrongAppZip))
+            fail("Expected BackupException for foreign appId")
+        } catch (_: BackupException) {
+            // expected
+        }
+    }
+}

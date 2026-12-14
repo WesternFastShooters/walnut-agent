@@ -1,0 +1,548 @@
+package ai.pieto.app.ui.chat
+
+import ai.pieto.app.ui.components.IconKind
+import ai.pieto.app.ui.components.PietoIcon
+import ai.pieto.app.ui.theme.LocalPietoColors
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+
+private sealed class MdBlock {
+    data class Heading(val level: Int, val text: String) : MdBlock()
+    data class Paragraph(val text: String) : MdBlock()
+    data class CodeFence(val language: String, val code: String) : MdBlock()
+    data class BlockQuote(val text: String) : MdBlock()
+    data class BulletList(val items: List<MdListItem>) : MdBlock()
+    data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock()
+    data object Divider : MdBlock()
+}
+
+private data class MdListItem(
+    val marker: String,
+    val text: String,
+    val checked: Boolean? = null,
+)
+
+private val HEADING_REGEX = Regex("^(#{1,6})\\s+(.+)$")
+private val DIVIDER_REGEX = Regex("^(\\s*[-*_]\\s*){3,}$")
+private val TASK_ITEM_REGEX = Regex("^\\s*[-*+]\\s+\\[([ xX])]\\s+(.*)$")
+private val UNORDERED_ITEM_REGEX = Regex("^\\s*[-*+•]\\s+(.*)$")
+private val ORDERED_ITEM_REGEX = Regex("^\\s*(\\d+\\.)\\s+(.*)$")
+private val TABLE_SEP_REGEX = Regex("^\\|?(\\s*:?-+:?\\s*\\|)+\\s*:?-+:?\\s*\\|?$")
+
+private fun splitTableCells(line: String): List<String> {
+    var trimmed = line.trim()
+    if (trimmed.startsWith("|")) trimmed = trimmed.substring(1)
+    if (trimmed.endsWith("|")) trimmed = trimmed.substring(0, trimmed.length - 1)
+    return trimmed.split("|").map { it.trim() }
+}
+
+private fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
+    val lines = markdown.replace("\r\n", "\n").split("\n")
+    val blocks = mutableListOf<MdBlock>()
+    var i = 0
+    val n = lines.size
+
+    while (i < n) {
+        val raw = lines[i]
+        val trimmed = raw.trim()
+
+        if (trimmed.isEmpty()) {
+            i++
+            continue
+        }
+
+        // 1. Fenced code block (```lang ... ```)
+        if (trimmed.startsWith("```")) {
+            val lang = trimmed.removePrefix("```").trim()
+            i++
+            val buf = StringBuilder()
+            while (i < n && !lines[i].trim().startsWith("```")) {
+                if (buf.isNotEmpty()) buf.append('\n')
+                buf.append(lines[i])
+                i++
+            }
+            if (i < n) i++ // consume closing ```
+            blocks.add(MdBlock.CodeFence(language = lang, code = buf.toString()))
+            continue
+        }
+
+        // 2. Divider (--- / *** / ___)
+        if (DIVIDER_REGEX.matches(trimmed)) {
+            blocks.add(MdBlock.Divider)
+            i++
+            continue
+        }
+
+        // 3. Heading (# .. ######)
+        val headingMatch = HEADING_REGEX.matchEntire(trimmed)
+        if (headingMatch != null) {
+            blocks.add(MdBlock.Heading(headingMatch.groupValues[1].length, headingMatch.groupValues[2].trim()))
+            i++
+            continue
+        }
+
+        // 4. Table (header | sep | rows)
+        if (trimmed.contains("|") && i + 1 < n && TABLE_SEP_REGEX.matches(lines[i + 1].trim())) {
+            val headers = splitTableCells(trimmed)
+            i += 2
+            val rows = mutableListOf<List<String>>()
+            while (i < n) {
+                val rLine = lines[i].trim()
+                if (rLine.isEmpty() || !rLine.contains("|")) break
+                rows.add(splitTableCells(rLine))
+                i++
+            }
+            blocks.add(MdBlock.Table(headers = headers, rows = rows))
+            continue
+        }
+
+        // 5. Blockquote (> ...)
+        if (trimmed.startsWith(">")) {
+            val qLines = mutableListOf<String>()
+            while (i < n && lines[i].trim().startsWith(">")) {
+                qLines.add(lines[i].trim().removePrefix(">").trimStart())
+                i++
+            }
+            blocks.add(MdBlock.BlockQuote(qLines.joinToString("\n")))
+            continue
+        }
+
+        // 6. Lists (task checklist / unordered / ordered)
+        if (TASK_ITEM_REGEX.matches(raw) || UNORDERED_ITEM_REGEX.matches(raw) || ORDERED_ITEM_REGEX.matches(raw)) {
+            val items = mutableListOf<MdListItem>()
+            while (i < n) {
+                val line = lines[i]
+                val taskM = TASK_ITEM_REGEX.matchEntire(line)
+                val ulM = if (taskM == null) UNORDERED_ITEM_REGEX.matchEntire(line) else null
+                val olM = if (taskM == null && ulM == null) ORDERED_ITEM_REGEX.matchEntire(line) else null
+                when {
+                    taskM != null -> {
+                        val isChecked = taskM.groupValues[1].equals("x", ignoreCase = true)
+                        items.add(MdListItem(marker = "", text = taskM.groupValues[2], checked = isChecked))
+                        i++
+                    }
+                    ulM != null -> {
+                        items.add(MdListItem(marker = "•", text = ulM.groupValues[1], checked = null))
+                        i++
+                    }
+                    olM != null -> {
+                        items.add(MdListItem(marker = olM.groupValues[1], text = olM.groupValues[2], checked = null))
+                        i++
+                    }
+                    else -> break
+                }
+            }
+            blocks.add(MdBlock.BulletList(items))
+            continue
+        }
+
+        // 7. Paragraph
+        val pLines = mutableListOf<String>()
+        while (i < n) {
+            val l = lines[i]
+            val lt = l.trim()
+            if (lt.isEmpty()) break
+            if (lt.startsWith("```") || lt.startsWith(">") || HEADING_REGEX.matches(lt) || DIVIDER_REGEX.matches(lt)) break
+            if (TASK_ITEM_REGEX.matches(l) || UNORDERED_ITEM_REGEX.matches(l) || ORDERED_ITEM_REGEX.matches(l)) break
+            if (lt.contains("|") && i + 1 < n && TABLE_SEP_REGEX.matches(lines[i + 1].trim())) break
+            pLines.add(l)
+            i++
+        }
+        if (pLines.isNotEmpty()) {
+            blocks.add(MdBlock.Paragraph(pLines.joinToString("\n")))
+        } else {
+            i++
+        }
+    }
+    return blocks
+}
+
+private val INLINE_TOKEN_REGEX = Regex(
+    """(`[^`\n]+`)|(\[([^\]\n]+)\]\((https?://[^\s)]+)\))|(\*\*\*([^*\n]+)\*\*\*)|(\*\*([^*\n]+)\*\*)|(__([^_\n]+)__)|(~~([^~\n]+)~~)|(\*([^*\n]+)\*)|(https?://[^\s<>"')\]\u3000-\u303F\uFF00-\uFFEF]+)""",
+)
+
+private fun parseInlineMarkdown(
+    text: String,
+    linkColor: Color,
+    inlineCodeBg: Color,
+    inlineCodeColor: Color,
+): AnnotatedString {
+    return buildAnnotatedString {
+        var cursor = 0
+        for (match in INLINE_TOKEN_REGEX.findAll(text)) {
+            val range = match.range
+            if (range.first > cursor) {
+                append(text.substring(cursor, range.first))
+            }
+
+            val codeGroup = match.groups[1]?.value
+            val mdLinkLabel = match.groups[3]?.value
+            val mdLinkUrl = match.groups[4]?.value
+            val boldItalic = match.groups[6]?.value
+            val boldStar = match.groups[8]?.value
+            val boldUnder = match.groups[10]?.value
+            val strike = match.groups[12]?.value
+            val italic = match.groups[14]?.value
+            val bareUrl = match.groups[15]?.value
+
+            when {
+                codeGroup != null -> {
+                    val inner = codeGroup.removePrefix("`").removeSuffix("`")
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            color = inlineCodeColor,
+                            background = inlineCodeBg,
+                        ),
+                    ) {
+                        append(" $inner ")
+                    }
+                }
+                mdLinkLabel != null && mdLinkUrl != null -> {
+                    withLink(
+                        LinkAnnotation.Url(
+                            url = mdLinkUrl,
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = linkColor,
+                                    textDecoration = TextDecoration.Underline,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                            ),
+                        ),
+                    ) {
+                        append(mdLinkLabel)
+                    }
+                }
+                boldItalic != null -> {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
+                        append(boldItalic)
+                    }
+                }
+                boldStar != null -> {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Color.White)) {
+                        append(boldStar)
+                    }
+                }
+                boldUnder != null -> {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Color.White)) {
+                        append(boldUnder)
+                    }
+                }
+                strike != null -> {
+                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = Color(0xFF9096A4))) {
+                        append(strike)
+                    }
+                }
+                italic != null -> {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        append(italic)
+                    }
+                }
+                bareUrl != null -> {
+                    withLink(
+                        LinkAnnotation.Url(
+                            url = bareUrl,
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = linkColor,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
+                            ),
+                        ),
+                    ) {
+                        append(bareUrl)
+                    }
+                }
+                else -> append(match.value)
+            }
+
+            cursor = range.last + 1
+        }
+        if (cursor < text.length) {
+            append(text.substring(cursor))
+        }
+    }
+}
+
+/**
+ * 完整纯 Compose Markdown 渲染组件：
+ * - 支持 H1–H6、段落、加粗/斜体/删除线/行内代码/可点击链接、无序/有序/任务清单、引用块、分割线、横向可滚表格；
+ * - 围栏代码块自动分发：
+ *   - `mermaid` -> [MermaidBubbleCard]
+ *   - `html` / `html-widget` / `generative-ui` -> [HtmlWidgetBubbleCard]
+ *   - 其他语言 -> [CodeHighlighterBlock]
+ */
+@Composable
+fun MarkdownBubbleText(
+    markdown: String,
+    textColor: Color = LocalPietoColors.current.textBubble,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPietoColors.current
+    val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val linkColor = c.blueHighlight
+    val inlineCodeBg = Color(0xFF151820)
+    val inlineCodeFg = Color(0xFF9CD1FF)
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        blocks.forEach { block ->
+            when (block) {
+                is MdBlock.Heading -> {
+                    val (size, weight) = when (block.level) {
+                        1 -> 18.sp to FontWeight.Bold
+                        2 -> 16.5.sp to FontWeight.SemiBold
+                        3 -> 15.5.sp to FontWeight.SemiBold
+                        else -> 14.5.sp to FontWeight.SemiBold
+                    }
+                    val annotated = remember(block.text, linkColor) {
+                        parseInlineMarkdown(block.text, linkColor, inlineCodeBg, inlineCodeFg)
+                    }
+                    Text(
+                        text = annotated,
+                        color = Color.White,
+                        fontSize = size,
+                        lineHeight = (size.value + 7f).sp,
+                        fontWeight = weight,
+                        modifier = Modifier.padding(top = if (block.level <= 2) 2.dp else 0.dp),
+                    )
+                }
+
+                is MdBlock.Paragraph -> {
+                    val annotated = remember(block.text, linkColor) {
+                        parseInlineMarkdown(block.text, linkColor, inlineCodeBg, inlineCodeFg)
+                    }
+                    Text(
+                        text = annotated,
+                        color = textColor,
+                        fontSize = 15.sp,
+                        lineHeight = 23.sp,
+                    )
+                }
+
+                is MdBlock.Divider -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                            .height(1.dp)
+                            .background(Color(0xFF333742)),
+                    )
+                }
+
+                is MdBlock.BlockQuote -> {
+                    val annotated = remember(block.text, linkColor) {
+                        parseInlineMarkdown(block.text, linkColor, inlineCodeBg, inlineCodeFg)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF1A1D24)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .fillMaxHeight()
+                                .background(c.accent.light.copy(alpha = 0.8f)),
+                        )
+                        Text(
+                            text = annotated,
+                            color = Color(0xFFC8CDD8),
+                            fontSize = 14.sp,
+                            lineHeight = 21.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+
+                is MdBlock.BulletList -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        block.items.forEach { item ->
+                            val annotated = remember(item.text, linkColor) {
+                                parseInlineMarkdown(item.text, linkColor, inlineCodeBg, inlineCodeFg)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                if (item.checked != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 4.dp)
+                                            .size(15.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(if (item.checked) c.emerald.copy(alpha = 0.22f) else Color.Transparent)
+                                            .border(
+                                                1.2.dp,
+                                                if (item.checked) c.emerald else Color(0xFF5A6170),
+                                                RoundedCornerShape(4.dp),
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (item.checked) {
+                                            PietoIcon(IconKind.Check, tint = c.emerald, size = 10.dp, strokeWidth = 2.dp)
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = item.marker,
+                                        color = c.accent.light,
+                                        fontSize = 14.5.sp,
+                                        lineHeight = 22.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                                Text(
+                                    text = annotated,
+                                    color = if (item.checked == true) Color(0xFF9399A8) else textColor,
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 22.sp,
+                                    textDecoration = if (item.checked == true) TextDecoration.LineThrough else TextDecoration.None,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                is MdBlock.Table -> {
+                    MarkdownTableView(
+                        headers = block.headers,
+                        rows = block.rows,
+                        linkColor = linkColor,
+                        inlineCodeBg = inlineCodeBg,
+                        inlineCodeFg = inlineCodeFg,
+                    )
+                }
+
+                is MdBlock.CodeFence -> {
+                    val lang = block.language.trim().lowercase(Locale.ROOT)
+                    when (lang) {
+                        "mermaid" -> MermaidBubbleCard(code = block.code)
+                        "html", "html-widget", "generative-ui" -> HtmlWidgetBubbleCard(htmlCode = block.code)
+                        else -> CodeHighlighterBlock(code = block.code, language = block.language)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownTableView(
+    headers: List<String>,
+    rows: List<List<String>>,
+    linkColor: Color,
+    inlineCodeBg: Color,
+    inlineCodeFg: Color,
+) {
+    val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0)
+    if (colCount <= 0) return
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF14171D))
+            .border(1.dp, Color(0xFF282D38), RoundedCornerShape(12.dp))
+            .horizontalScroll(rememberScrollState()),
+    ) {
+        Column {
+            // Header row
+            Row(
+                modifier = Modifier
+                    .background(Color(0xFF1D222C))
+                    .padding(vertical = 8.dp),
+            ) {
+                for (col in 0 until colCount) {
+                    val cellText = headers.getOrElse(col) { "" }
+                    val annotated = remember(cellText, linkColor) {
+                        parseInlineMarkdown(cellText, linkColor, inlineCodeBg, inlineCodeFg)
+                    }
+                    Text(
+                        text = annotated,
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .widthIn(min = 84.dp, max = 180.dp)
+                            .padding(horizontal = 10.dp),
+                    )
+                }
+            }
+
+            rows.forEachIndexed { rowIdx, row ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.8.dp)
+                        .background(Color(0xFF272C37)),
+                )
+                Row(
+                    modifier = Modifier
+                        .background(if (rowIdx % 2 == 1) Color(0xFF171A22) else Color.Transparent)
+                        .padding(vertical = 7.dp),
+                ) {
+                    for (col in 0 until colCount) {
+                        val cellText = row.getOrElse(col) { "" }
+                        val annotated = remember(cellText, linkColor) {
+                            parseInlineMarkdown(cellText, linkColor, inlineCodeBg, inlineCodeFg)
+                        }
+                        Text(
+                            text = annotated,
+                            color = Color(0xFFDCE1EC),
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier
+                                .widthIn(min = 84.dp, max = 180.dp)
+                                .padding(horizontal = 10.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

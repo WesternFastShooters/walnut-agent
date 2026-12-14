@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">撇脫</string>
+    <string name="phone_a11y_service_description">允許撇脫（Pieto）在背景安全讀取螢幕與執行受控操作，涉及付款、刪除等敏感動作需經你確認。</string>
+</resources>

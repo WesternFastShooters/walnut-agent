@@ -1,0 +1,15 @@
+{
+  "name": "pieto-workspace",
+  "private": true,
+  "description": "撇脱 (Pieto) — 活不沾身：基于深度剪裁版 DeepSeek Harness 的 7x24 主动式个人多端 Super-Agent",
+  "scripts": {
+    "build": "pnpm --dir deepseek-harness run build",
+    "typecheck": "pnpm --dir deepseek-harness run typecheck",
+    "test": "pnpm --dir deepseek-harness --filter @pieto/engine run test",
+    "start": "pnpm --dir deepseek-harness --filter @pieto/engine run start",
+    "bundle:android": "python3 deepseek-harness/packages/pieto-engine/scripts/bundle-android-runtime.py"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}
