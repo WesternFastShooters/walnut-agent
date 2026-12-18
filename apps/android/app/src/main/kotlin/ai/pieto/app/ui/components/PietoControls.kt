@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -206,6 +207,8 @@ fun BubbleContextMenuOverlay(
     alignEnd: Boolean,
     actions: List<BubbleContextAction>,
     onDismiss: () -> Unit,
+    topInset: Dp = 0.dp,
+    bottomInset: Dp = 0.dp,
 ) {
     if (actions.isEmpty()) return
     val c = LocalPietoColors.current
@@ -244,8 +247,9 @@ fun BubbleContextMenuOverlay(
                     val menuW = placeable.width
                     val menuH = placeable.height
                     val maxX = (containerW - edgeMarginPx - menuW).coerceAtLeast(edgeMarginPx)
-                    val minY = safeTopPx
-                    val maxY = (containerH - safeBottomPx - menuH).coerceAtLeast(minY)
+                    val minY = safeTopPx + with(density) { topInset.roundToPx() }
+                    val maxBottomY = containerH - safeBottomPx - with(density) { bottomInset.roundToPx() }
+                    val maxY = (maxBottomY - menuH).coerceAtLeast(minY)
 
                     val (x, y) = when {
                         touchOffset != null -> {
@@ -256,8 +260,14 @@ fun BubbleContextMenuOverlay(
                             val belowY = (localY + fingerGapPx).roundToInt()
                             val chosenY = when {
                                 aboveY >= minY -> aboveY
-                                belowY + menuH <= containerH - safeBottomPx -> belowY
-                                else -> (localY - menuH / 2f).roundToInt().coerceIn(minY, maxY)
+                                belowY + menuH <= maxBottomY -> belowY
+                                else -> {
+                                    // Neither side fits: place on the roomier side and keep it inside bounds.
+                                    val spaceAbove = localY - fingerGapPx - minY
+                                    val spaceBelow = maxBottomY - (localY + fingerGapPx)
+                                    if (spaceAbove >= spaceBelow) aboveY.coerceIn(minY, maxY)
+                                    else belowY.coerceIn(minY, maxY)
+                                }
                             }
                             clampedX to chosenY
                         }
@@ -276,16 +286,16 @@ fun BubbleContextMenuOverlay(
                             val belowY = (localBottom + fingerGapPx).roundToInt()
                             val chosenY = when {
                                 aboveY >= minY -> aboveY
-                                belowY + menuH <= containerH - safeBottomPx -> belowY
+                                belowY + menuH <= maxBottomY -> belowY
                                 else -> {
                                     val visibleTop = localTop.coerceAtLeast(minY.toFloat())
-                                    val visibleBottom = localBottom.coerceAtMost((containerH - safeBottomPx).toFloat())
+                                    val visibleBottom = localBottom.coerceAtMost(maxBottomY.toFloat())
                                     ((visibleTop + visibleBottom) / 2f - menuH / 2f).roundToInt().coerceIn(minY, maxY)
                                 }
                             }
                             clampedX to chosenY
                         }
-                        else -> ((containerW - menuW) / 2) to ((containerH - menuH) / 2)
+                        else -> ((containerW - menuW) / 2) to ((minY + maxY) / 2)
                     }
                     layout(containerW, containerH) {
                         placeable.place(x, y)

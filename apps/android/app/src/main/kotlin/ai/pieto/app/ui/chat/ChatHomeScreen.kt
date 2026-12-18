@@ -2017,6 +2017,8 @@ private fun TodoBoardView(state: PietoUiState) {
                 alignEnd = false,
                 actions = actions,
                 onDismiss = dismiss,
+                topInset = 78.dp,
+                bottomInset = 76.dp,
             )
         }
     }
