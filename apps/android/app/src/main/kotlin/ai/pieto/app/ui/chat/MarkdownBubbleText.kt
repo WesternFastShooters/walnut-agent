@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -202,6 +204,8 @@ private fun parseInlineMarkdown(
     linkColor: Color,
     inlineCodeBg: Color,
     inlineCodeColor: Color,
+    boldColor: Color,
+    strikeColor: Color,
 ): AnnotatedString {
     return buildAnnotatedString {
         var cursor = 0
@@ -257,17 +261,17 @@ private fun parseInlineMarkdown(
                     }
                 }
                 boldStar != null -> {
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Color.White)) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = boldColor)) {
                         append(boldStar)
                     }
                 }
                 boldUnder != null -> {
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Color.White)) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = boldColor)) {
                         append(boldUnder)
                     }
                 }
                 strike != null -> {
-                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = Color(0xFF9096A4))) {
+                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = strikeColor)) {
                         append(strike)
                     }
                 }
@@ -315,158 +319,183 @@ fun MarkdownBubbleText(
     markdown: String,
     textColor: Color = LocalPietoColors.current.textBubble,
     modifier: Modifier = Modifier,
+    selectable: Boolean = true,
 ) {
     val c = LocalPietoColors.current
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val headingColor = if (textColor == c.textBubble) c.textPrimary else textColor
+    val boldColor = headingColor
+    val strikeColor = if (c.isDark) Color(0xFF9096A4) else c.textMuted
     val linkColor = c.blueHighlight
-    val inlineCodeBg = Color(0xFF151820)
-    val inlineCodeFg = Color(0xFF9CD1FF)
+    val inlineCodeBg = if (c.isDark) Color(0xFF151820) else c.surfaceElevated
+    val inlineCodeFg = if (c.isDark) Color(0xFF9CD1FF) else c.blueHighlight
+    val dividerColor = if (c.isDark) Color(0xFF333742) else c.hairlineStrong
+    val quoteBg = if (c.isDark) Color(0xFF1A1D24) else c.surfaceCard
+    val quoteTextColor = if (c.isDark) Color(0xFFC8CDD8) else c.textSecondary
+    val quoteBoldColor = if (c.isDark) Color.White else c.textPrimary
+    val quoteAccent = if (c.isDark) c.accent.light.copy(alpha = 0.8f) else c.accent.primary.copy(alpha = 0.85f)
+    val bulletColor = if (c.isDark) c.accent.light else c.accent.primary
+    val checkboxBorder = if (c.isDark) Color(0xFF5A6170) else c.textMuted
 
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        blocks.forEach { block ->
-            when (block) {
-                is MdBlock.Heading -> {
-                    val (size, weight) = when (block.level) {
-                        1 -> 18.sp to FontWeight.Bold
-                        2 -> 16.5.sp to FontWeight.SemiBold
-                        3 -> 15.5.sp to FontWeight.SemiBold
-                        else -> 14.5.sp to FontWeight.SemiBold
-                    }
-                    val annotated = remember(block.text, linkColor) {
-                        parseInlineMarkdown(block.text, linkColor, inlineCodeBg, inlineCodeFg)
-                    }
-                    Text(
-                        text = annotated,
-                        color = Color.White,
-                        fontSize = size,
-                        lineHeight = (size.value + 7f).sp,
-                        fontWeight = weight,
-                        modifier = Modifier.padding(top = if (block.level <= 2) 2.dp else 0.dp),
-                    )
-                }
-
-                is MdBlock.Paragraph -> {
-                    val annotated = remember(block.text, linkColor) {
-                        parseInlineMarkdown(block.text, linkColor, inlineCodeBg, inlineCodeFg)
-                    }
-                    Text(
-                        text = annotated,
-                        color = textColor,
-                        fontSize = 15.sp,
-                        lineHeight = 23.sp,
-                    )
-                }
-
-                is MdBlock.Divider -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp)
-                            .height(1.dp)
-                            .background(Color(0xFF333742)),
-                    )
-                }
-
-                is MdBlock.BlockQuote -> {
-                    val annotated = remember(block.text, linkColor) {
-                        parseInlineMarkdown(block.text, linkColor, inlineCodeBg, inlineCodeFg)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF1A1D24)),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .background(c.accent.light.copy(alpha = 0.8f)),
-                        )
+    val renderBlocks: @Composable () -> Unit = {
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            blocks.forEach { block ->
+                when (block) {
+                    is MdBlock.Heading -> {
+                        val (size, weight) = when (block.level) {
+                            1 -> 18.sp to FontWeight.Bold
+                            2 -> 16.5.sp to FontWeight.SemiBold
+                            3 -> 15.5.sp to FontWeight.SemiBold
+                            else -> 14.5.sp to FontWeight.SemiBold
+                        }
+                        val annotated = remember(block.text, linkColor, inlineCodeBg, inlineCodeFg, boldColor, strikeColor) {
+                            parseInlineMarkdown(block.text, linkColor, inlineCodeBg, inlineCodeFg, boldColor, strikeColor)
+                        }
                         Text(
                             text = annotated,
-                            color = Color(0xFFC8CDD8),
-                            fontSize = 14.sp,
-                            lineHeight = 21.sp,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            color = headingColor,
+                            fontSize = size,
+                            lineHeight = (size.value + 7f).sp,
+                            fontWeight = weight,
+                            modifier = Modifier.padding(top = if (block.level <= 2) 2.dp else 0.dp),
                         )
                     }
-                }
 
-                is MdBlock.BulletList -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        block.items.forEach { item ->
-                            val annotated = remember(item.text, linkColor) {
-                                parseInlineMarkdown(item.text, linkColor, inlineCodeBg, inlineCodeFg)
-                            }
-                            Row(
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                if (item.checked != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .padding(top = 4.dp)
-                                            .size(15.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(if (item.checked) c.emerald.copy(alpha = 0.22f) else Color.Transparent)
-                                            .border(
-                                                1.2.dp,
-                                                if (item.checked) c.emerald else Color(0xFF5A6170),
-                                                RoundedCornerShape(4.dp),
-                                            ),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        if (item.checked) {
-                                            PietoIcon(IconKind.Check, tint = c.emerald, size = 10.dp, strokeWidth = 2.dp)
+                    is MdBlock.Paragraph -> {
+                        val annotated = remember(block.text, linkColor, inlineCodeBg, inlineCodeFg, boldColor, strikeColor) {
+                            parseInlineMarkdown(block.text, linkColor, inlineCodeBg, inlineCodeFg, boldColor, strikeColor)
+                        }
+                        Text(
+                            text = annotated,
+                            color = textColor,
+                            fontSize = 15.sp,
+                            lineHeight = 23.sp,
+                        )
+                    }
+
+                    is MdBlock.Divider -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp)
+                                .height(1.dp)
+                                .background(dividerColor),
+                        )
+                    }
+
+                    is MdBlock.BlockQuote -> {
+                        val annotated = remember(block.text, linkColor, inlineCodeBg, inlineCodeFg, quoteBoldColor, strikeColor) {
+                            parseInlineMarkdown(block.text, linkColor, inlineCodeBg, inlineCodeFg, quoteBoldColor, strikeColor)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(quoteBg),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .background(quoteAccent),
+                            )
+                            Text(
+                                text = annotated,
+                                color = quoteTextColor,
+                                fontSize = 14.sp,
+                                lineHeight = 21.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+
+                    is MdBlock.BulletList -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            block.items.forEach { item ->
+                                val itemBoldColor = if (item.checked == true) strikeColor else boldColor
+                                val annotated = remember(item.text, linkColor, inlineCodeBg, inlineCodeFg, itemBoldColor, strikeColor) {
+                                    parseInlineMarkdown(item.text, linkColor, inlineCodeBg, inlineCodeFg, itemBoldColor, strikeColor)
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    DisableSelection {
+                                        if (item.checked != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(top = 4.dp)
+                                                    .size(15.dp)
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(if (item.checked) c.emerald.copy(alpha = 0.22f) else Color.Transparent)
+                                                    .border(
+                                                        1.2.dp,
+                                                        if (item.checked) c.emerald else checkboxBorder,
+                                                        RoundedCornerShape(4.dp),
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (item.checked) {
+                                                    PietoIcon(IconKind.Check, tint = c.emerald, size = 10.dp, strokeWidth = 2.dp)
+                                                }
+                                            }
+                                        } else {
+                                            Text(
+                                                text = item.marker,
+                                                color = bulletColor,
+                                                fontSize = 14.5.sp,
+                                                lineHeight = 22.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            )
                                         }
                                     }
-                                } else {
                                     Text(
-                                        text = item.marker,
-                                        color = c.accent.light,
+                                        text = annotated,
+                                        color = if (item.checked == true) strikeColor else textColor,
                                         fontSize = 14.5.sp,
                                         lineHeight = 22.sp,
-                                        fontWeight = FontWeight.Medium,
+                                        textDecoration = if (item.checked == true) TextDecoration.LineThrough else TextDecoration.None,
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
-                                Text(
-                                    text = annotated,
-                                    color = if (item.checked == true) Color(0xFF9399A8) else textColor,
-                                    fontSize = 14.5.sp,
-                                    lineHeight = 22.sp,
-                                    textDecoration = if (item.checked == true) TextDecoration.LineThrough else TextDecoration.None,
-                                    modifier = Modifier.weight(1f),
-                                )
+                            }
+                        }
+                    }
+
+                    is MdBlock.Table -> {
+                        MarkdownTableView(
+                            headers = block.headers,
+                            rows = block.rows,
+                            linkColor = linkColor,
+                            inlineCodeBg = inlineCodeBg,
+                            inlineCodeFg = inlineCodeFg,
+                            strikeColor = strikeColor,
+                        )
+                    }
+
+                    is MdBlock.CodeFence -> {
+                        DisableSelection {
+                            val lang = block.language.trim().lowercase(Locale.ROOT)
+                            when (lang) {
+                                "mermaid" -> MermaidBubbleCard(code = block.code)
+                                "html", "html-widget", "generative-ui" -> HtmlWidgetBubbleCard(htmlCode = block.code)
+                                else -> CodeHighlighterBlock(code = block.code, language = block.language)
                             }
                         }
                     }
                 }
-
-                is MdBlock.Table -> {
-                    MarkdownTableView(
-                        headers = block.headers,
-                        rows = block.rows,
-                        linkColor = linkColor,
-                        inlineCodeBg = inlineCodeBg,
-                        inlineCodeFg = inlineCodeFg,
-                    )
-                }
-
-                is MdBlock.CodeFence -> {
-                    val lang = block.language.trim().lowercase(Locale.ROOT)
-                    when (lang) {
-                        "mermaid" -> MermaidBubbleCard(code = block.code)
-                        "html", "html-widget", "generative-ui" -> HtmlWidgetBubbleCard(htmlCode = block.code)
-                        else -> CodeHighlighterBlock(code = block.code, language = block.language)
-                    }
-                }
             }
         }
+    }
+
+    if (selectable) {
+        SelectionContainer { renderBlocks() }
+    } else {
+        renderBlocks()
     }
 }
 
@@ -477,33 +506,44 @@ private fun MarkdownTableView(
     linkColor: Color,
     inlineCodeBg: Color,
     inlineCodeFg: Color,
+    strikeColor: Color,
 ) {
+    val c = LocalPietoColors.current
     val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0)
     if (colCount <= 0) return
+
+    val tableBg = if (c.isDark) Color(0xFF14171D) else c.surfaceCard
+    val tableBorder = if (c.isDark) Color(0xFF282D38) else c.hairlineStrong
+    val headerBg = if (c.isDark) Color(0xFF1D222C) else c.surfaceElevated
+    val headerTextColor = if (c.isDark) Color.White else c.textPrimary
+    val rowDividerColor = if (c.isDark) Color(0xFF272C37) else c.hairline
+    val zebraBg = if (c.isDark) Color(0xFF171A22) else c.surfaceInner
+    val cellTextColor = if (c.isDark) Color(0xFFDCE1EC) else c.textBubble
+    val cellBoldColor = if (c.isDark) Color.White else c.textPrimary
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF14171D))
-            .border(1.dp, Color(0xFF282D38), RoundedCornerShape(12.dp))
+            .background(tableBg)
+            .border(1.dp, tableBorder, RoundedCornerShape(12.dp))
             .horizontalScroll(rememberScrollState()),
     ) {
         Column {
             // Header row
             Row(
                 modifier = Modifier
-                    .background(Color(0xFF1D222C))
+                    .background(headerBg)
                     .padding(vertical = 8.dp),
             ) {
                 for (col in 0 until colCount) {
                     val cellText = headers.getOrElse(col) { "" }
-                    val annotated = remember(cellText, linkColor) {
-                        parseInlineMarkdown(cellText, linkColor, inlineCodeBg, inlineCodeFg)
+                    val annotated = remember(cellText, linkColor, inlineCodeBg, inlineCodeFg, headerTextColor, strikeColor) {
+                        parseInlineMarkdown(cellText, linkColor, inlineCodeBg, inlineCodeFg, headerTextColor, strikeColor)
                     }
                     Text(
                         text = annotated,
-                        color = Color.White,
+                        color = headerTextColor,
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -519,21 +559,21 @@ private fun MarkdownTableView(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(0.8.dp)
-                        .background(Color(0xFF272C37)),
+                        .background(rowDividerColor),
                 )
                 Row(
                     modifier = Modifier
-                        .background(if (rowIdx % 2 == 1) Color(0xFF171A22) else Color.Transparent)
+                        .background(if (rowIdx % 2 == 1) zebraBg else Color.Transparent)
                         .padding(vertical = 7.dp),
                 ) {
                     for (col in 0 until colCount) {
                         val cellText = row.getOrElse(col) { "" }
-                        val annotated = remember(cellText, linkColor) {
-                            parseInlineMarkdown(cellText, linkColor, inlineCodeBg, inlineCodeFg)
+                        val annotated = remember(cellText, linkColor, inlineCodeBg, inlineCodeFg, cellBoldColor, strikeColor) {
+                            parseInlineMarkdown(cellText, linkColor, inlineCodeBg, inlineCodeFg, cellBoldColor, strikeColor)
                         }
                         Text(
                             text = annotated,
-                            color = Color(0xFFDCE1EC),
+                            color = cellTextColor,
                             fontSize = 12.5.sp,
                             lineHeight = 18.sp,
                             modifier = Modifier

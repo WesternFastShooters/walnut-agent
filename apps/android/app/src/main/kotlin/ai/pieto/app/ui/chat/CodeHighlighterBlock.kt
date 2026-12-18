@@ -1,5 +1,7 @@
 package ai.pieto.app.ui.chat
 
+import ai.pieto.app.i18n.LocalPietoStrings
+
 import ai.pieto.app.ui.components.IconKind
 import ai.pieto.app.ui.components.PietoIcon
 import ai.pieto.app.ui.theme.LocalPietoColors
@@ -297,7 +299,7 @@ fun CodeHighlighterBlock(
                     size = 12.dp,
                 )
                 Text(
-                    text = if (copied) "已复制" else "复制",
+                    text = if (copied) LocalPietoStrings.current.copied else LocalPietoStrings.current.copy,
                     color = if (copied) c.emerald else Color(0xFF9BA4B5),
                     fontSize = 11.sp,
                 )

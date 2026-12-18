@@ -1,5 +1,7 @@
 package ai.pieto.app.ui.chat
 
+import ai.pieto.app.i18n.LocalPietoStrings
+
 import ai.pieto.app.ui.components.IconKind
 import ai.pieto.app.ui.components.PietoIcon
 import ai.pieto.app.ui.theme.LocalPietoColors
@@ -226,12 +228,14 @@ fun MermaidBubbleCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val s = LocalPietoStrings.current
             Text(
                 text = "Mermaid",
                 color = Color(0xFF9BA4B5),
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
             )
 
             Row(
@@ -246,12 +250,12 @@ fun MermaidBubbleCard(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     ModeChip(
-                        label = "图形",
+                        label = s.chatDiagram,
                         selected = !showSource,
                         onClick = { showSource = false },
                     )
                     ModeChip(
-                        label = "源码",
+                        label = s.sourceCode,
                         selected = showSource,
                         onClick = { showSource = true },
                     )
@@ -259,7 +263,7 @@ fun MermaidBubbleCard(
 
                 if (!showSource) {
                     Text(
-                        text = "全屏",
+                        text = s.fullScreen,
                         color = Color(0xFF9FB7D9),
                         fontSize = 11.sp,
                         modifier = Modifier
@@ -286,7 +290,7 @@ fun MermaidBubbleCard(
                         size = 11.dp,
                     )
                     Text(
-                        text = if (copied) "已复制" else "复制",
+                        text = if (copied) s.copied else s.copy,
                         color = if (copied) c.emerald else Color(0xFF9BA4B5),
                         fontSize = 11.sp,
                     )
@@ -334,10 +338,11 @@ fun MermaidBubbleCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Mermaid 图表（支持双指缩放拖拽）",
+                        text = LocalPietoStrings.current.chatMermaidFullscreenTitle,
                         color = Color.White,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
                     Box(

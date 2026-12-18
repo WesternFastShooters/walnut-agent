@@ -1,13 +1,26 @@
 package ai.pieto.app.ui.chat
 
+import ai.pieto.app.i18n.LocalPietoStrings
+import ai.pieto.app.i18n.PietoStrings
+
 import ai.pieto.app.ui.components.IconKind
 import ai.pieto.app.ui.components.PietoIcon
 import ai.pieto.app.ui.model.MessageSegment
 import ai.pieto.app.ui.theme.LocalPietoColors
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
 import android.provider.OpenableColumns
+import android.util.Base64
+import android.view.inputmethod.InputMethodManager
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +60,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
@@ -77,6 +92,13 @@ class InlineMediaComposerController {
     var fieldValue by mutableStateOf(TextFieldValue(""))
         private set
 
+    /** 每次清空输入框时递增，用于通知 IME 重启输入会话，防止语音/拼音输入法把已发送的组合态文本回写进输入框。 */
+    var resetSeq by mutableIntStateOf(0)
+        private set
+
+    private var lastClearedText: String = ""
+    private var lastClearedAtMs: Long = 0L
+
     val attachments = mutableStateListOf<MessageSegment>()
 
     val canSend: Boolean
@@ -85,12 +107,13 @@ class InlineMediaComposerController {
     fun insertImage(
         uri: String,
         mimeType: String = "image/jpeg",
-        label: String = "图片",
+        label: String = "",
         width: Int = 0,
         height: Int = 0,
+        dataBase64: String? = null,
     ) {
         val idx = attachments.count { it is MessageSegment.Image } + 1
-        val cleanLabel = label.ifBlank { "图$idx" }
+        val cleanLabel = label.ifBlank { "#$idx" }
         insertSegmentAtCursor(
             MessageSegment.Image(
                 id = "img-${UUID.randomUUID().toString().take(8)}",
@@ -99,6 +122,7 @@ class InlineMediaComposerController {
                 label = cleanLabel,
                 width = width,
                 height = height,
+                dataBase64 = dataBase64,
             ),
         )
     }
@@ -108,14 +132,16 @@ class InlineMediaComposerController {
         name: String,
         mimeType: String = "application/octet-stream",
         sizeBytes: Long = 0L,
+        dataBase64: String? = null,
     ) {
         insertSegmentAtCursor(
             MessageSegment.File(
                 id = "file-${UUID.randomUUID().toString().take(8)}",
                 uri = uri,
-                name = name.ifBlank { "文件" },
+                name = name.ifBlank { "file" },
                 mimeType = mimeType,
                 sizeBytes = sizeBytes,
+                dataBase64 = dataBase64,
             ),
         )
     }
@@ -149,6 +175,23 @@ class InlineMediaComposerController {
     fun onValueChange(next: TextFieldValue) {
         val oldText = fieldValue.text
         val newText = next.text
+        if (oldText.isEmpty() && lastClearedText.isNotEmpty()) {
+            val elapsed = SystemClock.uptimeMillis() - lastClearedAtMs
+            if (elapsed in 0..600L) {
+                val incoming = newText.replace(INLINE_OBJECT_CHAR.toString(), "").trim()
+                val isStaleImeEcho = incoming.isNotEmpty() && (
+                    incoming == lastClearedText ||
+                        (incoming.length >= 2 && (lastClearedText.startsWith(incoming) || incoming.startsWith(lastClearedText)))
+                    )
+                if (isStaleImeEcho) {
+                    fieldValue = TextFieldValue(text = "", selection = TextRange.Zero, composition = null)
+                    resetSeq++
+                    return
+                }
+            } else {
+                lastClearedText = ""
+            }
+        }
         if (oldText == newText) {
             fieldValue = next
             return
@@ -252,8 +295,56 @@ class InlineMediaComposerController {
         fieldValue.text.replace(INLINE_OBJECT_CHAR.toString(), "").trim()
 
     fun clear() {
-        fieldValue = TextFieldValue("")
+        val prev = fieldValue.text.replace(INLINE_OBJECT_CHAR.toString(), "").trim()
+        if (prev.isNotEmpty()) {
+            lastClearedText = prev
+            lastClearedAtMs = SystemClock.uptimeMillis()
+        }
+        fieldValue = TextFieldValue(text = "", selection = TextRange.Zero, composition = null)
         attachments.clear()
+        resetSeq++
+    }
+
+    fun setText(text: String) {
+        lastClearedText = ""
+        attachments.clear()
+        fieldValue = TextFieldValue(
+            text = text,
+            selection = TextRange(text.length),
+            composition = null,
+        )
+    }
+
+    /** 在当前光标处插入纯文本（保留已有文本与行内图片/文件芯片），供离线语音转写回填使用。 */
+    fun insertText(text: String) {
+        val clean = text.replace(INLINE_OBJECT_CHAR.toString(), "")
+        if (clean.isEmpty()) return
+        val current = fieldValue.text
+        val start = fieldValue.selection.min.coerceIn(0, current.length)
+        val end = fieldValue.selection.max.coerceIn(start, current.length)
+
+        val chipsBeforeStart = countPlaceholders(current, 0, start)
+        val chipsInSelection = countPlaceholders(current, start, end)
+        repeat(chipsInSelection) {
+            if (chipsBeforeStart < attachments.size) {
+                attachments.removeAt(chipsBeforeStart)
+            }
+        }
+
+        val newText = current.substring(0, start) + clean + current.substring(end)
+        val newCursor = start + clean.length
+        fieldValue = TextFieldValue(
+            text = newText,
+            selection = TextRange(newCursor),
+            composition = null,
+        )
+    }
+
+    fun restoreDraft(savedFieldValue: TextFieldValue, savedAttachments: List<MessageSegment>) {
+        lastClearedText = ""
+        fieldValue = savedFieldValue
+        attachments.clear()
+        attachments.addAll(savedAttachments)
     }
 
     private fun countPlaceholders(text: String, from: Int, to: Int): Int {
@@ -298,6 +389,8 @@ fun rememberInlineMediaComposerController(): InlineMediaComposerController =
  */
 private class InlineChipVisualTransformation(
     private val attachments: List<MessageSegment>,
+    private val imageFallbackLabel: String,
+    private val fileFallbackLabel: String,
     private val imageBg: Color,
     private val imageFg: Color,
     private val fileBg: Color,
@@ -324,12 +417,12 @@ private class InlineChipVisualTransformation(
                     val seg = attachments[chipIdx++]
                     val (label, bg, fg) = when (seg) {
                         is MessageSegment.Image -> Triple(
-                            " ▣ ${seg.label.ifBlank { "图片" }.take(8)} ",
+                            " ▣ ${seg.label.ifBlank { imageFallbackLabel }.take(8)} ",
                             imageBg,
                             imageFg,
                         )
                         is MessageSegment.File -> Triple(
-                            " ▤ ${middleEllipsizeFilename(seg.name.ifBlank { "文件" }, 10)} ",
+                            " ▤ ${middleEllipsizeFilename(seg.name.ifBlank { fileFallbackLabel }, 10)} ",
                             fileBg,
                             fileFg,
                         )
@@ -389,14 +482,27 @@ fun InlineMediaComposer(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
     val context = LocalContext.current
+    val view = LocalView.current
     var focused by remember { mutableStateOf(false) }
     var previewImage by remember { mutableStateOf<MessageSegment.Image?>(null) }
 
+    LaunchedEffect(controller.resetSeq) {
+        if (controller.resetSeq > 0) {
+            runCatching {
+                val imm = context.getSystemService(InputMethodManager::class.java)
+                imm?.restartInput(view)
+            }
+        }
+    }
+
     val snapshotList = controller.attachments.toList()
-    val visualTransformation = remember(snapshotList, c.accent.primary) {
+    val visualTransformation = remember(snapshotList, c.accent.primary, s) {
         InlineChipVisualTransformation(
             attachments = snapshotList,
+            imageFallbackLabel = s.chatPhoto,
+            fileFallbackLabel = s.chatFile,
             imageBg = c.accent.primary.copy(alpha = 0.28f),
             imageFg = Color(0xFFEAF3FF),
             fileBg = Color(0xFF2B2F3A),
@@ -478,7 +584,7 @@ fun InlineMediaComposer(
     if (activeImg != null) {
         FullScreenImageDialog(
             uri = activeImg.uri,
-            label = activeImg.label.ifBlank { "图片预览" },
+            label = activeImg.label.ifBlank { LocalPietoStrings.current.chatImagePreview },
             dataBase64 = activeImg.dataBase64,
             onDismiss = { previewImage = null },
         )
@@ -522,7 +628,7 @@ private fun ComposerImageChip(
             PietoIcon(IconKind.Album, tint = Color(0xFF9FB7D9), size = 12.dp)
         }
         Text(
-            text = segment.label.ifBlank { "图片" }.take(10),
+            text = segment.label.ifBlank { LocalPietoStrings.current.chatPhoto }.take(10),
             color = Color(0xFFE5EAF2),
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
@@ -547,8 +653,9 @@ private fun ComposerFileChip(
     onPreview: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    val visual = remember(segment.name, segment.mimeType) {
-        resolveFileTypeVisual(segment.name, segment.mimeType)
+    val s = LocalPietoStrings.current
+    val visual = remember(segment.name, segment.mimeType, s) {
+        resolveFileTypeVisual(segment.name, segment.mimeType, s)
     }
 
     Row(
@@ -569,7 +676,7 @@ private fun ComposerFileChip(
             fontWeight = FontWeight.Bold,
         )
         Text(
-            text = middleEllipsizeFilename(segment.name.ifBlank { "文件" }, 12),
+            text = middleEllipsizeFilename(segment.name.ifBlank { s.chatFile }, 12),
             color = Color(0xFFE5EAF2),
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
@@ -600,7 +707,8 @@ data class ResolvedMediaMeta(
 )
 
 fun resolvePickedUriMeta(context: Context, uri: Uri, isImage: Boolean): ResolvedMediaMeta {
-    var name = uri.lastPathSegment?.substringAfterLast('/') ?: if (isImage) "图片" else "文件"
+    val s = PietoStrings.forContext(context)
+    var name = uri.lastPathSegment?.substringAfterLast('/') ?: if (isImage) s.chatPhoto else s.chatFile
     var size = 0L
     val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
         ?: if (isImage) "image/jpeg" else "application/octet-stream"
@@ -641,3 +749,142 @@ fun resolvePickedUriMeta(context: Context, uri: Uri, isImage: Boolean): Resolved
         height = h,
     )
 }
+
+data class EncodedImagePayload(
+    val dataBase64: String,
+    val mimeType: String,
+    val width: Int,
+    val height: Int,
+    val sizeBytes: Long,
+)
+
+data class EncodedFilePayload(
+    val dataBase64: String? = null,
+    val sizeBytes: Long = 0L,
+    val tooLarge: Boolean = false,
+)
+
+private fun openUriInputStream(context: Context, uri: Uri): InputStream? =
+    if (uri.scheme.equals("file", ignoreCase = true)) {
+        val path = uri.path ?: return null
+        val f = File(path)
+        if (f.exists() && f.isFile) f.inputStream() else null
+    } else {
+        context.contentResolver.openInputStream(uri)
+    }
+
+private fun resolveExifRotationDegrees(context: Context, uri: Uri): Int = runCatching {
+    val exif = if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+        ExifInterface(uri.path!!)
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        openUriInputStream(context, uri)?.use { ExifInterface(it) }
+    } else {
+        null
+    }
+    when (exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> 90
+        ExifInterface.ORIENTATION_ROTATE_180 -> 180
+        ExifInterface.ORIENTATION_ROTATE_270 -> 270
+        else -> 0
+    }
+}.getOrDefault(0)
+
+/**
+ * 读取图片 Uri，自动按需缩放并校正 EXIF 方向，压缩编码为适合上传给多模态大模型的 Base64。
+ */
+fun encodeImageUriToBase64(
+    context: Context,
+    uri: Uri,
+    maxDim: Int = 1600,
+    jpegQuality: Int = 85,
+    fallbackMaxBytes: Long = 4L * 1024 * 1024,
+): EncodedImagePayload? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    openUriInputStream(context, uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+
+    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+        var sample = 1
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        while (longest / (sample * 2) >= maxDim) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        var bmp = openUriInputStream(context, uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+            ?: return@runCatching null
+
+        val rot = resolveExifRotationDegrees(context, uri)
+        if (rot != 0) {
+            val matrix = Matrix().apply { postRotate(rot.toFloat()) }
+            val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+            if (rotated !== bmp) bmp.recycle()
+            bmp = rotated
+        }
+
+        val curMax = maxOf(bmp.width, bmp.height)
+        if (curMax > maxDim) {
+            val scale = maxDim.toFloat() / curMax.toFloat()
+            val targetW = (bmp.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (bmp.height * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+            if (scaled !== bmp) bmp.recycle()
+            bmp = scaled
+        }
+
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
+        val outW = bmp.width
+        val outH = bmp.height
+        bmp.recycle()
+        val bytes = out.toByteArray()
+        if (bytes.isEmpty()) return@runCatching null
+        EncodedImagePayload(
+            dataBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+            mimeType = "image/jpeg",
+            width = outW,
+            height = outH,
+            sizeBytes = bytes.size.toLong(),
+        )
+    } else {
+        // 兜底：若 BitmapFactory 无法解尺寸，直读原字节（不超过 fallbackMaxBytes）
+        val raw = encodeFileUriToBase64(context, uri, maxBytes = fallbackMaxBytes) ?: return@runCatching null
+        val b64 = raw.dataBase64 ?: return@runCatching null
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: "image/jpeg"
+        EncodedImagePayload(
+            dataBase64 = b64,
+            mimeType = mime,
+            width = 0,
+            height = 0,
+            sizeBytes = raw.sizeBytes,
+        )
+    }
+}.getOrNull()
+
+/**
+ * 读取用户选中的任意文件 Uri 并编码为 Base64（默认上限 10MB，超出返回 tooLarge = true）。
+ */
+fun encodeFileUriToBase64(
+    context: Context,
+    uri: Uri,
+    maxBytes: Long = 10L * 1024 * 1024,
+): EncodedFilePayload? = runCatching {
+    openUriInputStream(context, uri)?.use { input ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) {
+                return@runCatching EncodedFilePayload(dataBase64 = null, sizeBytes = total, tooLarge = true)
+            }
+            out.write(buf, 0, n)
+        }
+        val bytes = out.toByteArray()
+        EncodedFilePayload(
+            dataBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+            sizeBytes = bytes.size.toLong(),
+            tooLarge = false,
+        )
+    }
+}.getOrNull()

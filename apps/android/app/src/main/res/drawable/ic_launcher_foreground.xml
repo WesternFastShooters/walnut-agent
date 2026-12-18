@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer arc: mirrored 1:1 from PietoLogoIcon -->
+    <path
+        android:pathData="M 66.98,70.61 A 21.08,21.08 0 1,1 66.98,37.39"
+        android:strokeWidth="4.35"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="13.2"
+                android:startY="13.2"
+                android:endX="94.8"
+                android:endY="94.8">
+                <item android:offset="0.0" android:color="#FFFFFFFF" />
+                <item android:offset="0.5" android:color="#FFB9C1CE" />
+                <item android:offset="1.0" android:color="#FF535B68" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Inner arc -->
+    <path
+        android:pathData="M 48.54,42.29 A 12.92,12.92 0 1,1 48.54,65.71"
+        android:strokeWidth="4.35"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="94.8"
+                android:startY="13.2"
+                android:endX="13.2"
+                android:endY="94.8">
+                <item android:offset="0.0" android:color="#FFDCEAFF" />
+                <item android:offset="0.5" android:color="#FF8FB1DC" />
+                <item android:offset="1.0" android:color="#FF4F6E96" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Center dot -->
+    <path
+        android:fillColor="#FFE6F0FF"
+        android:pathData="M 53.32,51.69 A 2.31,2.31 0 1,0 53.32,56.31 A 2.31,2.31 0 1,0 53.32,51.69 Z" />
+</vector>

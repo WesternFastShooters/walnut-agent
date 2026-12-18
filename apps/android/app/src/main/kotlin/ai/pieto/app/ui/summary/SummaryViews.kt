@@ -1,10 +1,16 @@
 package ai.pieto.app.ui.summary
 
+import ai.pieto.app.i18n.LocalPietoStrings
+import ai.pieto.app.i18n.PietoStrings
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+
 import ai.pieto.app.ui.components.IconKind
 import ai.pieto.app.ui.components.PietoIcon
 import ai.pieto.app.ui.components.PietoTextField
 import ai.pieto.app.ui.model.LivingSummaryItem
 import ai.pieto.app.ui.model.PietoUiState
+import ai.pieto.app.ui.model.SummarySaveState
 import ai.pieto.app.ui.model.SummaryViewMode
 import ai.pieto.app.ui.theme.LocalPietoColors
 import androidx.compose.animation.AnimatedContent
@@ -36,8 +42,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -55,6 +64,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.LocalDate
+import java.time.YearMonth
 
 enum class MdBlockType {
     Heading2,
@@ -108,7 +119,10 @@ fun serializeMarkdownBlocks(blocks: List<MdBlock>): String =
         }
     }.joinToString("\n")
 
-fun previewFromMarkdown(markdown: String): String {
+fun previewFromMarkdown(
+    markdown: String,
+    strings: PietoStrings = PietoStrings.ZH_HANS,
+): String {
     val lines = parseMarkdownBlocks(markdown)
         .mapNotNull { b ->
             val t = b.text.trim()
@@ -120,7 +134,7 @@ fun previewFromMarkdown(markdown: String): String {
             }
         }
         .take(4)
-    return if (lines.isEmpty()) "空白摘要，点击开始书写…" else lines.joinToString("\n")
+    return if (lines.isEmpty()) strings.summaryBlankHint else lines.joinToString("\n")
 }
 
 @Composable
@@ -164,6 +178,7 @@ private fun SummaryGridBody(
     visible: List<LivingSummaryItem>,
 ) {
     val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
     val pinned = visible.filter { it.pinned }
     val others = visible.filter { !it.pinned }
 
@@ -187,7 +202,7 @@ private fun SummaryGridBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SectionHeading(title = "已置顶", count = pinned.size)
+                    SectionHeading(title = s.summaryPinned, count = pinned.size)
                     SummaryViewModePill(
                         mode = state.summaryViewMode,
                         onSelect = { state.summaryViewMode = it },
@@ -199,7 +214,7 @@ private fun SummaryGridBody(
                 SummaryGridRow(
                     pair = pair,
                     channelNameOf = { state.channelNameOf(it) },
-                    onOpen = { state.expandedSummary = it },
+                    onOpen = { state.openSummary(it) },
                 )
             }
         }
@@ -212,7 +227,7 @@ private fun SummaryGridBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SectionHeading(title = "全部摘要", count = others.size)
+                    SectionHeading(title = s.summaryAll, count = others.size)
                     if (pinned.isEmpty()) {
                         SummaryViewModePill(
                             mode = state.summaryViewMode,
@@ -226,7 +241,7 @@ private fun SummaryGridBody(
                 SummaryGridRow(
                     pair = pair,
                     channelNameOf = { state.channelNameOf(it) },
-                    onOpen = { state.expandedSummary = it },
+                    onOpen = { state.openSummary(it) },
                 )
             }
         }
@@ -238,7 +253,7 @@ private fun SummaryGridBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SectionHeading(title = "全部摘要", count = 0)
+                    SectionHeading(title = s.summaryAll, count = 0)
                     SummaryViewModePill(
                         mode = state.summaryViewMode,
                         onSelect = { state.summaryViewMode = it },
@@ -252,10 +267,23 @@ private fun SummaryGridBody(
                         .padding(vertical = 56.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("当前频道暂无摘要，点击右下角 + 新建", color = c.textMuted, fontSize = 13.sp)
+                    Text(s.summaryEmptyChannel, color = c.textMuted, fontSize = 13.sp)
                 }
             }
         }
+    }
+}
+
+/**
+ * 构建指定年月的日历格子（周一排第 0 列，前后以 null 补齐整周）。
+ */
+internal fun buildCalendarMonthCells(month: YearMonth): List<LocalDate?> {
+    val leadingBlanks = month.atDay(1).dayOfWeek.value - 1
+    val totalDays = month.lengthOfMonth()
+    return buildList {
+        repeat(leadingBlanks) { add(null) }
+        for (d in 1..totalDays) add(month.atDay(d))
+        while (size % 7 != 0) add(null)
     }
 }
 
@@ -268,25 +296,46 @@ private fun SummaryCalendarBody(
     visible: List<LivingSummaryItem>,
 ) {
     val c = LocalPietoColors.current
-    val byDay = remember(visible) { visible.groupBy { it.dateDay } }
-    val selectedDay = state.selectedCalendarDay
-    val daySummaries = byDay[selectedDay].orEmpty()
-
-    // 2026 年 12 月：12月1日为周二（周一排第0列，所以前补1格空位），共31天
-    val leadingBlanks = 1
-    val totalDays = 31
-    val cells: List<Int?> = buildList {
-        repeat(leadingBlanks) { add(null) }
-        for (d in 1..totalDays) add(d)
-        while (size % 7 != 0) add(null)
+    val s = LocalPietoStrings.current
+    val today = LocalDate.now()
+    val todayMonth = YearMonth.from(today)
+    val displayedMonth = state.displayedCalendarMonth
+    val selectedDate = state.selectedCalendarDate
+    val byDate = remember(visible) { visible.groupBy { it.date } }
+    val monthCount = remember(visible, displayedMonth) {
+        visible.count { YearMonth.from(it.date) == displayedMonth }
     }
-    val weeks = cells.chunked(7)
-    val dayTints = listOf(
-        Color(0xFF283E56),
-        Color(0xFF254437),
-        Color(0xFF473342),
-        Color(0xFF493927),
-    )
+    val daySummaries = byDate[selectedDate].orEmpty()
+    val weeks = remember(displayedMonth) { buildCalendarMonthCells(displayedMonth).chunked(7) }
+    val showTodayJump = displayedMonth != todayMonth || selectedDate != today
+    val dayTints = if (c.isDark) {
+        listOf(
+            Color(0xFF283E56),
+            Color(0xFF254437),
+            Color(0xFF473342),
+            Color(0xFF493927),
+        )
+    } else {
+        listOf(
+            Color(0xFFDCEBFF),
+            Color(0xFFD7F3E6),
+            Color(0xFFF3DFEC),
+            Color(0xFFF9EAD6),
+        )
+    }
+    val chevronTint = if (c.isDark) Color(0xFFB5BDCB) else c.textSecondary
+    val todayJumpBg = if (c.isDark) Color(0xFF1A1E26) else c.surfaceCard
+    val todayJumpBorder = if (c.isDark) Color(0xFF2B3240) else c.hairlineStrong
+    val accentFg = if (c.isDark) c.accent.light else c.accent.primary
+    val calCardBg = if (c.isDark) Color(0xFF121418) else c.surfaceCard
+    val calCardBorder = if (c.isDark) Color(0xFF21242C) else c.hairlineStrong
+    val emptyTileBg = if (c.isDark) Color(0xFF191B20) else c.surfaceInner
+    val todayTileBorder = if (c.isDark) Color(0xFF3A4556) else c.hairlineStrong
+    val activeDayText = if (c.isDark) Color(0xFFF1F3F7) else c.textPrimary
+    val mutedDayText = if (c.isDark) Color(0xFF7B818E) else c.textMuted
+    val dayCountText = if (c.isDark) Color(0xFFD5E3F3) else c.textSecondary
+    val emptyCardBg = if (c.isDark) Color(0xFF14161A) else c.surfaceCard
+    val emptyCardBorder = if (c.isDark) Color(0xFF23262F) else c.hairlineStrong
 
     LazyColumn(
         modifier = Modifier
@@ -310,20 +359,73 @@ private fun SummaryCalendarBody(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable { state.displayedCalendarMonth = displayedMonth.minusMonths(1) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PietoIcon(
+                            kind = IconKind.ChevronLeft,
+                            tint = chevronTint,
+                            size = 14.dp,
+                            strokeWidth = 1.9.dp,
+                        )
+                    }
                     Text(
-                        text = "2026年12月",
-                        color = Color(0xFFE8ECF2),
+                        text = s.summaryCalendarMonth(displayedMonth.year, displayedMonth.monthValue),
+                        color = c.textPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
                     )
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable { state.displayedCalendarMonth = displayedMonth.plusMonths(1) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PietoIcon(
+                            kind = IconKind.ChevronRight,
+                            tint = chevronTint,
+                            size = 14.dp,
+                            strokeWidth = 1.9.dp,
+                        )
+                    }
+                    Spacer(Modifier.width(2.dp))
                     Text(
-                        text = "${visible.size} 篇",
+                        text = s.summaryCountBadge(monthCount),
                         color = c.textMuted,
-                        fontSize = 12.5.sp,
+                        fontSize = 12.sp,
+                        maxLines = 1,
                     )
+                    if (showTodayJump) {
+                        Spacer(Modifier.width(2.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(todayJumpBg)
+                                .border(1.dp, todayJumpBorder, CircleShape)
+                                .clickable {
+                                    state.displayedCalendarMonth = todayMonth
+                                    state.selectedCalendarDate = today
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = s.summaryCalendarToday,
+                                color = accentFg,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
                 SummaryViewModePill(
                     mode = state.summaryViewMode,
@@ -338,8 +440,8 @@ private fun SummaryCalendarBody(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xFF121418))
-                    .border(1.dp, Color(0xFF21242C), RoundedCornerShape(22.dp))
+                    .background(calCardBg)
+                    .border(1.dp, calCardBorder, RoundedCornerShape(22.dp))
                     .padding(horizontal = 14.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -349,34 +451,35 @@ private fun SummaryCalendarBody(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    listOf("一", "二", "三", "四", "五", "六", "日").forEach { w ->
+                    s.summaryWeekdays.forEach { w ->
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            Text(w, color = Color(0xFF6B7280), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            Text(w, color = c.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                         }
                     }
                 }
 
-                // Calendar Day Grid (Durian Diary tile aesthetic in dark OLED)
+                // Calendar Day Grid (Durian Diary tile aesthetic)
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     weeks.forEach { week ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            week.forEach { day ->
-                                if (day == null) {
+                            week.forEach { cellDate ->
+                                if (cellDate == null) {
                                     Spacer(modifier = Modifier.weight(1f).height(48.dp))
                                 } else {
-                                    val count = byDay[day]?.size ?: 0
-                                    val isSelected = day == selectedDay
-                                    val isToday = day == 12
+                                    val day = cellDate.dayOfMonth
+                                    val count = byDate[cellDate]?.size ?: 0
+                                    val isSelected = cellDate == selectedDate
+                                    val isToday = cellDate == today
                                     val tileBg = when {
                                         count > 0 -> dayTints[day % dayTints.size]
-                                        else -> Color(0xFF191B20)
+                                        else -> emptyTileBg
                                     }
                                     val tileBorder = when {
-                                        isSelected -> c.accent.light
-                                        isToday -> Color(0xFF3A4556)
+                                        isSelected -> accentFg
+                                        isToday -> todayTileBorder
                                         else -> Color.Transparent
                                     }
                                     Column(
@@ -390,7 +493,7 @@ private fun SummaryCalendarBody(
                                                 color = tileBorder,
                                                 shape = RoundedCornerShape(10.dp),
                                             )
-                                            .clickable { state.selectedCalendarDay = day }
+                                            .clickable { state.selectedCalendarDate = cellDate }
                                             .padding(horizontal = 4.dp, vertical = 5.dp),
                                         verticalArrangement = Arrangement.Center,
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -398,7 +501,7 @@ private fun SummaryCalendarBody(
                                         Text(
                                             text = day.toString(),
                                             style = TextStyle(
-                                                color = if (isSelected || count > 0) Color(0xFFF1F3F7) else Color(0xFF7B818E),
+                                                color = if (isSelected || count > 0) activeDayText else mutedDayText,
                                                 fontSize = 12.sp,
                                                 lineHeight = 14.sp,
                                                 fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Normal,
@@ -408,9 +511,9 @@ private fun SummaryCalendarBody(
                                         if (count > 0) {
                                             Spacer(Modifier.height(4.dp))
                                             Text(
-                                                text = "${count}篇",
+                                                text = s.summaryDayCountShort(count),
                                                 style = TextStyle(
-                                                    color = Color(0xFFD5E3F3),
+                                                    color = dayCountText,
                                                     fontSize = 9.5.sp,
                                                     lineHeight = 11.sp,
                                                     fontWeight = FontWeight.Medium,
@@ -429,6 +532,11 @@ private fun SummaryCalendarBody(
 
         // Selected Day Section Header
         item(key = "cal_day_header") {
+            val selectedLabel = if (selectedDate.year != today.year) {
+                "${selectedDate.year} · ${s.summaryMonthDay(selectedDate.monthValue, selectedDate.dayOfMonth)}"
+            } else {
+                s.summaryMonthDay(selectedDate.monthValue, selectedDate.dayOfMonth)
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -438,16 +546,16 @@ private fun SummaryCalendarBody(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(c.accent.light),
+                        .background(accentFg),
                 )
                 Text(
-                    text = "12月${selectedDay}日",
-                    color = Color(0xFFE8ECF2),
+                    text = selectedLabel,
+                    color = c.textPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = if (daySummaries.isEmpty()) "无记录" else "${daySummaries.size} 篇摘要",
+                    text = if (daySummaries.isEmpty()) s.summaryNoRecords else s.summaryDayCountLabel(daySummaries.size),
                     color = c.textMuted,
                     fontSize = 12.sp,
                 )
@@ -460,12 +568,12 @@ private fun SummaryCalendarBody(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xFF14161A))
-                        .border(1.dp, Color(0xFF23262F), RoundedCornerShape(18.dp))
-                        .padding(vertical = 28.dp),
+                        .background(emptyCardBg)
+                        .border(1.dp, emptyCardBorder, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 16.dp, vertical = 28.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("这一天还没有沉淀摘要，点右下角 + 可手动记录", color = c.textMuted, fontSize = 12.5.sp)
+                    Text(s.summaryEmptyDayHint, color = c.textMuted, fontSize = 12.5.sp)
                 }
             }
         } else {
@@ -473,7 +581,7 @@ private fun SummaryCalendarBody(
                 SummaryCalendarListCard(
                     item = item,
                     channelName = state.channelNameOf(item.channelId),
-                    onClick = { state.expandedSummary = item },
+                    onClick = { state.openSummary(item) },
                 )
             }
         }
@@ -482,17 +590,22 @@ private fun SummaryCalendarBody(
 
 @Composable
 private fun ScopeChip(channelName: String, dotColor: Color) {
+    val c = LocalPietoColors.current
     Row(
         modifier = Modifier
             .clip(CircleShape)
-            .background(Color(0xFF16181D))
-            .border(1.dp, Color(0xFF252830), CircleShape)
+            .background(if (c.isDark) Color(0xFF16181D) else c.surfaceCard)
+            .border(1.dp, if (c.isDark) Color(0xFF252830) else c.hairlineStrong, CircleShape)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-        Text("仅显示「$channelName」频道内的摘要", color = Color(0xFFB5BDCB), fontSize = 11.5.sp)
+        Text(
+            LocalPietoStrings.current.summaryChannelFilterHint(channelName),
+            color = if (c.isDark) Color(0xFFB5BDCB) else c.textSecondary,
+            fontSize = 11.5.sp,
+        )
     }
 }
 
@@ -503,15 +616,16 @@ private fun SummaryCalendarListCard(
     onClick: () -> Unit,
 ) {
     val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
     val shape = RoundedCornerShape(18.dp)
-    val preview = remember(item.markdown) { previewFromMarkdown(item.markdown) }
+    val preview = remember(item.markdown, s) { previewFromMarkdown(item.markdown, s) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Color(0xFF14161A))
-            .border(1.dp, Color(0xFF23262F), shape)
+            .background(if (c.isDark) Color(0xFF14161A) else c.surfaceCard)
+            .border(1.dp, if (c.isDark) Color(0xFF23262F) else c.hairlineStrong, shape)
             .clickable { onClick() }
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -522,8 +636,8 @@ private fun SummaryCalendarListCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = item.title.ifBlank { "无标题摘要" },
-                color = Color(0xFFF1F3F7),
+                text = item.title.ifBlank { s.summaryUntitled },
+                color = c.textPrimary,
                 fontSize = 14.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
@@ -534,7 +648,7 @@ private fun SummaryCalendarListCard(
         }
         Text(
             text = preview,
-            color = Color(0xFF9AA1AE),
+            color = c.textSecondary,
             fontSize = 12.5.sp,
             lineHeight = 18.sp,
             maxLines = 3,
@@ -545,8 +659,8 @@ private fun SummaryCalendarListCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(channelName, color = Color(0xFF6A717E), fontSize = 11.sp)
-            Text(item.updatedLabel, color = Color(0xFF6A717E), fontSize = 11.sp)
+            Text(channelName, color = c.textMuted, fontSize = 11.sp)
+            Text(item.updatedLabel, color = c.textMuted, fontSize = 11.sp)
         }
     }
 }
@@ -556,12 +670,18 @@ private fun SummaryViewModePill(
     mode: SummaryViewMode,
     onSelect: (SummaryViewMode) -> Unit,
 ) {
+    val c = LocalPietoColors.current
+    val pillBg = if (c.isDark) Color(0xFF14161A) else c.surfaceCard
+    val pillBorder = if (c.isDark) Color(0xFF23262F) else c.hairlineStrong
+    val activeBg = if (c.isDark) Color(0xFF272B33) else c.surfaceElevated
+    val activeTint = c.textPrimary
+    val inactiveTint = if (c.isDark) Color(0xFF7B818E) else c.textMuted
     Row(
         modifier = Modifier
             .height(30.dp)
             .clip(CircleShape)
-            .background(Color(0xFF14161A))
-            .border(1.dp, Color(0xFF23262F), CircleShape)
+            .background(pillBg)
+            .border(1.dp, pillBorder, CircleShape)
             .padding(horizontal = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -571,7 +691,7 @@ private fun SummaryViewModePill(
                 .width(30.dp)
                 .height(24.dp)
                 .clip(CircleShape)
-                .background(if (mode == SummaryViewMode.Grid) Color(0xFF272B33) else Color.Transparent)
+                .background(if (mode == SummaryViewMode.Grid) activeBg else Color.Transparent)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -580,7 +700,7 @@ private fun SummaryViewModePill(
         ) {
             PietoIcon(
                 kind = IconKind.Grid,
-                tint = if (mode == SummaryViewMode.Grid) Color(0xFFF1F3F7) else Color(0xFF7B818E),
+                tint = if (mode == SummaryViewMode.Grid) activeTint else inactiveTint,
                 size = 13.dp,
                 strokeWidth = 1.8.dp,
             )
@@ -590,7 +710,7 @@ private fun SummaryViewModePill(
                 .width(30.dp)
                 .height(24.dp)
                 .clip(CircleShape)
-                .background(if (mode == SummaryViewMode.Calendar) Color(0xFF272B33) else Color.Transparent)
+                .background(if (mode == SummaryViewMode.Calendar) activeBg else Color.Transparent)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -599,7 +719,7 @@ private fun SummaryViewModePill(
         ) {
             PietoIcon(
                 kind = IconKind.Calendar,
-                tint = if (mode == SummaryViewMode.Calendar) Color(0xFFF1F3F7) else Color(0xFF7B818E),
+                tint = if (mode == SummaryViewMode.Calendar) activeTint else inactiveTint,
                 size = 13.dp,
                 strokeWidth = 1.8.dp,
             )
@@ -615,7 +735,7 @@ private fun SectionHeading(title: String, count: Int) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
     ) {
-        Text(title, color = Color(0xFFE8ECF2), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+        Text(title, color = c.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
         Text("$count", color = c.textMuted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
     }
 }
@@ -657,16 +777,17 @@ private fun SummaryGridCard(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
     val shape = RoundedCornerShape(18.dp)
     val shortTime = item.updatedLabel.substringBefore("·").trim()
-    val preview = remember(item.markdown) { previewFromMarkdown(item.markdown) }
+    val preview = remember(item.markdown, s) { previewFromMarkdown(item.markdown, s) }
 
     Column(
         modifier = modifier
             .height(158.dp)
             .clip(shape)
-            .background(Color(0xFF14161A))
-            .border(1.dp, Color(0xFF23262F), shape)
+            .background(if (c.isDark) Color(0xFF14161A) else c.surfaceCard)
+            .border(1.dp, if (c.isDark) Color(0xFF23262F) else c.hairlineStrong, shape)
             .clickable { onClick() }
             .padding(13.dp),
         verticalArrangement = Arrangement.SpaceBetween,
@@ -678,8 +799,8 @@ private fun SummaryGridCard(
                 verticalAlignment = Alignment.Top,
             ) {
                 Text(
-                    text = item.title.ifBlank { "无标题摘要" },
-                    color = Color(0xFFF1F3F7),
+                    text = item.title.ifBlank { s.summaryUntitled },
+                    color = c.textPrimary,
                     fontSize = 14.sp,
                     lineHeight = 19.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -695,7 +816,7 @@ private fun SummaryGridCard(
 
             Text(
                 text = preview,
-                color = Color(0xFF9AA1AE),
+                color = c.textSecondary,
                 fontSize = 11.5.sp,
                 lineHeight = 16.5.sp,
                 maxLines = 4,
@@ -708,7 +829,7 @@ private fun SummaryGridCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(0.8.dp)
-                    .background(Color(0xFF1E2128)),
+                    .background(if (c.isDark) Color(0xFF1E2128) else c.hairline),
             )
             Spacer(Modifier.height(6.dp))
             Row(
@@ -718,7 +839,7 @@ private fun SummaryGridCard(
             ) {
                 Text(
                     text = channelName,
-                    color = Color(0xFF6A717E),
+                    color = c.textMuted,
                     fontSize = 10.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -727,7 +848,7 @@ private fun SummaryGridCard(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = shortTime,
-                    color = Color(0xFF6A717E),
+                    color = c.textMuted,
                     fontSize = 10.5.sp,
                     maxLines = 1,
                 )
@@ -744,6 +865,10 @@ private fun SummaryGridCard(
 fun SummaryEditorOverlay(
     item: LivingSummaryItem,
     channelName: String,
+    saveState: SummarySaveState = SummarySaveState.Saved,
+    rollbackSeq: Int = 0,
+    skipDeleteConfirm: Boolean = false,
+    onSkipDeleteConfirm: () -> Unit = {},
     onSave: (title: String, markdown: String) -> Unit,
     onPinToggle: () -> Unit,
     onQuote: () -> Unit,
@@ -751,20 +876,54 @@ fun SummaryEditorOverlay(
     onDismiss: () -> Unit,
 ) {
     val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
     var titleText by remember(item.id) { mutableStateOf(item.title) }
     val blocks = remember(item.id) {
         mutableStateListOf<MdBlock>().apply { addAll(parseMarkdownBlocks(item.markdown)) }
     }
     var nextBlockId by remember(item.id) { mutableLongStateOf((blocks.maxOfOrNull { it.id } ?: 1L) + 1L) }
+    var hasLocalEdits by remember(item.id) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(item.id) { mutableStateOf(false) }
+    var dontAskAgainChecked by remember(item.id) { mutableStateOf(false) }
+
+    LaunchedEffect(rollbackSeq) {
+        if (rollbackSeq > 0) {
+            titleText = item.title
+            blocks.clear()
+            blocks.addAll(parseMarkdownBlocks(item.markdown))
+            nextBlockId = (blocks.maxOfOrNull { it.id } ?: 1L) + 1L
+            hasLocalEdits = false
+        }
+    }
 
     fun flushSave() {
+        hasLocalEdits = true
         onSave(titleText, serializeMarkdownBlocks(blocks))
     }
+
+    fun flushIfDirty() {
+        if (hasLocalEdits) {
+            onSave(titleText, serializeMarkdownBlocks(blocks))
+            hasLocalEdits = false
+        }
+    }
+
+    val editorBg = if (c.isDark) Color(0xFF0B0C0E) else c.background
+    val editorDivider = if (c.isDark) Color(0xFF1A1C21) else c.hairline
+    val backTint = if (c.isDark) Color(0xFFC8CDD7) else c.textSecondary
+    val pinBg = if (c.isDark) Color(0xFF17191E) else c.surfaceCard
+    val pinBorder = if (c.isDark) Color(0xFF242730) else c.hairlineStrong
+    val quoteBg = if (c.isDark) Color(0xFF1F2733) else c.accent.primary.copy(alpha = 0.12f)
+    val quoteBorder = if (c.isDark) Color(0xFF2F3E52) else c.accent.primary.copy(alpha = 0.35f)
+    val quoteTint = if (c.isDark) Color(0xFFA8C8EC) else c.accent.primary
+    val metaChipBg = if (c.isDark) Color(0xFF181B21) else c.surfaceElevated
+    val metaChipText = if (c.isDark) Color(0xFF9EB0C7) else c.textSecondary
+    val toolbarBg = if (c.isDark) Color(0xFF101216) else c.surfaceCard
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0B0C0E))
+            .background(editorBg)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -787,29 +946,35 @@ fun SummaryEditorOverlay(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .clickable {
-                        flushSave()
+                        flushIfDirty()
                         onDismiss()
                     }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             ) {
-                PietoIcon(IconKind.ChevronLeft, tint = Color(0xFFC8CDD7), size = 16.dp)
-                Text("返回", color = Color(0xFFC8CDD7), fontSize = 14.sp)
+                PietoIcon(IconKind.ChevronLeft, tint = backTint, size = 16.dp)
+                Text(s.back, color = backTint, fontSize = 14.sp)
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("已自动保存", color = Color(0xFF6D7482), fontSize = 11.sp)
+                val statusLabel = when (saveState) {
+                    SummarySaveState.Saving -> s.summarySaving
+                    SummarySaveState.Saved -> s.summaryAutoSaved
+                    SummarySaveState.Failed -> s.summarySaveFailed
+                }
+                val statusColor = if (saveState == SummarySaveState.Failed) c.amber else c.textMuted
+                Text(statusLabel, color = statusColor, fontSize = 11.sp, maxLines = 1)
 
                 Box(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF17191E))
+                        .background(pinBg)
                         .border(
                             1.dp,
-                            if (item.pinned) c.emerald.copy(alpha = 0.5f) else Color(0xFF242730),
+                            if (item.pinned) c.emerald.copy(alpha = 0.5f) else pinBorder,
                             CircleShape,
                         )
                         .clickable { onPinToggle() },
@@ -827,16 +992,16 @@ fun SummaryEditorOverlay(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color(0xFF1F2733))
-                        .border(1.dp, Color(0xFF2F3E52), CircleShape)
+                        .background(quoteBg)
+                        .border(1.dp, quoteBorder, CircleShape)
                         .clickable {
-                            flushSave()
+                            flushIfDirty()
                             onQuote()
                         }
                         .padding(horizontal = 11.dp, vertical = 7.dp),
                 ) {
-                    PietoIcon(IconKind.Reply, tint = Color(0xFFA8C8EC), size = 13.dp)
-                    Text("引用", color = Color(0xFFA8C8EC), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    PietoIcon(IconKind.Reply, tint = quoteTint, size = 13.dp)
+                    Text(s.quote, color = quoteTint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -845,7 +1010,7 @@ fun SummaryEditorOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(0.8.dp)
-                .background(Color(0xFF1A1C21)),
+                .background(editorDivider),
         )
 
         // Document Canvas
@@ -864,12 +1029,12 @@ fun SummaryEditorOverlay(
                         titleText = it
                         flushSave()
                     },
-                    placeholder = "无标题摘要",
+                    placeholder = s.summaryUntitled,
                     fontSize = 22.sp,
                     lineHeight = 29.sp,
-                    textColor = Color(0xFFF5F7FA),
+                    textColor = c.textPrimary,
                     fontWeight = FontWeight.Bold,
-                    placeholderColor = Color(0xFF5E6470),
+                    placeholderColor = c.textPlaceholder,
                     singleLine = false,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -885,18 +1050,18 @@ fun SummaryEditorOverlay(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF181B21))
+                                .background(metaChipBg)
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                         ) {
-                            Text(channelName, color = Color(0xFF9EB0C7), fontSize = 11.sp)
+                            Text(channelName, color = metaChipText, fontSize = 11.sp)
                         }
-                        Text(item.updatedLabel, color = Color(0xFF787F8D), fontSize = 11.sp)
+                        Text(item.updatedLabel, color = c.textMuted, fontSize = 11.sp)
                     }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(0.8.dp)
-                            .background(Color(0xFF1A1C21)),
+                            .background(editorDivider),
                     )
                 }
             }
@@ -926,63 +1091,151 @@ fun SummaryEditorOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(0.8.dp)
-                .background(Color(0xFF1A1C21)),
+                .background(editorDivider),
         )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF101216))
+                .background(toolbarBg)
                 .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ToolbarChip("H2") {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ToolbarChip(s.summaryBlockHeading) {
                     blocks.add(MdBlock(nextBlockId++, MdBlockType.Heading2, ""))
                     flushSave()
                 }
-                ToolbarChip("正文") {
+                ToolbarChip(s.summaryBlockBody) {
                     blocks.add(MdBlock(nextBlockId++, MdBlockType.Paragraph, ""))
                     flushSave()
                 }
-                ToolbarChip("• 列表") {
+                ToolbarChip(s.summaryBlockList) {
                     blocks.add(MdBlock(nextBlockId++, MdBlockType.Bullet, ""))
                     flushSave()
                 }
-                ToolbarChip("☑ 待办") {
+                ToolbarChip(s.summaryBlockTodo) {
                     blocks.add(MdBlock(nextBlockId++, MdBlockType.Todo, "", checked = false))
                     flushSave()
                 }
-                ToolbarChip("❝ 结论") {
+                ToolbarChip(s.summaryBlockConclusion) {
                     blocks.add(MdBlock(nextBlockId++, MdBlockType.Callout, ""))
                     flushSave()
                 }
             }
 
+            Spacer(Modifier.width(8.dp))
             Text(
-                text = "删除",
-                color = Color(0xFFD06A6A),
+                text = s.delete,
+                color = c.danger,
                 fontSize = 12.sp,
+                maxLines = 1,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { onDelete() }
+                    .clickable {
+                        if (skipDeleteConfirm) {
+                            onDelete()
+                        } else {
+                            dontAskAgainChecked = false
+                            showDeleteConfirm = true
+                        }
+                    }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             )
         }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = c.surfaceCard,
+            titleContentColor = c.textPrimary,
+            textContentColor = c.textSecondary,
+            title = { Text(s.summaryDeleteConfirmTitle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(s.summaryDeleteConfirmBody)
+                    val checkboxBorder = if (c.isDark) Color(0xFF4D5360) else c.textMuted
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { dontAskAgainChecked = !dontAskAgainChecked }
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(if (dontAskAgainChecked) c.accent.primary else Color.Transparent)
+                                .border(
+                                    1.4.dp,
+                                    if (dontAskAgainChecked) c.accent.primary else checkboxBorder,
+                                    RoundedCornerShape(5.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (dontAskAgainChecked) {
+                                PietoIcon(IconKind.Check, tint = Color.White, size = 11.dp, strokeWidth = 2.4.dp)
+                            }
+                        }
+                        Text(
+                            text = s.summaryDeleteDontAskAgain,
+                            color = c.textPrimary,
+                            fontSize = 13.5.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val shouldSkipNext = dontAskAgainChecked
+                        showDeleteConfirm = false
+                        if (shouldSkipNext) {
+                            onSkipDeleteConfirm()
+                        }
+                        onDelete()
+                    },
+                ) {
+                    Text(s.delete, color = c.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirm = false },
+                ) {
+                    Text(s.cancel, color = c.textSecondary)
+                }
+            },
+        )
     }
 }
 
 @Composable
 private fun ToolbarChip(label: String, onClick: () -> Unit) {
+    val c = LocalPietoColors.current
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xFF1A1D23))
+            .background(if (c.isDark) Color(0xFF1A1D23) else c.surfaceInner)
             .clickable { onClick() }
             .padding(horizontal = 9.dp, vertical = 6.dp),
     ) {
-        Text(label, color = Color(0xFFD8DCE5), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(
+            label,
+            color = if (c.isDark) Color(0xFFD8DCE5) else c.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }
 
@@ -993,17 +1246,23 @@ private fun MarkdownBlockRow(
     onToggleChecked: () -> Unit,
 ) {
     val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
+    val bodyColor = if (c.isDark) Color(0xFFD8DCE5) else c.textBubble
+    val calloutBg = if (c.isDark) Color(0xFF161B23) else c.surfaceCard
+    val calloutText = if (c.isDark) Color(0xFFDAE6F5) else c.textPrimary
+    val todoBorder = if (c.isDark) Color(0xFF4D5360) else c.textMuted
+
     when (block.type) {
         MdBlockType.Heading2 -> {
             PietoTextField(
                 value = block.text,
                 onValueChange = onTextChange,
-                placeholder = "小标题",
+                placeholder = s.summaryHeadingPlaceholder,
                 fontSize = 16.sp,
                 lineHeight = 22.sp,
-                textColor = Color(0xFFF1F3F7),
+                textColor = c.textPrimary,
                 fontWeight = FontWeight.SemiBold,
-                placeholderColor = Color(0xFF5E6470),
+                placeholderColor = c.textPlaceholder,
                 singleLine = false,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1016,7 +1275,7 @@ private fun MarkdownBlockRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF161B23))
+                    .background(calloutBg)
                     .padding(vertical = 10.dp, horizontal = 12.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1031,11 +1290,11 @@ private fun MarkdownBlockRow(
                 PietoTextField(
                     value = block.text,
                     onValueChange = onTextChange,
-                    placeholder = "写下拍定的核心结论…",
+                    placeholder = s.summaryConclusionPlaceholder,
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,
-                    textColor = Color(0xFFDAE6F5),
-                    placeholderColor = Color(0xFF5E6470),
+                    textColor = calloutText,
+                    placeholderColor = c.textPlaceholder,
                     singleLine = false,
                     modifier = Modifier.weight(1f),
                 )
@@ -1050,18 +1309,18 @@ private fun MarkdownBlockRow(
             ) {
                 Text(
                     text = "•",
-                    color = Color(0xFF788292),
+                    color = c.textMuted,
                     fontSize = 15.sp,
                     modifier = Modifier.padding(top = 1.dp),
                 )
                 PietoTextField(
                     value = block.text,
                     onValueChange = onTextChange,
-                    placeholder = "列表要点…",
+                    placeholder = s.summaryListPlaceholder,
                     fontSize = 14.sp,
                     lineHeight = 21.sp,
-                    textColor = Color(0xFFD8DCE5),
-                    placeholderColor = Color(0xFF5E6470),
+                    textColor = bodyColor,
+                    placeholderColor = c.textPlaceholder,
                     singleLine = false,
                     modifier = Modifier.weight(1f),
                 )
@@ -1082,7 +1341,7 @@ private fun MarkdownBlockRow(
                         .background(if (block.checked) c.accent.primary else Color.Transparent)
                         .border(
                             1.4.dp,
-                            if (block.checked) c.accent.primary else Color(0xFF4D5360),
+                            if (block.checked) c.accent.primary else todoBorder,
                             RoundedCornerShape(5.dp),
                         )
                         .clickable { onToggleChecked() },
@@ -1095,12 +1354,12 @@ private fun MarkdownBlockRow(
                 PietoTextField(
                     value = block.text,
                     onValueChange = onTextChange,
-                    placeholder = "待办事项…",
+                    placeholder = s.summaryTodoPlaceholder,
                     fontSize = 14.sp,
                     lineHeight = 21.sp,
-                    textColor = if (block.checked) Color(0xFF6D7482) else Color(0xFFD8DCE5),
+                    textColor = if (block.checked) c.textMuted else bodyColor,
                     textDecoration = if (block.checked) TextDecoration.LineThrough else TextDecoration.None,
-                    placeholderColor = Color(0xFF5E6470),
+                    placeholderColor = c.textPlaceholder,
                     singleLine = false,
                     modifier = Modifier.weight(1f),
                 )
@@ -1111,11 +1370,11 @@ private fun MarkdownBlockRow(
             PietoTextField(
                 value = block.text,
                 onValueChange = onTextChange,
-                placeholder = "输入正文…",
+                placeholder = s.summaryBodyPlaceholder,
                 fontSize = 14.sp,
                 lineHeight = 21.sp,
-                textColor = Color(0xFFD8DCE5),
-                placeholderColor = Color(0xFF5E6470),
+                textColor = bodyColor,
+                placeholderColor = c.textPlaceholder,
                 singleLine = false,
                 modifier = Modifier.fillMaxWidth(),
             )

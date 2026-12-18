@@ -1,21 +1,60 @@
 package ai.pieto.app.ui.chat
 
+import ai.pieto.app.data.PietoApiClient
+import ai.pieto.app.i18n.LocalPietoStrings
+import ai.pieto.app.i18n.PietoStrings
+
 import ai.pieto.app.ui.components.IconKind
 import ai.pieto.app.ui.components.PietoIcon
 import ai.pieto.app.ui.model.MessageSegment
 import ai.pieto.app.ui.theme.LocalPietoColors
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.util.LruCache
+import android.webkit.MimeTypeMap
+import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
+import android.content.ClipboardManager
+import kotlin.math.abs
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +74,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +82,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +95,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
@@ -64,18 +107,52 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
 private object ImageBitmapCache {
-    private val cache = object : LruCache<String, Bitmap>(24) {}
+    private const val MAX_BYTES = 24 * 1024 * 1024 // 24 MB
+    private val cache = object : LruCache<String, Bitmap>(MAX_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            value.allocationByteCount.coerceAtLeast(1)
+    }
 
     fun get(key: String): Bitmap? = cache.get(key)
     fun put(key: String, bmp: Bitmap) {
-        cache.put(key, bmp)
+        if (bmp.allocationByteCount <= MAX_BYTES) {
+            cache.put(key, bmp)
+        }
     }
+}
+
+private val fallbackAttachmentApiClient: PietoApiClient by lazy { PietoApiClient() }
+
+private fun downloadAttachmentToCache(
+    context: Context,
+    attachmentId: String,
+    preferredName: String? = null,
+    mimeType: String? = null,
+    api: PietoApiClient? = null,
+): File? {
+    val cleanId = attachmentId.trim()
+    if (cleanId.isEmpty()) return null
+    val safeId = cleanId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    val dir = File(context.cacheDir, "attachments").apply { mkdirs() }
+    val extFromName = preferredName?.substringAfterLast('.', "")
+        ?.takeIf { it.isNotEmpty() && it.length <= 10 && it.all(Char::isLetterOrDigit) }
+    val extFromMime = mimeType?.trim()?.takeIf { it.isNotEmpty() }
+        ?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it.lowercase(Locale.ROOT)) }
+    val ext = extFromName ?: extFromMime
+    val targetFile = File(dir, if (!ext.isNullOrBlank()) "$safeId.$ext" else safeId)
+    if (targetFile.exists() && targetFile.isFile && targetFile.length() > 0L) {
+        return targetFile
+    }
+    val client = api ?: fallbackAttachmentApiClient
+    return if (client.downloadAttachmentToFile(cleanId, targetFile)) targetFile else null
 }
 
 suspend fun loadDecodedImageBitmap(
@@ -83,13 +160,37 @@ suspend fun loadDecodedImageBitmap(
     uriStr: String,
     dataBase64: String? = null,
     maxDim: Int = 720,
+    storedPath: String? = null,
+    attachmentId: String? = null,
+    api: PietoApiClient? = null,
 ): ImageBitmap? = withContext(Dispatchers.IO) {
-    val cacheKey = "${uriStr.ifBlank { dataBase64?.take(32).orEmpty() }}@$maxDim"
+    val keyBase = imageCacheKeyBase(uriStr, dataBase64, storedPath, attachmentId)
+    val cacheKey = "$keyBase@$maxDim"
     ImageBitmapCache.get(cacheKey)?.let { return@withContext it.asImageBitmap() }
 
     val bmp: Bitmap? = runCatching {
         if (uriStr.isNotBlank()) {
             decodeFromUri(context, uriStr, maxDim)
+        } else {
+            null
+        }
+    }.getOrNull() ?: runCatching {
+        val path = storedPath?.trim().orEmpty()
+        if (path.isNotEmpty()) {
+            val f = File(path)
+            if (f.exists() && f.isFile) decodeFromUri(context, f.absolutePath, maxDim) else null
+        } else {
+            null
+        }
+    }.getOrNull() ?: runCatching {
+        val attId = attachmentId?.trim().orEmpty()
+        if (attId.isNotEmpty()) {
+            val cached = downloadAttachmentToCache(context, attId, api = api)
+            if (cached != null && cached.exists() && cached.isFile) {
+                decodeFromUri(context, cached.absolutePath, maxDim)
+            } else {
+                null
+            }
         } else {
             null
         }
@@ -110,6 +211,198 @@ suspend fun loadDecodedImageBitmap(
         null
     }
 }
+
+private fun imageCacheKeyBase(
+    uriStr: String,
+    dataBase64: String?,
+    storedPath: String?,
+    attachmentId: String?,
+): String = uriStr.ifBlank {
+    storedPath?.takeIf { it.isNotBlank() }
+        ?: attachmentId?.takeIf { it.isNotBlank() }
+        ?: dataBase64?.take(32).orEmpty()
+}
+
+/** 同步偷看内存缓存：优先拿最清晰的一档，用来在大图打开瞬间先铺底图。 */
+private fun peekCachedImageBitmap(
+    uriStr: String,
+    dataBase64: String?,
+    storedPath: String?,
+    attachmentId: String?,
+    dims: List<Int> = listOf(2048, 720, 640, 96),
+): ImageBitmap? {
+    val keyBase = imageCacheKeyBase(uriStr, dataBase64, storedPath, attachmentId)
+    if (keyBase.isBlank()) return null
+    return dims.firstNotNullOfOrNull { ImageBitmapCache.get("$keyBase@$it") }?.asImageBitmap()
+}
+
+/** 图片真实格式：扩展名（不带点）+ MIME。 */
+private data class ImageFormat(val ext: String, val mime: String)
+
+private fun formatFromMime(mime: String?): ImageFormat? {
+    val m = mime?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.startsWith("image/") } ?: return null
+    val ext = when (m) {
+        "image/jpeg", "image/jpg", "image/pjpeg" -> "jpg"
+        "image/heif", "image/heic" -> "heic"
+        "image/x-ms-bmp", "image/bmp" -> "bmp"
+        else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(m) ?: m.substringAfter('/')
+    }
+    return ImageFormat(ext, if (m == "image/jpg" || m == "image/pjpeg") "image/jpeg" else m)
+}
+
+/** 按文件头魔数判断，覆盖常见格式；判断不出返回 null。 */
+private fun formatFromMagic(h: ByteArray): ImageFormat? {
+    fun ascii(from: Int, len: Int) =
+        if (h.size >= from + len) String(h, from, len, Charsets.US_ASCII) else ""
+    return when {
+        h.size >= 3 && h[0] == 0xFF.toByte() && h[1] == 0xD8.toByte() && h[2] == 0xFF.toByte() ->
+            ImageFormat("jpg", "image/jpeg")
+        h.size >= 8 && h[0] == 0x89.toByte() && ascii(1, 3) == "PNG" -> ImageFormat("png", "image/png")
+        ascii(0, 4) == "GIF8" -> ImageFormat("gif", "image/gif")
+        ascii(0, 4) == "RIFF" && ascii(8, 4) == "WEBP" -> ImageFormat("webp", "image/webp")
+        ascii(0, 2) == "BM" -> ImageFormat("bmp", "image/bmp")
+        ascii(4, 4) == "ftyp" -> when (ascii(8, 4)) {
+            "avif", "avis" -> ImageFormat("avif", "image/avif")
+            else -> ImageFormat("heic", "image/heic")
+        }
+        else -> null
+    }
+}
+
+/**
+ * 识别图片真实格式，不信文件名：
+ * 文件头魔数 → 系统解码器判定 → 现有扩展名 → 兄底 jpg。
+ */
+private fun detectImageFormat(file: File): ImageFormat {
+    val head = runCatching {
+        file.inputStream().use { s -> ByteArray(16).let { b -> b.copyOf(s.read(b).coerceAtLeast(0)) } }
+    }.getOrDefault(ByteArray(0))
+    formatFromMagic(head)?.let { return it }
+    runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        formatFromMime(opts.outMimeType)
+    }.getOrNull()?.let { return it }
+    val ext = file.extension.lowercase(Locale.ROOT)
+    formatFromMime(MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext))?.let { return it }
+    return ImageFormat("jpg", "image/jpeg")
+}
+
+/** 扩展名和真实格式不一致时，复制一份正确命名的副本（不动原缓存，避免影响附件缓存命中）。 */
+private fun withCorrectImageExt(file: File): File {
+    val fmt = detectImageFormat(file)
+    if (file.extension.equals(fmt.ext, ignoreCase = true)) return file
+    val fixed = File(file.parentFile, "${file.nameWithoutExtension}.${fmt.ext}")
+    if (fixed.exists() && fixed.length() == file.length()) return fixed
+    return runCatching { file.copyTo(fixed, overwrite = true) }.getOrDefault(file)
+}
+
+/**
+ * 把任意来源（content uri / 本地路径 / 附件 id / base64）的原图落到 cacheDir/attachments 下，
+ * 保证 FileProvider 可分享、可写入相册。用原始字节，不用解码后的缩略图，避免画质损失。
+ */
+private suspend fun resolveOriginalImageFile(
+    context: Context,
+    uriStr: String,
+    dataBase64: String?,
+    storedPath: String?,
+    attachmentId: String?,
+    api: PietoApiClient?,
+): File? = withContext(Dispatchers.IO) {
+    resolveOriginalImageFileRaw(context, uriStr, dataBase64, storedPath, attachmentId, api)
+        ?.let(::withCorrectImageExt)
+}
+
+private fun resolveOriginalImageFileRaw(
+    context: Context,
+    uriStr: String,
+    dataBase64: String?,
+    storedPath: String?,
+    attachmentId: String?,
+    api: PietoApiClient?,
+): File? = run {
+    val dir = File(context.cacheDir, "attachments").apply { mkdirs() }
+    val keyBase = imageCacheKeyBase(uriStr, dataBase64, storedPath, attachmentId)
+    val stem = "img_" + Integer.toHexString(keyBase.hashCode())
+
+    fun inAttachments(f: File) = f.canonicalPath.startsWith(dir.canonicalPath)
+
+    fun copyIn(open: () -> java.io.InputStream?): File? = runCatching {
+        val tmp = File(dir, "$stem.tmp")
+        open()?.use { input -> tmp.outputStream().use { input.copyTo(it) } } ?: return@runCatching null
+        val out = File(dir, "$stem.${detectImageFormat(tmp).ext}")
+        if (!tmp.renameTo(out)) { tmp.copyTo(out, overwrite = true); tmp.delete() }
+        out.takeIf { it.length() > 0L }
+    }.getOrNull()
+
+    fun fromLocal(f: File): File? =
+        if (!f.exists() || !f.isFile) null
+        else if (inAttachments(f)) f
+        else copyIn { f.inputStream() }
+
+    val clean = uriStr.trim()
+    if (clean.isNotEmpty()) {
+        val parsed = Uri.parse(clean)
+        val local = when {
+            clean.startsWith("/") -> File(clean)
+            parsed.scheme.equals("file", true) -> parsed.path?.let { File(it) }
+            else -> null
+        }
+        val hit = if (local != null) fromLocal(local)
+        else copyIn { runCatching { context.contentResolver.openInputStream(parsed) }.getOrNull() }
+        if (hit != null) return@run hit
+    }
+    storedPath?.trim()?.takeIf { it.isNotEmpty() }?.let { fromLocal(File(it)) }?.let { return@run it }
+    attachmentId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        downloadAttachmentToCache(context, it, api = api)
+    }?.let { return@run it }
+    if (!dataBase64.isNullOrBlank()) {
+        val bytes = runCatching {
+            Base64.decode(dataBase64.substringAfter("base64,", dataBase64), Base64.DEFAULT)
+        }.getOrNull()
+        if (bytes != null && bytes.isNotEmpty()) {
+            return@run copyIn { bytes.inputStream() }
+        }
+    }
+    null
+}
+
+/** Android 10+ 走 MediaStore，免存储权限；写入 Pictures/Pieto。 */
+private suspend fun saveImageToGallery(context: Context, file: File): Boolean = withContext(Dispatchers.IO) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext false
+    val resolver = context.contentResolver
+    val fmt = detectImageFormat(file)
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, "Pieto_${System.currentTimeMillis()}.${fmt.ext}")
+        put(MediaStore.Images.Media.MIME_TYPE, fmt.mime)
+        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Pieto")
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+    val item = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@withContext false
+    val ok = runCatching {
+        resolver.openOutputStream(item)?.use { out -> file.inputStream().use { it.copyTo(out) } } != null
+    }.getOrDefault(false)
+    if (ok) {
+        resolver.update(item, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+    } else {
+        runCatching { resolver.delete(item, null, null) }
+    }
+    ok
+}
+
+private fun shareImageFile(context: Context, file: File): Boolean = runCatching {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = detectImageFormat(file).mime
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri(null, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(
+        Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+    true
+}.getOrDefault(false)
 
 private fun decodeFromUri(context: Context, uriStr: String, maxDim: Int): Bitmap? {
     val uri = Uri.parse(uriStr)
@@ -156,34 +449,38 @@ data class FileTypeVisual(
     val bgColor: Color,
 )
 
-fun resolveFileTypeVisual(fileName: String, mimeType: String = ""): FileTypeVisual {
+fun resolveFileTypeVisual(
+    fileName: String,
+    mimeType: String = "",
+    strings: PietoStrings = PietoStrings.ZH_HANS,
+): FileTypeVisual {
     val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
     val mime = mimeType.lowercase(Locale.ROOT)
     return when {
         ext == "pdf" || mime.contains("pdf") ->
-            FileTypeVisual("PDF", "PDF 文档", Color(0xFFF87171), Color(0x2AEF4444))
+            FileTypeVisual("PDF", strings.fileTypePdf, Color(0xFFF87171), Color(0x2AEF4444))
         ext in setOf("doc", "docx", "rtf", "pages") || mime.contains("word") ->
-            FileTypeVisual("DOC", "Word 文档", Color(0xFF60A5FA), Color(0x2A3B82F6))
+            FileTypeVisual("DOC", strings.fileTypeWord, Color(0xFF60A5FA), Color(0x2A3B82F6))
         ext in setOf("xls", "xlsx", "csv", "numbers") || mime.contains("spreadsheet") || mime.contains("csv") ->
-            FileTypeVisual("XLS", "表格文件", Color(0xFF34D399), Color(0x2A10B981))
+            FileTypeVisual("XLS", strings.fileTypeSpreadsheet, Color(0xFF34D399), Color(0x2A10B981))
         ext in setOf("ppt", "pptx", "key") ->
-            FileTypeVisual("PPT", "演示文稿", Color(0xFFFB923C), Color(0x2AF97316))
+            FileTypeVisual("PPT", strings.fileTypePresentation, Color(0xFFFB923C), Color(0x2AF97316))
         ext in setOf("md", "markdown", "txt", "log") || mime.startsWith("text/plain") ->
-            FileTypeVisual("MD", if (ext == "md") "Markdown" else "纯文本", Color(0xFF93C5FD), Color(0x2660A5FA))
+            FileTypeVisual("MD", if (ext == "md") "Markdown" else strings.fileTypePlainText, Color(0xFF93C5FD), Color(0x2660A5FA))
         ext in setOf("kt", "java", "ts", "tsx", "js", "mjs", "cjs", "py", "go", "rs", "c", "cpp", "h", "swift", "json", "yaml", "yml", "xml", "html", "css", "sql", "sh") ->
-            FileTypeVisual(ext.uppercase(Locale.ROOT).take(4), "代码文件", Color(0xFFC084FC), Color(0x2AA855F7))
+            FileTypeVisual(ext.uppercase(Locale.ROOT).take(4), strings.fileTypeCode, Color(0xFFC084FC), Color(0x2AA855F7))
         ext in setOf("zip", "tar", "gz", "tgz", "7z", "rar", "bz2") || mime.contains("zip") ->
-            FileTypeVisual("ZIP", "压缩包", Color(0xFFFBBF24), Color(0x2AF59E0B))
+            FileTypeVisual("ZIP", strings.fileTypeArchive, Color(0xFFFBBF24), Color(0x2AF59E0B))
         ext in setOf("mp3", "wav", "m4a", "aac", "ogg", "flac") || mime.startsWith("audio/") ->
-            FileTypeVisual("AUD", "音频文件", Color(0xFF38BDF8), Color(0x2A0EA5E9))
+            FileTypeVisual("AUD", strings.fileTypeAudio, Color(0xFF38BDF8), Color(0x2A0EA5E9))
         ext in setOf("mp4", "mov", "mkv", "webm", "avi") || mime.startsWith("video/") ->
-            FileTypeVisual("VID", "视频文件", Color(0xFF818CF8), Color(0x2A6366F1))
+            FileTypeVisual("VID", strings.fileTypeVideo, Color(0xFF818CF8), Color(0x2A6366F1))
         ext in setOf("png", "jpg", "jpeg", "webp", "gif", "heic") || mime.startsWith("image/") ->
-            FileTypeVisual("IMG", "图片文件", Color(0xFF2DD4BF), Color(0x2A14B8A6))
+            FileTypeVisual("IMG", strings.fileTypeImage, Color(0xFF2DD4BF), Color(0x2A14B8A6))
         else ->
             FileTypeVisual(
                 badge = if (ext.isNotBlank()) ext.uppercase(Locale.ROOT).take(4) else "FILE",
-                typeLabel = "本地文件",
+                typeLabel = strings.fileTypeLocal,
                 color = Color(0xFFA1A1AA),
                 bgColor = Color(0x2671717A),
             )
@@ -218,22 +515,454 @@ fun formatFileSize(bytes: Long): String {
     }
 }
 
-fun openMediaFileExternally(context: Context, uriStr: String, mimeType: String? = null): Boolean {
-    if (uriStr.isBlank()) return false
-    return runCatching {
-        val uri = Uri.parse(uriStr)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            if (!mimeType.isNullOrBlank()) {
-                setDataAndType(uri, mimeType)
-            } else {
-                data = uri
-            }
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+private fun showFileOpenToast(context: Context, message: String) {
+    val appCtx = context.applicationContext ?: context
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+        Toast.makeText(appCtx, message, Toast.LENGTH_SHORT).show()
+    } else {
+        Handler(Looper.getMainLooper()).post {
+            Toast.makeText(appCtx, message, Toast.LENGTH_SHORT).show()
         }
+    }
+}
+
+private fun resolveMimeType(fileNameOrUri: String, mimeType: String?): String? {
+    val explicit = mimeType?.trim()?.takeIf {
+        it.isNotEmpty() && !it.equals("application/octet-stream", ignoreCase = true)
+    }
+    if (explicit != null) return explicit
+    val cleanPath = fileNameOrUri.substringBefore('?').substringBefore('#')
+    val ext = cleanPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    if (ext.isNotEmpty() && ext.length <= 10) {
+        val guessed = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        if (!guessed.isNullOrBlank()) return guessed
+    }
+    return mimeType?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+private data class ResolvedContentMeta(
+    val uri: Uri? = null,
+    val displayName: String? = null,
+    val sizeBytes: Long = 0L,
+    val mimeType: String? = null,
+)
+
+private fun queryContentUriMetadata(context: Context, uri: Uri): ResolvedContentMeta? = runCatching {
+    val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        ?.trim()?.takeIf { it.isNotEmpty() }
+    var displayName: String? = null
+    var sizeBytes = 0L
+    context.contentResolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+        null,
+        null,
+        null,
+    )?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                displayName = cursor.getString(nameIdx)?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                sizeBytes = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+            }
+        }
+    }
+    if (displayName == null && sizeBytes <= 0L && mime == null) null
+    else ResolvedContentMeta(uri = uri, displayName = displayName, sizeBytes = sizeBytes, mimeType = mime)
+}.getOrNull()
+
+private fun resolveExportedArtifactFallback(context: Context, rawPath: String): Pair<Uri?, File?> {
+    val trimmed = rawPath.trim().removePrefix("./")
+    if (trimmed.isEmpty()) return null to null
+    val lowered = trimmed.lowercase(Locale.ROOT)
+    val isExportRelative = lowered.startsWith("download/pieto/") ||
+        lowered.startsWith("downloads/pieto/") ||
+        lowered.startsWith("android/data/${context.packageName.lowercase(Locale.ROOT)}/files/download/pieto/")
+    if (!isExportRelative) return null to null
+    val fileName = trimmed.substringAfterLast('/').trim()
+    if (fileName.isEmpty()) return null to null
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val foundUri = runCatching {
+            val resolver = context.contentResolver
+            val selection =
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+            val args = arrayOf(fileName, "%${Environment.DIRECTORY_DOWNLOADS}/Pieto%")
+            resolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.MediaColumns._ID),
+                selection,
+                args,
+                "${MediaStore.MediaColumns.DATE_ADDED} DESC",
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(0))
+                } else null
+            }
+        }.getOrNull()
+        if (foundUri != null) return foundUri to null
+    }
+
+    val candidates = listOfNotNull(
+        context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(File(it, "Pieto"), fileName) },
+        File(File(context.filesDir, Environment.DIRECTORY_DOWNLOADS), "Pieto/$fileName"),
+        runCatching {
+            @Suppress("DEPRECATION")
+            File(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Pieto"), fileName)
+        }.getOrNull(),
+    )
+    return null to candidates.firstOrNull { it.exists() && it.isFile }
+}
+
+private fun resolveShareableUriForFile(context: Context, localFile: File): Uri? {
+    val authority = "${context.packageName}.fileprovider"
+    return try {
+        FileProvider.getUriForFile(context, authority, localFile)
+    } catch (_: IllegalArgumentException) {
+        val cacheDir = File(context.cacheDir, "attachments").apply { mkdirs() }
+        val copied = File(cacheDir, localFile.name)
+        val ok = runCatching {
+            if (copied.absolutePath != localFile.absolutePath) {
+                localFile.copyTo(copied, overwrite = true)
+            }
+            true
+        }.getOrDefault(false)
+        if (!ok) return null
+        runCatching { FileProvider.getUriForFile(context, authority, copied) }.getOrNull()
+    }
+}
+
+private fun launchExternalViewForFile(
+    context: Context,
+    localFile: File,
+    mimeType: String?,
+): Boolean {
+    val s = PietoStrings.forContext(context)
+    val targetUri = resolveShareableUriForFile(context, localFile)
+    if (targetUri == null) {
+        showFileOpenToast(context, s.toastFileShareFailed)
+        return false
+    }
+
+    val resolvedMime = resolveMimeType(localFile.name, mimeType)
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        if (!resolvedMime.isNullOrBlank()) {
+            setDataAndType(targetUri, resolvedMime)
+        } else {
+            data = targetUri
+        }
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return try {
         context.startActivity(intent)
         true
-    }.getOrDefault(false)
+    } catch (_: ActivityNotFoundException) {
+        showFileOpenToast(context, s.toastFileNoApp)
+        false
+    } catch (e: Exception) {
+        showFileOpenToast(context, s.toastFileOpenFailed(e.message ?: s.unknownError))
+        false
+    }
+}
+
+private fun launchExternalViewForContentUri(
+    context: Context,
+    uri: Uri,
+    mimeType: String?,
+    fileName: String?,
+): Boolean {
+    val meta = queryContentUriMetadata(context, uri)
+    val resolvedMime = resolveMimeType(
+        meta?.displayName ?: fileName ?: uri.toString(),
+        mimeType?.takeIf { !it.equals("application/octet-stream", ignoreCase = true) } ?: meta?.mimeType,
+    )
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        if (!resolvedMime.isNullOrBlank()) {
+            setDataAndType(uri, resolvedMime)
+        } else {
+            data = uri
+        }
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(intent)
+    return true
+}
+
+private fun launchExternalShareForUri(
+    context: Context,
+    targetUri: Uri,
+    mimeType: String?,
+    fileName: String?,
+): Boolean {
+    val s = PietoStrings.forContext(context)
+    val meta = if (targetUri.scheme.equals("content", ignoreCase = true)) {
+        queryContentUriMetadata(context, targetUri)
+    } else null
+    val effectiveName = meta?.displayName ?: fileName
+    val resolvedMime = resolveMimeType(
+        effectiveName ?: targetUri.toString(),
+        mimeType?.takeIf { !it.equals("application/octet-stream", ignoreCase = true) } ?: meta?.mimeType,
+    ) ?: "*/*"
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = resolvedMime
+        putExtra(Intent.EXTRA_STREAM, targetUri)
+        if (!effectiveName.isNullOrBlank()) {
+            putExtra(Intent.EXTRA_TITLE, effectiveName)
+        }
+        clipData = ClipData.newRawUri(effectiveName, targetUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    return try {
+        context.startActivity(
+            Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        true
+    } catch (_: ActivityNotFoundException) {
+        showFileOpenToast(context, s.toastFileNoApp)
+        false
+    } catch (_: Exception) {
+        showFileOpenToast(context, s.toastFileShareFailed)
+        false
+    }
+}
+
+private fun launchExternalShareForFile(
+    context: Context,
+    localFile: File,
+    mimeType: String?,
+): Boolean {
+    val s = PietoStrings.forContext(context)
+    val targetUri = resolveShareableUriForFile(context, localFile)
+    if (targetUri == null) {
+        showFileOpenToast(context, s.toastFileShareFailed)
+        return false
+    }
+    return launchExternalShareForUri(context, targetUri, mimeType, localFile.name)
+}
+
+private fun isContentUriReadable(context: Context, uri: Uri): Boolean = runCatching {
+    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+}.getOrDefault(false)
+
+fun openMediaFileExternally(
+    context: Context,
+    uriStr: String,
+    mimeType: String? = null,
+    storedPath: String? = null,
+    attachmentId: String? = null,
+    fileName: String? = null,
+    api: PietoApiClient? = null,
+): Boolean {
+    val s = PietoStrings.forContext(context)
+    val cleanUri = uriStr.trim()
+    val cleanStored = storedPath?.trim().orEmpty()
+    val cleanAttId = attachmentId?.trim().orEmpty()
+    if (cleanUri.isEmpty() && cleanStored.isEmpty() && cleanAttId.isEmpty()) {
+        showFileOpenToast(context, s.toastFileInvalidPath)
+        return false
+    }
+
+    return try {
+        // 1. Try primary uriStr if present and valid
+        if (cleanUri.isNotEmpty()) {
+            val parsed = Uri.parse(cleanUri)
+            val scheme = parsed.scheme?.lowercase(Locale.ROOT)
+            val localFile: File? = when {
+                cleanUri.startsWith("/") -> File(cleanUri)
+                scheme == "file" -> parsed.path?.let { File(it) }
+                else -> null
+            }
+            if (localFile != null) {
+                if (localFile.exists() && localFile.isFile) {
+                    return launchExternalViewForFile(context, localFile, mimeType)
+                }
+            } else if (scheme == "content") {
+                val hasFallback = cleanStored.isNotEmpty() || cleanAttId.isNotEmpty()
+                if (!hasFallback || isContentUriReadable(context, parsed)) {
+                    return launchExternalViewForContentUri(context, parsed, mimeType, fileName)
+                }
+            } else if (scheme == "http" || scheme == "https") {
+                val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                return true
+            } else {
+                val (fallbackUri, fallbackFile) = resolveExportedArtifactFallback(context, cleanUri)
+                if (fallbackUri != null && isContentUriReadable(context, fallbackUri)) {
+                    return launchExternalViewForContentUri(context, fallbackUri, mimeType, fileName)
+                }
+                if (fallbackFile != null) {
+                    return launchExternalViewForFile(context, fallbackFile, mimeType)
+                }
+            }
+        }
+
+        // 2. Fallback to storedPath if local file exists
+        if (cleanStored.isNotEmpty()) {
+            val storedFile = File(cleanStored)
+            if (storedFile.exists() && storedFile.isFile) {
+                return launchExternalViewForFile(context, storedFile, mimeType)
+            }
+        }
+
+        // 3. Fallback to downloading from local engine via attachmentId
+        if (cleanAttId.isNotEmpty()) {
+            val appCtx = context.applicationContext ?: context
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    val cached = downloadAttachmentToCache(
+                        context = appCtx,
+                        attachmentId = cleanAttId,
+                        preferredName = fileName,
+                        mimeType = mimeType,
+                        api = api,
+                    )
+                    withContext(Dispatchers.Main) {
+                        if (cached != null && cached.exists() && cached.isFile) {
+                            launchExternalViewForFile(appCtx, cached, mimeType)
+                        } else {
+                            showFileOpenToast(appCtx, s.toastFileDownloadFailed)
+                        }
+                    }
+                }
+                return true
+            } else {
+                val cached = downloadAttachmentToCache(
+                    context = appCtx,
+                    attachmentId = cleanAttId,
+                    preferredName = fileName,
+                    mimeType = mimeType,
+                    api = api,
+                )
+                if (cached != null && cached.exists() && cached.isFile) {
+                    return launchExternalViewForFile(appCtx, cached, mimeType)
+                }
+            }
+        }
+
+        showFileOpenToast(context, s.toastFileNotFound)
+        false
+    } catch (_: ActivityNotFoundException) {
+        showFileOpenToast(context, s.toastFileNoApp)
+        false
+    } catch (e: Exception) {
+        showFileOpenToast(context, s.toastFileOpenFailed(e.message ?: s.unknownError))
+        false
+    }
+}
+
+fun shareMediaFileExternally(
+    context: Context,
+    uriStr: String,
+    mimeType: String? = null,
+    storedPath: String? = null,
+    attachmentId: String? = null,
+    fileName: String? = null,
+    api: PietoApiClient? = null,
+): Boolean {
+    val s = PietoStrings.forContext(context)
+    val cleanUri = uriStr.trim()
+    val cleanStored = storedPath?.trim().orEmpty()
+    val cleanAttId = attachmentId?.trim().orEmpty()
+    if (cleanUri.isEmpty() && cleanStored.isEmpty() && cleanAttId.isEmpty()) {
+        showFileOpenToast(context, s.toastFileInvalidPath)
+        return false
+    }
+
+    return try {
+        if (cleanUri.isNotEmpty()) {
+            val parsed = Uri.parse(cleanUri)
+            val scheme = parsed.scheme?.lowercase(Locale.ROOT)
+            val localFile: File? = when {
+                cleanUri.startsWith("/") -> File(cleanUri)
+                scheme == "file" -> parsed.path?.let { File(it) }
+                else -> null
+            }
+            if (localFile != null) {
+                if (localFile.exists() && localFile.isFile) {
+                    return launchExternalShareForFile(context, localFile, mimeType)
+                }
+            } else if (scheme == "content") {
+                val hasFallback = cleanStored.isNotEmpty() || cleanAttId.isNotEmpty()
+                if (!hasFallback || isContentUriReadable(context, parsed)) {
+                    return launchExternalShareForUri(context, parsed, mimeType, fileName)
+                }
+            } else if (scheme == "http" || scheme == "https") {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, cleanUri)
+                }
+                context.startActivity(
+                    Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                return true
+            } else {
+                val (fallbackUri, fallbackFile) = resolveExportedArtifactFallback(context, cleanUri)
+                if (fallbackUri != null && isContentUriReadable(context, fallbackUri)) {
+                    return launchExternalShareForUri(context, fallbackUri, mimeType, fileName)
+                }
+                if (fallbackFile != null) {
+                    return launchExternalShareForFile(context, fallbackFile, mimeType)
+                }
+            }
+        }
+
+        if (cleanStored.isNotEmpty()) {
+            val storedFile = File(cleanStored)
+            if (storedFile.exists() && storedFile.isFile) {
+                return launchExternalShareForFile(context, storedFile, mimeType)
+            }
+        }
+
+        if (cleanAttId.isNotEmpty()) {
+            val appCtx = context.applicationContext ?: context
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    val cached = downloadAttachmentToCache(
+                        context = appCtx,
+                        attachmentId = cleanAttId,
+                        preferredName = fileName,
+                        mimeType = mimeType,
+                        api = api,
+                    )
+                    withContext(Dispatchers.Main) {
+                        if (cached != null && cached.exists() && cached.isFile) {
+                            launchExternalShareForFile(appCtx, cached, mimeType)
+                        } else {
+                            showFileOpenToast(appCtx, s.toastFileDownloadFailed)
+                        }
+                    }
+                }
+                return true
+            } else {
+                val cached = downloadAttachmentToCache(
+                    context = appCtx,
+                    attachmentId = cleanAttId,
+                    preferredName = fileName,
+                    mimeType = mimeType,
+                    api = api,
+                )
+                if (cached != null && cached.exists() && cached.isFile) {
+                    return launchExternalShareForFile(appCtx, cached, mimeType)
+                }
+            }
+        }
+
+        showFileOpenToast(context, s.toastFileNotFound)
+        false
+    } catch (_: ActivityNotFoundException) {
+        showFileOpenToast(context, s.toastFileNoApp)
+        false
+    } catch (_: Exception) {
+        showFileOpenToast(context, s.toastFileShareFailed)
+        false
+    }
 }
 
 /**
@@ -252,19 +981,73 @@ fun FileCardView(
     modifier: Modifier = Modifier,
     onRemove: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    storedPath: String? = null,
+    attachmentId: String? = null,
+    api: PietoApiClient? = null,
+    showShareButton: Boolean = true,
 ) {
     val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
     val context = LocalContext.current
-    val visual = remember(name, mimeType) { resolveFileTypeVisual(name, mimeType) }
-    val displayName = remember(name) { middleEllipsizeFilename(name.ifBlank { "未命名文件" }, 24) }
-    val subtitle = remember(sizeBytes, visual.typeLabel) {
-        val sz = formatFileSize(sizeBytes)
+    var resolvedMeta by remember(uri, name, sizeBytes, mimeType) { mutableStateOf<ResolvedContentMeta?>(null) }
+
+    LaunchedEffect(uri, name, sizeBytes, mimeType) {
+        val cleanUri = uri.trim()
+        if (cleanUri.isEmpty()) return@LaunchedEffect
+        val parsed = Uri.parse(cleanUri)
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT)
+        val meta = withContext(Dispatchers.IO) {
+            when {
+                scheme == "content" -> queryContentUriMetadata(context, parsed)
+                scheme == null && !cleanUri.startsWith("/") -> {
+                    val (fallbackUri, fallbackFile) = resolveExportedArtifactFallback(context, cleanUri)
+                    when {
+                        fallbackUri != null -> queryContentUriMetadata(context, fallbackUri)
+                        fallbackFile != null -> ResolvedContentMeta(
+                            displayName = fallbackFile.name,
+                            sizeBytes = fallbackFile.length(),
+                        )
+                        else -> null
+                    }
+                }
+                else -> null
+            }
+        }
+        resolvedMeta = meta
+    }
+
+    val effectiveUri = resolvedMeta?.uri?.toString() ?: uri
+    val rawNameIsOpaque = name.isBlank() ||
+        name == uri ||
+        (uri.startsWith("content://", ignoreCase = true) && name.all(Char::isDigit))
+    val effectiveName = if (rawNameIsOpaque && !resolvedMeta?.displayName.isNullOrBlank()) {
+        resolvedMeta!!.displayName!!
+    } else {
+        name.ifBlank { resolvedMeta?.displayName.orEmpty() }
+    }
+    val effectiveMimeType = if (mimeType.isBlank() || mimeType.equals("application/octet-stream", ignoreCase = true)) {
+        resolvedMeta?.mimeType ?: mimeType
+    } else {
+        mimeType
+    }
+    val effectiveSizeBytes = if (sizeBytes > 0L) sizeBytes else (resolvedMeta?.sizeBytes ?: 0L)
+
+    val visual = remember(effectiveName, effectiveMimeType, s) {
+        resolveFileTypeVisual(effectiveName, effectiveMimeType, s)
+    }
+    val displayName = remember(effectiveName, s) {
+        middleEllipsizeFilename(effectiveName.ifBlank { s.chatUnnamedFile }, 24)
+    }
+    val subtitle = remember(effectiveSizeBytes, visual.typeLabel) {
+        val sz = formatFileSize(effectiveSizeBytes)
         if (sz.isNotEmpty()) "$sz · ${visual.typeLabel}" else visual.typeLabel
     }
+    val canShare = showShareButton && onRemove == null &&
+        (effectiveUri.isNotBlank() || !storedPath.isNullOrBlank() || !attachmentId.isNullOrBlank())
 
     Row(
         modifier = modifier
-            .widthIn(min = 176.dp, max = 264.dp)
+            .widthIn(min = 176.dp, max = 280.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0xFF17191E))
             .border(1.dp, Color(0xFF282C36), RoundedCornerShape(14.dp))
@@ -272,7 +1055,15 @@ fun FileCardView(
                 if (onClick != null) {
                     onClick()
                 } else {
-                    openMediaFileExternally(context, uri, mimeType)
+                    openMediaFileExternally(
+                        context = context,
+                        uriStr = effectiveUri,
+                        mimeType = effectiveMimeType,
+                        storedPath = storedPath,
+                        attachmentId = attachmentId,
+                        fileName = effectiveName,
+                        api = api,
+                    )
                 }
             }
             .padding(horizontal = 10.dp, vertical = 9.dp),
@@ -328,6 +1119,28 @@ fun FileCardView(
             ) {
                 PietoIcon(IconKind.Close, tint = c.textSecondary, size = 11.dp)
             }
+        } else if (canShare) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF232730))
+                    .clickable {
+                        shareMediaFileExternally(
+                            context = context,
+                            uriStr = effectiveUri,
+                            mimeType = effectiveMimeType,
+                            storedPath = storedPath,
+                            attachmentId = attachmentId,
+                            fileName = effectiveName,
+                            api = api,
+                        )
+                    }
+                    .semantics { contentDescription = s.chatImageShare },
+                contentAlignment = Alignment.Center,
+            ) {
+                PietoIcon(IconKind.Share, tint = c.textSecondary, size = 14.dp)
+            }
         }
     }
 }
@@ -338,6 +1151,7 @@ fun FileCardView(
     modifier: Modifier = Modifier,
     onRemove: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    api: PietoApiClient? = null,
 ) {
     FileCardView(
         name = segment.name,
@@ -347,6 +1161,9 @@ fun FileCardView(
         modifier = modifier,
         onRemove = onRemove,
         onClick = onClick,
+        storedPath = segment.storedPath,
+        attachmentId = segment.attachmentId,
+        api = api,
     )
 }
 
@@ -359,13 +1176,24 @@ fun ImageThumbCardView(
     modifier: Modifier = Modifier,
     onRemove: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    api: PietoApiClient? = null,
 ) {
     val context = LocalContext.current
-    var bitmap by remember(segment.uri, segment.dataBase64) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(segment.uri, segment.storedPath, segment.attachmentId, segment.dataBase64) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
     var showFullScreen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(segment.uri, segment.dataBase64) {
-        bitmap = loadDecodedImageBitmap(context, segment.uri, segment.dataBase64, maxDim = 640)
+    LaunchedEffect(segment.uri, segment.storedPath, segment.attachmentId, segment.dataBase64, api) {
+        bitmap = loadDecodedImageBitmap(
+            context = context,
+            uriStr = segment.uri,
+            dataBase64 = segment.dataBase64,
+            maxDim = 640,
+            storedPath = segment.storedPath,
+            attachmentId = segment.attachmentId,
+            api = api,
+        )
     }
 
     val aspect = remember(segment.width, segment.height) {
@@ -406,7 +1234,7 @@ fun ImageThumbCardView(
                 PietoIcon(IconKind.Album, tint = Color(0xFF7D8595), size = 24.dp)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = segment.label.ifBlank { "图片" },
+                    text = segment.label.ifBlank { LocalPietoStrings.current.chatPhoto },
                     color = Color(0xFFA8B0BF),
                     fontSize = 11.5.sp,
                     maxLines = 1,
@@ -453,8 +1281,11 @@ fun ImageThumbCardView(
     if (showFullScreen) {
         FullScreenImageDialog(
             uri = segment.uri,
-            label = segment.label.ifBlank { "图片预览" },
+            label = segment.label.ifBlank { LocalPietoStrings.current.chatImagePreview },
             dataBase64 = segment.dataBase64,
+            storedPath = segment.storedPath,
+            attachmentId = segment.attachmentId,
+            api = api,
             onDismiss = { showFullScreen = false },
         )
     }
@@ -465,25 +1296,92 @@ fun FullScreenImageDialog(
     uri: String,
     label: String,
     dataBase64: String? = null,
+    storedPath: String? = null,
+    attachmentId: String? = null,
+    api: PietoApiClient? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    var bitmap by remember(uri, dataBase64) { mutableStateOf<ImageBitmap?>(null) }
+    val s = LocalPietoStrings.current
+    val scope = rememberCoroutineScope()
+    // 打开瞬间先用气泡里已解码的缩略图铺底（对标 Claude/微信：永远不先闪错误态）
+    var bitmap by remember(uri, storedPath, attachmentId, dataBase64) {
+        mutableStateOf(peekCachedImageBitmap(uri, dataBase64, storedPath, attachmentId))
+    }
+    var loading by remember(uri, storedPath, attachmentId, dataBase64) { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+
+    // 手势状态：手指按着时跟手（snap），松手后弹簧回位
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    var gestureActive by remember { mutableStateOf(false) }
+    var showSheet by remember { mutableStateOf(false) }
+    val spec: AnimationSpec<Float> = if (gestureActive) snap() else spring(stiffness = Spring.StiffnessMediumLow)
+    val shownScale by animateFloatAsState(scale, spec, label = "viewerScale")
+    val shownX by animateFloatAsState(offset.x, spec, label = "viewerX")
+    val shownY by animateFloatAsState(offset.y, spec, label = "viewerY")
+    val shownDragY by animateFloatAsState(dragY, spec, label = "viewerDragY")
+    val dragProgress = (abs(shownDragY) / 900f).coerceIn(0f, 1f)
 
-    LaunchedEffect(uri, dataBase64) {
-        bitmap = loadDecodedImageBitmap(context, uri, dataBase64, maxDim = 2048)
+    LaunchedEffect(uri, storedPath, attachmentId, dataBase64, api) {
+        val hd = loadDecodedImageBitmap(
+            context = context,
+            uriStr = uri,
+            dataBase64 = dataBase64,
+            maxDim = 2048,
+            storedPath = storedPath,
+            attachmentId = attachmentId,
+            api = api,
+        )
+        if (hd != null) bitmap = hd
+        loading = false
+    }
+
+    fun runImageAction(action: suspend (File) -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            val file = resolveOriginalImageFile(context, uri, dataBase64, storedPath, attachmentId, api)
+            if (file == null) showFileOpenToast(context, s.chatImageLoadFailed) else action(file)
+            busy = false
+        }
+    }
+    val onShare = {
+        runImageAction { file ->
+            if (!shareImageFile(context, file)) showFileOpenToast(context, s.toastFileShareFailed)
+        }
+    }
+    val onSave = {
+        runImageAction { file ->
+            when {
+                saveImageToGallery(context, file) -> showFileOpenToast(context, s.toastImageSaved)
+                // Android 8/9 无存储权限：退化为系统分享面板，用户可选「保存到相册/文件」
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && shareImageFile(context, file) -> Unit
+                else -> showFileOpenToast(context, s.toastImageSaveFailed)
+            }
+        }
+    }
+    val onCopy = {
+        runImageAction { file ->
+            when {
+                !copyImageToClipboard(context, file) -> showFileOpenToast(context, s.toastImageCopyFailed)
+                // Android 13+ 系统自带「已复制」提示，不重复弹
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> showFileOpenToast(context, s.toastImageCopied)
+            }
+        }
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (showSheet) showSheet = false else onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.94f))
+                // 下拉时背景逐渐变透明，露出聊天页，用户直觉知道「松手就关了」
+                .background(Color.Black.copy(alpha = 0.96f * (1f - dragProgress)))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -498,21 +1396,79 @@ fun FullScreenImageDialog(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
+                        // 单击关闭、双击在点击处放大/还原、长按弹操作菜单
                         .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
-                                scale = nextScale
-                                offset = if (nextScale > 1f) offset + pan else Offset.Zero
+                            detectTapGestures(
+                                onTap = { onDismiss() },
+                                onDoubleTap = { tap ->
+                                    if (scale > 1.05f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        val target = 2.5f
+                                        val center = Offset(size.width / 2f, size.height / 2f)
+                                        scale = target
+                                        offset = clampViewerOffset((center - tap) * (target - 1f), target, size)
+                                    }
+                                },
+                                onLongPress = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showSheet = true
+                                },
+                            )
+                        }
+                        // 双指缩放 / 放大后拖动（不出边界）/ 原尺寸时上下滑关闭
+                        .pointerInput(Unit) {
+                            val slop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                var dismissing = false
+                                var transforming = false
+                                var acc = Offset.Zero
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val pressed = event.changes.count { it.pressed }
+                                    val zoom = event.calculateZoom()
+                                    val pan = event.calculatePan()
+                                    if (!dismissing && (pressed >= 2 || scale > 1f)) {
+                                        transforming = true
+                                        gestureActive = true
+                                        val next = (scale * zoom).coerceIn(1f, 5f)
+                                        scale = next
+                                        offset = if (next > 1f) clampViewerOffset(offset + pan, next, size) else Offset.Zero
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    } else if (!transforming && pressed == 1) {
+                                        acc += pan
+                                        if (!dismissing && abs(acc.y) > slop && abs(acc.y) > abs(acc.x)) {
+                                            dismissing = true
+                                            gestureActive = true
+                                        }
+                                        if (dismissing) {
+                                            dragY += pan.y
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        }
+                                    }
+                                } while (event.changes.any { it.pressed })
+                                gestureActive = false
+                                if (dismissing) {
+                                    if (abs(dragY) > size.height * 0.12f) onDismiss() else dragY = 0f
+                                }
+                                if (scale < 1.02f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                }
                             }
                         }
-                        .graphicsLayer(
-                            scaleX = scale,
-                            scaleY = scale,
-                            translationX = offset.x,
-                            translationY = offset.y,
-                        ),
+                        .graphicsLayer {
+                            // 下拉时图片跟手并轻微缩小（微信 / iOS 相册同款手感）
+                            val shrink = 1f - 0.25f * dragProgress
+                            scaleX = shownScale * shrink
+                            scaleY = shownScale * shrink
+                            translationX = shownX
+                            translationY = shownY + shownDragY
+                        },
                 )
-            } else {
+            } else if (!loading) {
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -520,14 +1476,26 @@ fun FullScreenImageDialog(
                 ) {
                     PietoIcon(IconKind.Album, tint = Color(0xFF9CA3AF), size = 36.dp)
                     Text(label, color = Color(0xFFE5E7EB), fontSize = 14.sp)
-                    Text("无法加载原图（可能已移出本地相册）", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+                    Text(s.chatImageLoadFailed, color = Color(0xFF9CA3AF), fontSize = 12.sp)
                 }
+            }
+
+            // 加载中：没底图时居中转圈；有底图时不打扰，高清图到了直接替换
+            if ((loading && bitmap == null) || busy) {
+                CircularProgressIndicator(
+                    color = Color.White.copy(alpha = 0.85f),
+                    strokeWidth = 2.dp,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(28.dp),
+                )
             }
 
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .graphicsLayer { alpha = (1f - dragProgress * 3f).coerceIn(0f, 1f) }
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -543,18 +1511,116 @@ fun FullScreenImageDialog(
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(12.dp))
+                val actionsEnabled = bitmap != null && !busy
+                ViewerActionButton(IconKind.Share, s.chatImageShare, actionsEnabled, onShare)
+                Spacer(Modifier.width(10.dp))
+                ViewerActionButton(IconKind.Download, s.chatImageSave, actionsEnabled, onSave)
+                Spacer(Modifier.width(10.dp))
+                ViewerActionButton(IconKind.Close, null, true, onDismiss)
+            }
+
+            // 长按操作菜单：底部弹出，点空白或返回键收起
+            AnimatedVisibility(visible = showSheet, enter = fadeIn(), exit = fadeOut()) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF22252D))
-                        .clickable { onDismiss() },
-                    contentAlignment = Alignment.Center,
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { showSheet = false },
+                )
+            }
+            AnimatedVisibility(
+                visible = showSheet,
+                enter = slideInVertically { it },
+                exit = slideOutVertically { it },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                        .background(Color(0xFF1C1E24))
+                        .navigationBarsPadding()
+                        .padding(vertical = 6.dp),
                 ) {
-                    PietoIcon(IconKind.Close, tint = Color.White, size = 15.dp)
+                    val enabled = bitmap != null && !busy
+                    ViewerSheetRow(IconKind.Share, s.chatImageShare, enabled) { showSheet = false; onShare() }
+                    ViewerSheetRow(IconKind.Download, s.chatImageSave, enabled) { showSheet = false; onSave() }
+                    ViewerSheetRow(IconKind.Copy, s.chatImageCopy, enabled) { showSheet = false; onCopy() }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .background(Color(0xFF14161B)),
+                    )
+                    Text(
+                        text = s.cancel,
+                        color = Color(0xFFE5E7EB),
+                        fontSize = 15.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showSheet = false }
+                            .padding(vertical = 15.dp),
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
         }
+    }
+}
+
+private fun clampViewerOffset(o: Offset, s: Float, size: IntSize): Offset {
+    val maxX = size.width * (s - 1f) / 2f
+    val maxY = size.height * (s - 1f) / 2f
+    return Offset(o.x.coerceIn(-maxX, maxX), o.y.coerceIn(-maxY, maxY))
+}
+
+private fun copyImageToClipboard(context: Context, file: File): Boolean = runCatching {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val cm = context.getSystemService(ClipboardManager::class.java) ?: return@runCatching false
+    cm.setPrimaryClip(ClipData.newUri(context.contentResolver, "image", uri))
+    true
+}.getOrDefault(false)
+
+@Composable
+private fun ViewerSheetRow(icon: IconKind, text: String, enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 22.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        val tint = if (enabled) Color(0xFFF2F4F8) else Color(0xFFF2F4F8).copy(alpha = 0.35f)
+        PietoIcon(icon, tint = tint, size = 19.dp)
+        Text(text, color = tint, fontSize = 15.sp)
+    }
+}
+
+@Composable
+private fun ViewerActionButton(
+    icon: IconKind,
+    description: String?,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(Color(0xFF22252D))
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { if (description != null) contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        PietoIcon(
+            icon,
+            tint = if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
+            size = if (icon == IconKind.Close) 15.dp else 17.dp,
+        )
     }
 }
 
@@ -569,8 +1635,10 @@ fun InlineSegmentsBubbleContent(
     segments: List<MessageSegment>,
     textColor: Color = Color.White,
     modifier: Modifier = Modifier,
+    api: PietoApiClient? = null,
 ) {
     val context = LocalContext.current
+    val s = LocalPietoStrings.current
     var previewImage by remember { mutableStateOf<MessageSegment.Image?>(null) }
 
     val hasText = remember(segments) { segments.any { it is MessageSegment.Text && it.text.isNotBlank() } }
@@ -586,22 +1654,23 @@ fun InlineSegmentsBubbleContent(
                     is MessageSegment.Image -> ImageThumbCardView(
                         segment = seg,
                         onClick = { previewImage = seg },
+                        api = api,
                     )
-                    is MessageSegment.File -> FileCardView(segment = seg)
+                    is MessageSegment.File -> FileCardView(segment = seg, api = api)
                     is MessageSegment.Text -> Unit
                 }
             }
         }
     } else {
-        val inlineMap = remember(segments) { mutableMapOf<String, InlineTextContent>() }
-        val annotated = remember(segments) {
+        val inlineMap = remember(segments, s, api) { mutableMapOf<String, InlineTextContent>() }
+        val annotated = remember(segments, s, api) {
             buildAnnotatedString {
                 segments.forEachIndexed { idx, seg ->
                     when (seg) {
                         is MessageSegment.Text -> append(seg.text)
                         is MessageSegment.Image -> {
                             val key = "seg_img_$idx"
-                            val label = seg.label.ifBlank { "图片" }.take(10)
+                            val label = seg.label.ifBlank { s.chatPhoto }.take(10)
                             val approxSp = (34 + label.length * 10).coerceIn(58, 136).sp
                             inlineMap[key] = InlineTextContent(
                                 placeholder = Placeholder(
@@ -612,14 +1681,15 @@ fun InlineSegmentsBubbleContent(
                             ) {
                                 InlineImagePillChip(
                                     segment = seg,
+                                    api = api,
                                     onClick = { previewImage = seg },
                                 )
                             }
-                            appendInlineContent(key, "[图片]")
+                            appendInlineContent(key, "[${s.chatPhoto}]")
                         }
                         is MessageSegment.File -> {
                             val key = "seg_file_$idx"
-                            val shortName = middleEllipsizeFilename(seg.name.ifBlank { "文件" }, 12)
+                            val shortName = middleEllipsizeFilename(seg.name.ifBlank { s.chatFile }, 12)
                             val approxSp = (40 + shortName.length * 8.5f).toInt().coerceIn(68, 152).sp
                             inlineMap[key] = InlineTextContent(
                                 placeholder = Placeholder(
@@ -630,10 +1700,20 @@ fun InlineSegmentsBubbleContent(
                             ) {
                                 InlineFilePillChip(
                                     segment = seg,
-                                    onClick = { openMediaFileExternally(context, seg.uri, seg.mimeType) },
+                                    onClick = {
+                                        openMediaFileExternally(
+                                            context = context,
+                                            uriStr = seg.uri,
+                                            mimeType = seg.mimeType,
+                                            storedPath = seg.storedPath,
+                                            attachmentId = seg.attachmentId,
+                                            fileName = seg.name,
+                                            api = api,
+                                        )
+                                    },
                                 )
                             }
-                            appendInlineContent(key, "[文件]")
+                            appendInlineContent(key, "[${s.chatFile}]")
                         }
                     }
                 }
@@ -657,8 +1737,11 @@ fun InlineSegmentsBubbleContent(
     if (activeImg != null) {
         FullScreenImageDialog(
             uri = activeImg.uri,
-            label = activeImg.label.ifBlank { "图片预览" },
+            label = activeImg.label.ifBlank { s.chatImagePreview },
             dataBase64 = activeImg.dataBase64,
+            storedPath = activeImg.storedPath,
+            attachmentId = activeImg.attachmentId,
+            api = api,
             onDismiss = { previewImage = null },
         )
     }
@@ -667,12 +1750,23 @@ fun InlineSegmentsBubbleContent(
 @Composable
 private fun InlineImagePillChip(
     segment: MessageSegment.Image,
+    api: PietoApiClient? = null,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    var thumb by remember(segment.uri, segment.dataBase64) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(segment.uri, segment.dataBase64) {
-        thumb = loadDecodedImageBitmap(context, segment.uri, segment.dataBase64, maxDim = 96)
+    var thumb by remember(segment.uri, segment.storedPath, segment.attachmentId, segment.dataBase64) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+    LaunchedEffect(segment.uri, segment.storedPath, segment.attachmentId, segment.dataBase64, api) {
+        thumb = loadDecodedImageBitmap(
+            context = context,
+            uriStr = segment.uri,
+            dataBase64 = segment.dataBase64,
+            maxDim = 96,
+            storedPath = segment.storedPath,
+            attachmentId = segment.attachmentId,
+            api = api,
+        )
     }
 
     Row(
@@ -701,7 +1795,7 @@ private fun InlineImagePillChip(
             PietoIcon(IconKind.Album, tint = Color.White.copy(alpha = 0.85f), size = 12.dp)
         }
         Text(
-            text = segment.label.ifBlank { "图片" },
+            text = segment.label.ifBlank { LocalPietoStrings.current.chatPhoto },
             color = Color.White,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
@@ -716,8 +1810,9 @@ private fun InlineFilePillChip(
     segment: MessageSegment.File,
     onClick: () -> Unit,
 ) {
-    val visual = remember(segment.name, segment.mimeType) {
-        resolveFileTypeVisual(segment.name, segment.mimeType)
+    val s = LocalPietoStrings.current
+    val visual = remember(segment.name, segment.mimeType, s) {
+        resolveFileTypeVisual(segment.name, segment.mimeType, s)
     }
     Row(
         modifier = Modifier
@@ -746,7 +1841,7 @@ private fun InlineFilePillChip(
             )
         }
         Text(
-            text = middleEllipsizeFilename(segment.name.ifBlank { "文件" }, 12),
+            text = middleEllipsizeFilename(segment.name.ifBlank { s.chatFile }, 12),
             color = Color.White,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,

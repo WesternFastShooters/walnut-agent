@@ -1,5 +1,10 @@
 package ai.pieto.app.data
 
+import ai.pieto.app.i18n.PietoStrings
+import ai.pieto.app.runtime.PietoRuntimeController
+import ai.pieto.app.settings.AppLinkUsage
+
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -8,12 +13,16 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -38,10 +47,12 @@ sealed class MessageSegmentDto {
         val id: String,
         val uri: String,
         val mimeType: String = "image/jpeg",
-        val label: String = "图片",
+        val label: String = "",
         val width: Int = 0,
         val height: Int = 0,
         val dataBase64: String? = null,
+        val attachmentId: String? = null,
+        val storedPath: String? = null,
     ) : MessageSegmentDto() {
         override fun toJson(): JSONObject = JSONObject().apply {
             put("type", "image")
@@ -52,6 +63,8 @@ sealed class MessageSegmentDto {
             if (width > 0) put("width", width)
             if (height > 0) put("height", height)
             if (!dataBase64.isNullOrBlank()) put("dataBase64", dataBase64)
+            if (!attachmentId.isNullOrBlank()) put("attachmentId", attachmentId)
+            if (!storedPath.isNullOrBlank()) put("storedPath", storedPath)
         }
     }
 
@@ -61,6 +74,9 @@ sealed class MessageSegmentDto {
         val name: String,
         val mimeType: String = "application/octet-stream",
         val sizeBytes: Long = 0L,
+        val dataBase64: String? = null,
+        val attachmentId: String? = null,
+        val storedPath: String? = null,
     ) : MessageSegmentDto() {
         override fun toJson(): JSONObject = JSONObject().apply {
             put("type", "file")
@@ -69,6 +85,9 @@ sealed class MessageSegmentDto {
             if (name.isNotBlank()) put("name", name)
             if (mimeType.isNotBlank()) put("mimeType", mimeType)
             if (sizeBytes >= 0L) put("sizeBytes", sizeBytes)
+            if (!dataBase64.isNullOrBlank()) put("dataBase64", dataBase64)
+            if (!attachmentId.isNullOrBlank()) put("attachmentId", attachmentId)
+            if (!storedPath.isNullOrBlank()) put("storedPath", storedPath)
         }
     }
 }
@@ -78,8 +97,15 @@ data class ServerMessageMetaDto(
     val taskId: String? = null,
     val replyToMessageId: Long? = null,
     val fromTaskId: String? = null,
+    val dispatchedTaskId: String? = null,
+    val dispatchedTaskTitle: String? = null,
     val taskTitle: String? = null,
+    val taskState: String? = null,
     val delivery: String? = null,
+    val errorCode: String? = null,
+    val errorDetail: String? = null,
+    val retryable: Boolean? = null,
+    val actionHint: String? = null,
     val segments: List<MessageSegmentDto> = emptyList(),
     val artifacts: List<String> = emptyList(),
 )
@@ -91,6 +117,20 @@ data class ServerMessageDto(
     val content: String,
     val createdAt: Long,
     val meta: ServerMessageMetaDto = ServerMessageMetaDto(),
+)
+
+data class ServerMessageSearchMatchDto(
+    val id: Long,
+    val channelId: String,
+    val channelName: String,
+    val role: String,
+    val content: String,
+    val createdAt: Long,
+)
+
+data class TaskChecklistItemDto(
+    val content: String,
+    val status: String = "pending",
 )
 
 data class ServerTaskDto(
@@ -105,6 +145,50 @@ data class ServerTaskDto(
     val questionOptions: List<String>,
     val updatedAt: Long,
     val cardType: String? = null,
+    val checklist: List<TaskChecklistItemDto> = emptyList(),
+    val defaultOption: String? = null,
+)
+
+data class ServerMemoryDto(
+    val id: Long,
+    val content: String,
+    val kind: String = "fact",
+    val source: String = "user",
+    val status: String = "active",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+data class ServerRsiRunDto(
+    val id: Long,
+    val trigger: String = "",
+    val status: String = "",
+    val phase: String = "",
+    val startedAt: Long = 0L,
+    val finishedAt: Long? = null,
+)
+
+data class ServerRsiStatusDto(
+    val enabled: Boolean = false,
+    val lastDreamAt: Long? = null,
+    val pendingDrafts: Int = 0,
+    val memoriesSummary: String = "",
+    val appNotesSummary: String = "",
+    val skillCount: Int = 0,
+    val runs: List<ServerRsiRunDto> = emptyList(),
+)
+
+data class ServerRsiDreamResultDto(
+    val ok: Boolean = true,
+    val started: Boolean = false,
+    val reason: String? = null,
+    val runId: Long? = null,
+    val status: String? = null,
+)
+
+data class ServerAmbientStatusDto(
+    val mode: String? = null,
+    val bucketCount: Int? = null,
 )
 
 data class ServerSummaryDto(
@@ -170,26 +254,128 @@ data class PhoneFrameResult(
     val contentType: String = "image/jpeg",
 )
 
+data class ServerScheduleDto(
+    val id: String,
+    val kind: String,
+    val title: String,
+    val prompt: String,
+    val status: String,
+    val scheduledAt: String,
+    val time: String? = null,
+    val timeZone: String? = null,
+    val weekdays: List<Int> = emptyList(),
+    val everySeconds: Int? = null,
+    val expression: String? = null,
+    val rrule: String? = null,
+    val channelId: String = "everything",
+    val channelName: String = "",
+    val lastDeliveredAt: String? = null,
+    val executionActive: Boolean = false,
+)
+
+data class ServerConnectCardDto(
+    val id: String,
+    val taskId: String? = null,
+    val channelId: String? = null,
+    val appId: String = "",
+    val appName: String = "",
+    val purpose: String = "",
+    val url: String? = null,
+    val code: String? = null,
+    val status: String = "pending",
+    val accountLabel: String? = null,
+    val reason: String = "",
+    val createdAt: Long = 0L,
+    val expiresAt: Long = 0L,
+)
+
 data class BootstrapPayload(
     val mode: String,
+    val configured: Boolean = true,
     val provider: String,
     val model: String,
     val channels: List<ServerChannelDto>,
     val messages: List<ServerMessageDto>,
     val tasks: List<ServerTaskDto>,
+    val schedules: List<ServerScheduleDto> = emptyList(),
     val summaries: List<ServerSummaryDto>,
     val approvals: List<ServerApprovalDto> = emptyList(),
+    val pendingConnects: List<ServerConnectCardDto> = emptyList(),
+    val runningChannels: List<String> = emptyList(),
 )
 
-class PietoApiClient(
-    val baseUrl: String = "http://127.0.0.1:8787",
+class PietoApiException(
+    val statusCode: Int,
+    val code: String?,
+    val errorMessage: String,
+) : IllegalStateException("HTTP $statusCode${if (!code.isNullOrBlank()) " [$code]" else ""}: $errorMessage")
+
+open class PietoApiClient(
+    val baseUrl: String = DEFAULT_BASE_URL,
+    private val tokenProvider: () -> String = { PietoRuntimeController.apiToken() },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val connectTimeoutMs: Int = 4000,
+    private val readTimeoutMs: Int = 30000,
 ) {
+    private val normalizedBaseUrl: String
+        get() = baseUrl.trimEnd('/')
+
+    private fun HttpURLConnection.applyAuthHeader() {
+        val token = tokenProvider().trim()
+        if (token.isNotEmpty()) {
+            setRequestProperty("Authorization", "Bearer $token")
+        }
+    }
+
+    fun attachmentUrl(attachmentId: String): String {
+        val encodedId = URLEncoder.encode(attachmentId.trim(), "UTF-8")
+        return "$normalizedBaseUrl/api/attachments/$encodedId"
+    }
+
+    open fun downloadAttachmentToFile(attachmentId: String, targetFile: File): Boolean {
+        val cleanId = attachmentId.trim()
+        if (cleanId.isEmpty()) return false
+        val parent = targetFile.parentFile ?: return false
+        parent.mkdirs()
+        val conn = (URL(attachmentUrl(cleanId)).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs.coerceAtMost(15000)
+            applyAuthHeader()
+        }
+        val tmp = File(parent, "${targetFile.name}.tmp.${System.nanoTime()}")
+        return try {
+            if (conn.responseCode !in 200..299) return false
+            conn.inputStream.use { input ->
+                tmp.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (tmp.length() <= 0L) {
+                tmp.delete()
+                return false
+            }
+            if (targetFile.exists()) targetFile.delete()
+            if (!tmp.renameTo(targetFile)) {
+                tmp.copyTo(targetFile, overwrite = true)
+                tmp.delete()
+            }
+            true
+        } catch (_: Throwable) {
+            tmp.delete()
+            false
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun requestJson(method: String, path: String, body: JSONObject? = null): JSONObject {
-        val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
+        val conn = (URL("$normalizedBaseUrl$path").openConnection() as HttpURLConnection).apply {
             requestMethod = method
-            connectTimeout = 4000
-            readTimeout = 10000
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
             setRequestProperty("Accept", "application/json")
+            applyAuthHeader()
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -206,7 +392,14 @@ class PietoApiClient(
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                throw IllegalStateException("HTTP $code: $text")
+                val parsed = runCatching { if (text.isBlank()) null else JSONObject(text) }.getOrNull()
+                val errCode = parsed?.optString("code", "")?.takeIf { it.isNotBlank() }
+                val errMsg = parsed?.optString("error", "")?.takeIf { it.isNotBlank() } ?: text
+                throw PietoApiException(
+                    statusCode = code,
+                    code = errCode,
+                    errorMessage = errMsg,
+                )
             }
             return if (text.isBlank()) JSONObject() else JSONObject(text)
         } finally {
@@ -214,7 +407,7 @@ class PietoApiClient(
         }
     }
 
-    suspend fun fetchBootstrap(): BootstrapPayload = withContext(Dispatchers.IO) {
+    open suspend fun fetchBootstrap(): BootstrapPayload = withContext(ioDispatcher) {
         val json = requestJson("GET", "/api/bootstrap")
         val runtime = json.optJSONObject("runtime") ?: JSONObject()
         val channels = parseChannels(json.optJSONArray("channels"))
@@ -225,20 +418,34 @@ class PietoApiClient(
         }
         allMsgs.sortBy { it.id }
 
+        val parsedMode = runtime.optString("mode", "unconfigured")
+        val runningArr = json.optJSONArray("runningChannels")
+        val runningChannels = buildList {
+            if (runningArr != null) {
+                for (i in 0 until runningArr.length()) {
+                    val cid = runningArr.optString(i, "")
+                    if (cid.isNotEmpty()) add(cid)
+                }
+            }
+        }
         BootstrapPayload(
-            mode = runtime.optString("mode", "local-demo"),
+            mode = parsedMode,
+            configured = runtime.optBoolean("configured", parsedMode != "unconfigured"),
             provider = runtime.optString("provider", ""),
             model = runtime.optString("model", ""),
             channels = channels,
             messages = allMsgs,
             tasks = parseTasks(json.optJSONArray("tasks")),
+            schedules = parseSchedules(json.optJSONArray("schedules")),
             summaries = parseSummaries(json.optJSONArray("summaries")),
             approvals = parseApprovals(json.optJSONArray("approvals")),
+            pendingConnects = parseConnectCards(json.optJSONArray("pendingConnects")),
+            runningChannels = runningChannels,
         )
     }
 
-    suspend fun createChannel(name: String, description: String): Pair<ServerChannelDto, ServerMessageDto?> =
-        withContext(Dispatchers.IO) {
+    open suspend fun createChannel(name: String, description: String): Pair<ServerChannelDto, ServerMessageDto?> =
+        withContext(ioDispatcher) {
             val res = requestJson(
                 "POST",
                 "/api/channels",
@@ -249,16 +456,20 @@ class PietoApiClient(
             ch to welcome
         }
 
-    suspend fun sendMessage(
+    open suspend fun sendMessage(
         channelId: String,
         text: String,
         segments: List<MessageSegmentDto> = emptyList(),
         quoteMessageId: Long? = null,
-    ): ServerMessageDto = withContext(Dispatchers.IO) {
+        clientMessageId: String? = null,
+    ): ServerMessageDto = withContext(ioDispatcher) {
         val encoded = URLEncoder.encode(channelId, "UTF-8")
         val payload = JSONObject()
             .put("text", text)
             .put("mode", "followup")
+        if (!clientMessageId.isNullOrBlank()) {
+            payload.put("clientMessageId", clientMessageId)
+        }
         if (segments.isNotEmpty()) {
             val arr = JSONArray()
             segments.forEach { arr.put(it.toJson()) }
@@ -276,20 +487,63 @@ class PietoApiClient(
         parseMessage(res.getJSONObject("userMessage"))
     }
 
-    suspend fun getPhoneState(taskId: String): PhoneLiveStateDto = withContext(Dispatchers.IO) {
+    open suspend fun searchMessages(
+        query: String,
+        channelId: String? = null,
+        limit: Int = 30,
+    ): List<ServerMessageSearchMatchDto> = withContext(ioDispatcher) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+        val params = mutableListOf(
+            "q=${URLEncoder.encode(trimmed, "UTF-8")}",
+            "limit=${limit.coerceIn(1, 50)}",
+        )
+        if (!channelId.isNullOrBlank()) {
+            params.add("channelId=${URLEncoder.encode(channelId, "UTF-8")}")
+        }
+        val res = requestJson("GET", "/api/messages/search?${params.joinToString("&")}")
+        parseSearchMatches(res.optJSONArray("matches"))
+    }
+
+    open suspend fun fetchChannelMessages(
+        channelId: String,
+        beforeId: Long? = null,
+        limit: Int = 100,
+    ): List<ServerMessageDto> = withContext(ioDispatcher) {
+        val encoded = URLEncoder.encode(channelId, "UTF-8")
+        val params = mutableListOf("limit=${limit.coerceIn(1, 200)}")
+        if (beforeId != null && beforeId > 0L) {
+            params.add("beforeId=$beforeId")
+        }
+        val res = requestJson("GET", "/api/channels/$encoded/messages?${params.joinToString("&")}")
+        parseMessages(res.optJSONArray("messages"))
+    }
+
+    open suspend fun fetchAmbientStatus(): ServerAmbientStatusDto = withContext(ioDispatcher) {
+        val res = requestJson("GET", "/api/ambient/status")
+        parseAmbientStatus(res)
+    }
+
+    open suspend fun fetchUsage(): AppLinkUsage = withContext(ioDispatcher) {
+        val res = requestJson("GET", "/api/usage")
+        parseUsage(res.optJSONObject("usage") ?: res)
+    }
+
+    open suspend fun getPhoneState(taskId: String): PhoneLiveStateDto = withContext(ioDispatcher) {
         val encoded = URLEncoder.encode(taskId, "UTF-8")
         val res = requestJson("GET", "/api/tasks/$encoded/phone/state")
         val stateObj = res.optJSONObject("state") ?: res
         parsePhoneLiveState(stateObj)
     }
 
-    suspend fun getPhoneFrame(taskId: String): PhoneFrameResult? = withContext(Dispatchers.IO) {
+    open suspend fun getPhoneFrame(taskId: String): PhoneFrameResult? = withContext(ioDispatcher) {
         val encoded = URLEncoder.encode(taskId, "UTF-8")
-        val conn = (URL("$baseUrl/api/tasks/$encoded/phone/frame").openConnection() as HttpURLConnection).apply {
+        val conn = (URL("$normalizedBaseUrl/api/tasks/$encoded/phone/frame").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 3000
             readTimeout = 5000
             setRequestProperty("Accept", "image/jpeg, image/*")
+            applyAuthHeader()
         }
         try {
             val code = conn.responseCode
@@ -308,39 +562,15 @@ class PietoApiClient(
         }
     }
 
-    suspend fun confirmPhone(
-        taskId: String,
-        promptId: String?,
-        allow: Boolean,
-        waiveApp: Boolean = false,
-    ): Boolean = withContext(Dispatchers.IO) {
-        val encoded = URLEncoder.encode(taskId, "UTF-8")
-        val body = JSONObject()
-            .put("allow", allow)
-            .put("waiveApp", waiveApp)
-        if (!promptId.isNullOrBlank()) {
-            body.put("promptId", promptId)
-        }
-        val res = requestJson("POST", "/api/tasks/$encoded/phone/confirm", body)
-        res.optBoolean("ok", true)
-    }
-
-    suspend fun resumePhone(taskId: String, note: String = ""): Boolean = withContext(Dispatchers.IO) {
-        val encoded = URLEncoder.encode(taskId, "UTF-8")
-        val body = JSONObject().put("note", note)
-        val res = requestJson("POST", "/api/tasks/$encoded/phone/resume", body)
-        res.optBoolean("ok", true)
-    }
-
-    suspend fun stopPhone(taskId: String, reason: String = "user_stop"): Boolean = withContext(Dispatchers.IO) {
+    open suspend fun stopPhone(taskId: String, reason: String = "user_stop"): Boolean = withContext(ioDispatcher) {
         val encoded = URLEncoder.encode(taskId, "UTF-8")
         val body = JSONObject().put("reason", reason)
         val res = requestJson("POST", "/api/tasks/$encoded/phone/stop", body)
         res.optBoolean("ok", true)
     }
 
-    suspend fun createTask(channelId: String, title: String, originMessage: String): ServerTaskDto =
-        withContext(Dispatchers.IO) {
+    open suspend fun createTask(channelId: String, title: String, originMessage: String): ServerTaskDto =
+        withContext(ioDispatcher) {
             val res = requestJson(
                 "POST",
                 "/api/tasks",
@@ -352,7 +582,7 @@ class PietoApiClient(
             parseTask(res.getJSONObject("task"))
         }
 
-    suspend fun replyToTask(taskId: String, text: String): ServerTaskDto = withContext(Dispatchers.IO) {
+    open suspend fun replyToTask(taskId: String, text: String): ServerTaskDto = withContext(ioDispatcher) {
         val encoded = URLEncoder.encode(taskId, "UTF-8")
         val res = requestJson(
             "POST",
@@ -362,14 +592,43 @@ class PietoApiClient(
         parseTask(res.getJSONObject("task"))
     }
 
-    suspend fun stopTask(taskId: String): ServerTaskDto = withContext(Dispatchers.IO) {
+    open suspend fun stopTask(taskId: String): ServerTaskDto = withContext(ioDispatcher) {
         val encoded = URLEncoder.encode(taskId, "UTF-8")
         val res = requestJson("POST", "/api/tasks/$encoded/stop", JSONObject())
         parseTask(res.getJSONObject("task"))
     }
 
-    suspend fun createSummary(channelId: String, title: String, content: String, pinned: Boolean): ServerSummaryDto =
-        withContext(Dispatchers.IO) {
+    open suspend fun fetchSchedules(): List<ServerScheduleDto> = withContext(ioDispatcher) {
+        val res = requestJson("GET", "/api/schedules")
+        parseSchedules(res.optJSONArray("schedules"))
+    }
+
+    open suspend fun pauseSchedule(scheduleId: String): ServerScheduleDto = withContext(ioDispatcher) {
+        val encoded = URLEncoder.encode(scheduleId, "UTF-8")
+        val res = requestJson("POST", "/api/schedules/$encoded/pause", JSONObject())
+        parseSchedule(res.getJSONObject("schedule"))
+    }
+
+    open suspend fun resumeSchedule(scheduleId: String): ServerScheduleDto = withContext(ioDispatcher) {
+        val encoded = URLEncoder.encode(scheduleId, "UTF-8")
+        val res = requestJson("POST", "/api/schedules/$encoded/resume", JSONObject())
+        parseSchedule(res.getJSONObject("schedule"))
+    }
+
+    open suspend fun runSchedule(scheduleId: String): ServerScheduleDto = withContext(ioDispatcher) {
+        val encoded = URLEncoder.encode(scheduleId, "UTF-8")
+        val res = requestJson("POST", "/api/schedules/$encoded/run", JSONObject())
+        parseSchedule(res.getJSONObject("schedule"))
+    }
+
+    open suspend fun deleteSchedule(scheduleId: String): Boolean = withContext(ioDispatcher) {
+        val encoded = URLEncoder.encode(scheduleId, "UTF-8")
+        val res = requestJson("DELETE", "/api/schedules/$encoded")
+        res.optBoolean("deleted", true)
+    }
+
+    open suspend fun createSummary(channelId: String, title: String, content: String, pinned: Boolean): ServerSummaryDto =
+        withContext(ioDispatcher) {
             val res = requestJson(
                 "POST",
                 "/api/summaries",
@@ -382,12 +641,12 @@ class PietoApiClient(
             parseSummary(res.getJSONObject("summary"))
         }
 
-    suspend fun updateSummary(
+    open suspend fun updateSummary(
         id: String,
         title: String? = null,
         content: String? = null,
         pinned: Boolean? = null,
-    ): ServerSummaryDto = withContext(Dispatchers.IO) {
+    ): ServerSummaryDto = withContext(ioDispatcher) {
         val encoded = URLEncoder.encode(id, "UTF-8")
         val payload = JSONObject()
         if (title != null) payload.put("title", title)
@@ -397,22 +656,22 @@ class PietoApiClient(
         parseSummary(res.getJSONObject("summary"))
     }
 
-    suspend fun deleteSummary(id: String): Boolean = withContext(Dispatchers.IO) {
+    open suspend fun deleteSummary(id: String): Boolean = withContext(ioDispatcher) {
         val encoded = URLEncoder.encode(id, "UTF-8")
         val res = requestJson("DELETE", "/api/summaries/$encoded")
         res.optBoolean("deleted", false)
     }
 
-    suspend fun fetchApprovals(): List<ServerApprovalDto> = withContext(Dispatchers.IO) {
+    open suspend fun fetchApprovals(): List<ServerApprovalDto> = withContext(ioDispatcher) {
         val res = requestJson("GET", "/api/approvals")
         parseApprovals(res.optJSONArray("approvals"))
     }
 
-    suspend fun respondApproval(
+    open suspend fun respondApproval(
         approvalId: String,
         approved: Boolean,
         note: String = "",
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(ioDispatcher) {
         val encoded = URLEncoder.encode(approvalId, "UTF-8")
         val body = JSONObject().put("approved", approved)
         if (note.isNotBlank()) body.put("note", note)
@@ -420,23 +679,71 @@ class PietoApiClient(
         res.optBoolean("ok", true)
     }
 
+    open suspend fun fetchPendingConnects(): List<ServerConnectCardDto> = withContext(ioDispatcher) {
+        val res = requestJson("GET", "/api/connect/pending")
+        parseConnectCards(res.optJSONArray("connects"))
+    }
+
+    open suspend fun respondConnect(
+        connectId: String,
+        action: String,
+        value: String = "",
+    ): Boolean = withContext(ioDispatcher) {
+        val encoded = URLEncoder.encode(connectId, "UTF-8")
+        val body = JSONObject().put("action", action)
+        if (value.isNotBlank()) body.put("value", value)
+        val res = requestJson("POST", "/api/connect/$encoded/respond", body)
+        res.optBoolean("ok", true)
+    }
+
+    open suspend fun fetchMemories(): List<ServerMemoryDto> = withContext(ioDispatcher) {
+        val res = requestJson("GET", "/api/memories")
+        parseMemories(res.optJSONArray("memories"))
+    }
+
+    open suspend fun addMemory(content: String, category: String = "fact"): ServerMemoryDto? =
+        withContext(ioDispatcher) {
+            val payload = JSONObject()
+                .put("content", content)
+                .put("category", category)
+            val res = requestJson("POST", "/api/memories", payload)
+            res.optJSONObject("memory")?.let { parseMemory(it) }
+        }
+
+    open suspend fun deleteMemory(id: String): Boolean = withContext(ioDispatcher) {
+        val encoded = URLEncoder.encode(id, "UTF-8")
+        val res = requestJson("DELETE", "/api/memories/$encoded")
+        res.optBoolean("removed", false)
+    }
+
+    open suspend fun fetchRsiStatus(): ServerRsiStatusDto = withContext(ioDispatcher) {
+        val res = requestJson("GET", "/api/rsi/status")
+        parseRsiStatus(res)
+    }
+
+    open suspend fun triggerRsiDream(): ServerRsiDreamResultDto = withContext(ioDispatcher) {
+        val res = requestJson("POST", "/api/rsi/dream", JSONObject())
+        parseRsiDreamResult(res)
+    }
+
     /**
      * 持续监听 pieto-runtime 的 SSE 事件流（断线自动重连）。
      */
-    suspend fun listenEvents(
+    open suspend fun listenEvents(
         onConnected: () -> Unit,
         onDisconnected: () -> Unit,
         onEvent: (eventType: String, payload: JSONObject) -> Unit,
-    ) = withContext(Dispatchers.IO) {
+    ) = withContext(ioDispatcher) {
         while (currentCoroutineContext().isActive) {
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL("$baseUrl/api/events").openConnection() as HttpURLConnection).apply {
+                conn = (URL("$normalizedBaseUrl/api/events").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 4000
                     readTimeout = 0 // long-lived SSE stream
                     setRequestProperty("Accept", "text/event-stream")
                     setRequestProperty("Cache-Control", "no-cache")
+                    applyAuthHeader()
                 }
                 if (conn.responseCode !in 200..299) {
                     throw IllegalStateException("SSE HTTP ${conn.responseCode}")
@@ -477,6 +784,8 @@ class PietoApiClient(
     }
 
     companion object {
+        const val DEFAULT_BASE_URL = "http://127.0.0.1:8787"
+
         private fun optNullableString(obj: JSONObject, key: String): String? {
             if (!obj.has(key) || obj.isNull(key)) return null
             return obj.optString(key, "").trim().ifEmpty { null }
@@ -516,10 +825,12 @@ class PietoApiClient(
                                 id = seg.optString("id", "img-$i"),
                                 uri = seg.optString("uri", ""),
                                 mimeType = seg.optString("mimeType", "image/jpeg").ifBlank { "image/jpeg" },
-                                label = seg.optString("label", "图片").ifBlank { "图片" },
+                                label = seg.optString("label", ""),
                                 width = seg.optInt("width", 0),
                                 height = seg.optInt("height", 0),
                                 dataBase64 = optNullableString(seg, "dataBase64"),
+                                attachmentId = optNullableString(seg, "attachmentId"),
+                                storedPath = optNullableString(seg, "storedPath"),
                             ),
                         )
                     }
@@ -528,10 +839,13 @@ class PietoApiClient(
                             MessageSegmentDto.File(
                                 id = seg.optString("id", "file-$i"),
                                 uri = seg.optString("uri", ""),
-                                name = seg.optString("name", "文件").ifBlank { "文件" },
+                                name = seg.optString("name", ""),
                                 mimeType = seg.optString("mimeType", "application/octet-stream")
                                     .ifBlank { "application/octet-stream" },
                                 sizeBytes = seg.optLong("sizeBytes", 0L).coerceAtLeast(0L),
+                                dataBase64 = optNullableString(seg, "dataBase64"),
+                                attachmentId = optNullableString(seg, "attachmentId"),
+                                storedPath = optNullableString(seg, "storedPath"),
                             ),
                         )
                     }
@@ -561,8 +875,15 @@ class PietoApiClient(
                 taskId = optNullableString(obj, "taskId"),
                 replyToMessageId = optNullablePositiveLong(obj, "replyToMessageId"),
                 fromTaskId = optNullableString(obj, "fromTaskId"),
+                dispatchedTaskId = optNullableString(obj, "dispatchedTaskId"),
+                dispatchedTaskTitle = optNullableString(obj, "dispatchedTaskTitle"),
                 taskTitle = optNullableString(obj, "taskTitle"),
+                taskState = optNullableString(obj, "taskState"),
                 delivery = optNullableString(obj, "delivery"),
+                errorCode = optNullableString(obj, "errorCode"),
+                errorDetail = optNullableString(obj, "errorDetail"),
+                retryable = if (obj.has("retryable") && !obj.isNull("retryable")) obj.optBoolean("retryable") else null,
+                actionHint = optNullableString(obj, "actionHint"),
                 segments = parseSegments(obj.optJSONArray("segments")),
                 artifacts = artifacts,
             )
@@ -583,6 +904,22 @@ class PietoApiClient(
         fun parseMessages(arr: JSONArray?): List<ServerMessageDto> {
             if (arr == null) return emptyList()
             return (0 until arr.length()).map { parseMessage(arr.getJSONObject(it)) }
+        }
+
+        fun parseSearchMatch(obj: JSONObject): ServerMessageSearchMatchDto = ServerMessageSearchMatchDto(
+            id = obj.getLong("id"),
+            channelId = obj.getString("channelId"),
+            channelName = obj.optString("channelName", ""),
+            role = obj.optString("role", "assistant"),
+            content = obj.optString("content", ""),
+            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+        )
+
+        fun parseSearchMatches(arr: JSONArray?): List<ServerMessageSearchMatchDto> {
+            if (arr == null) return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.let { parseSearchMatch(it) }
+            }
         }
 
         fun parsePhoneLiveState(obj: JSONObject): PhoneLiveStateDto {
@@ -639,6 +976,24 @@ class PietoApiClient(
             if (optsArr != null) {
                 for (i in 0 until optsArr.length()) opts.add(optsArr.optString(i))
             }
+            val checklist = mutableListOf<TaskChecklistItemDto>()
+            val checklistArr = obj.optJSONArray("checklist") ?: obj.optJSONArray("todos")
+            if (checklistArr != null) {
+                for (i in 0 until checklistArr.length()) {
+                    val item = checklistArr.optJSONObject(i) ?: continue
+                    val content = item.optString("content", "").trim()
+                    if (content.isNotEmpty()) {
+                        checklist.add(
+                            TaskChecklistItemDto(
+                                content = content,
+                                status = item.optString("status", "pending").ifBlank { "pending" },
+                            ),
+                        )
+                    }
+                }
+            }
+            val defaultOption = qObj?.let { optNullableString(it, "defaultOption") }
+                ?: optNullableString(obj, "defaultOption")
             return ServerTaskDto(
                 id = obj.getString("id"),
                 channelId = obj.getString("channelId"),
@@ -651,6 +1006,8 @@ class PietoApiClient(
                 questionOptions = opts,
                 updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
                 cardType = optNullableString(obj, "cardType"),
+                checklist = checklist,
+                defaultOption = defaultOption,
             )
         }
 
@@ -659,10 +1016,51 @@ class PietoApiClient(
             return (0 until arr.length()).map { parseTask(arr.getJSONObject(it)) }
         }
 
+        fun parseSchedule(obj: JSONObject): ServerScheduleDto {
+            val weekdaysArr = obj.optJSONArray("weekdays")
+            val weekdays = if (weekdaysArr != null) {
+                (0 until weekdaysArr.length()).mapNotNull { i ->
+                    weekdaysArr.optInt(i, -1).takeIf { it in 1..7 }
+                }
+            } else {
+                emptyList()
+            }
+            val lastDeliveryObj = obj.optJSONObject("lastDelivery")
+            return ServerScheduleDto(
+                id = obj.optString("id", ""),
+                kind = obj.optString("kind", ""),
+                title = obj.optString("title", ""),
+                prompt = obj.optString("prompt", ""),
+                status = obj.optString("status", "active").ifBlank { "active" },
+                scheduledAt = obj.optString("scheduledAt", ""),
+                time = optNullableString(obj, "time"),
+                timeZone = optNullableString(obj, "timeZone"),
+                weekdays = weekdays,
+                everySeconds = if (obj.has("everySeconds") && !obj.isNull("everySeconds")) obj.optInt("everySeconds") else null,
+                expression = optNullableString(obj, "expression"),
+                rrule = optNullableString(obj, "rrule"),
+                channelId = obj.optString("channelId", "everything").ifBlank { "everything" },
+                channelName = obj.optString("channelName", ""),
+                lastDeliveredAt = lastDeliveryObj?.let { optNullableString(it, "deliveredAt") },
+                executionActive = obj.optBoolean("executionActive", false),
+            )
+        }
+
+        fun parseSchedules(arr: JSONArray?): List<ServerScheduleDto> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<ServerScheduleDto>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val parsed = parseSchedule(item)
+                if (parsed.id.isNotBlank()) out.add(parsed)
+            }
+            return out
+        }
+
         fun parseSummary(obj: JSONObject): ServerSummaryDto = ServerSummaryDto(
             id = obj.getString("id"),
             channelId = obj.optString("channelId", "everything").ifBlank { "everything" },
-            title = obj.optString("title", "无标题摘要"),
+            title = obj.optString("title", ""),
             content = obj.optString("content", ""),
             pinned = obj.optBoolean("pinned", false),
             updatedBy = obj.optString("updatedBy", "agent"),
@@ -699,30 +1097,155 @@ class PietoApiClient(
             return out
         }
 
-        fun formatShortTime(ts: Long): String {
-            if (ts <= 0L) return "刚刚"
+        fun parseConnectCard(obj: JSONObject): ServerConnectCardDto {
+            val accountObj = obj.optJSONObject("account")
+            val label = accountObj?.let { optNullableString(it, "label") }
+                ?: optNullableString(obj, "accountLabel")
+            return ServerConnectCardDto(
+                id = obj.optString("id", ""),
+                taskId = optNullableString(obj, "taskId"),
+                channelId = optNullableString(obj, "channelId"),
+                appId = obj.optString("appId", ""),
+                appName = obj.optString("appName", ""),
+                purpose = obj.optString("purpose", ""),
+                url = optNullableString(obj, "url"),
+                code = optNullableString(obj, "code"),
+                status = obj.optString("status", "pending").ifBlank { "pending" },
+                accountLabel = label,
+                reason = obj.optString("reason", ""),
+                createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                expiresAt = obj.optLong("expiresAt", 0L),
+            )
+        }
+
+        fun parseConnectCards(arr: JSONArray?): List<ServerConnectCardDto> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<ServerConnectCardDto>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val parsed = parseConnectCard(item)
+                if (parsed.id.isNotBlank()) out.add(parsed)
+            }
+            return out
+        }
+
+        fun parseAmbientStatus(obj: JSONObject): ServerAmbientStatusDto {
+            val statusObj = obj.optJSONObject("status") ?: obj
+            val rawMode = statusObj.optString("mode", "").trim().ifEmpty { null }
+            val bucketCount = if (statusObj.has("bucketCount") && !statusObj.isNull("bucketCount")) {
+                statusObj.optInt("bucketCount", 0).coerceAtLeast(0)
+            } else {
+                null
+            }
+            return ServerAmbientStatusDto(
+                mode = rawMode,
+                bucketCount = bucketCount,
+            )
+        }
+
+        fun parseUsage(obj: JSONObject): AppLinkUsage = AppLinkUsage(
+            date = obj.optString("date", ""),
+            tokensUsed = obj.optLong("tokensUsed", obj.optLong("tokens", 0L)).coerceAtLeast(0L),
+            callsUsed = obj.optInt("callsUsed", obj.optInt("calls", 0)).coerceAtLeast(0),
+            inputTokens = obj.optLong("inputTokens", 0L).coerceAtLeast(0L),
+            outputTokens = obj.optLong("outputTokens", 0L).coerceAtLeast(0L),
+            cacheReadTokens = obj.optLong("cacheReadTokens", 0L).coerceAtLeast(0L),
+            cacheWriteTokens = obj.optLong("cacheWriteTokens", 0L).coerceAtLeast(0L),
+            lastContextTokens = obj.optLong("lastContextTokens", 0L).coerceAtLeast(0L),
+            contextWindow = obj.optLong("contextWindow", 0L).coerceAtLeast(0L),
+        )
+
+        fun parseMemory(obj: JSONObject): ServerMemoryDto = ServerMemoryDto(
+            id = obj.optLong("id", 0L),
+            content = obj.optString("content", ""),
+            kind = obj.optString("kind", "fact").ifBlank { "fact" },
+            source = obj.optString("source", "user").ifBlank { "user" },
+            status = obj.optString("status", "active").ifBlank { "active" },
+            createdAt = obj.optLong("createdAt", 0L),
+            updatedAt = obj.optLong("updatedAt", 0L),
+        )
+
+        fun parseMemories(arr: JSONArray?): List<ServerMemoryDto> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<ServerMemoryDto>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val parsed = parseMemory(item)
+                if (parsed.content.isNotBlank()) out.add(parsed)
+            }
+            return out
+        }
+
+        fun parseRsiStatus(obj: JSONObject): ServerRsiStatusDto {
+            val runs = mutableListOf<ServerRsiRunDto>()
+            val runsArr = obj.optJSONArray("runs")
+            if (runsArr != null) {
+                for (i in 0 until runsArr.length()) {
+                    val r = runsArr.optJSONObject(i) ?: continue
+                    runs.add(
+                        ServerRsiRunDto(
+                            id = r.optLong("id", 0L),
+                            trigger = r.optString("trigger", ""),
+                            status = r.optString("status", ""),
+                            phase = r.optString("phase", ""),
+                            startedAt = r.optLong("startedAt", 0L),
+                            finishedAt = optNullablePositiveLong(r, "finishedAt"),
+                        ),
+                    )
+                }
+            }
+            val skillsArr = obj.optJSONArray("skills")
+            return ServerRsiStatusDto(
+                enabled = obj.optBoolean("enabled", false),
+                lastDreamAt = optNullablePositiveLong(obj, "lastDreamAt"),
+                pendingDrafts = obj.optInt("pendingDrafts", 0).coerceAtLeast(0),
+                memoriesSummary = obj.optString("memories", ""),
+                appNotesSummary = obj.optString("appNotes", ""),
+                skillCount = skillsArr?.length() ?: 0,
+                runs = runs,
+            )
+        }
+
+        fun parseRsiDreamResult(obj: JSONObject): ServerRsiDreamResultDto {
+            val resultObj = obj.optJSONObject("result") ?: obj
+            return ServerRsiDreamResultDto(
+                ok = obj.optBoolean("ok", true),
+                started = resultObj.optBoolean("started", false),
+                reason = optNullableString(resultObj, "reason"),
+                runId = optNullablePositiveLong(resultObj, "runId"),
+                status = optNullableString(resultObj, "status"),
+            )
+        }
+
+        fun formatShortTime(ts: Long, strings: PietoStrings = PietoStrings.ZH_HANS): String {
+            if (ts <= 0L) return strings.justNow
             val now = System.currentTimeMillis()
             val diff = now - ts
-            if (diff in 0 until 60_000L) return "刚刚"
-            val fmt = SimpleDateFormat("HH:mm", Locale.CHINA)
+            if (diff in 0 until 60_000L) return strings.justNow
+            val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
             return fmt.format(Date(ts))
         }
 
-        fun formatTimeDivider(ts: Long): String {
-            if (ts <= 0L) return "刚刚"
+        fun formatTimeDivider(ts: Long, strings: PietoStrings = PietoStrings.ZH_HANS): String {
+            if (ts <= 0L) return strings.justNow
             val nowCal = Calendar.getInstance()
             val msgCal = Calendar.getInstance().apply { timeInMillis = ts }
-            val hm = SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(ts))
+            val hm = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts))
 
             val sameYear = nowCal.get(Calendar.YEAR) == msgCal.get(Calendar.YEAR)
             val nowDay = nowCal.get(Calendar.DAY_OF_YEAR)
             val msgDay = msgCal.get(Calendar.DAY_OF_YEAR)
 
             return when {
-                sameYear && nowDay == msgDay -> "今天 $hm"
-                sameYear && nowDay - msgDay == 1 -> "昨天 $hm"
-                sameYear -> "${msgCal.get(Calendar.MONTH) + 1}月${msgCal.get(Calendar.DAY_OF_MONTH)}日 $hm"
-                else -> "${msgCal.get(Calendar.YEAR)}年${msgCal.get(Calendar.MONTH) + 1}月${msgCal.get(Calendar.DAY_OF_MONTH)}日 $hm"
+                sameYear && nowDay == msgDay -> strings.todayAt(hm)
+                sameYear && nowDay - msgDay == 1 -> strings.yesterdayAt(hm)
+                sameYear -> strings.monthDayAt(msgCal.get(Calendar.MONTH) + 1, msgCal.get(Calendar.DAY_OF_MONTH), hm)
+                else -> strings.yearMonthDayAt(
+                    msgCal.get(Calendar.YEAR),
+                    msgCal.get(Calendar.MONTH) + 1,
+                    msgCal.get(Calendar.DAY_OF_MONTH),
+                    hm,
+                )
             }
         }
 
@@ -733,10 +1256,9 @@ class PietoApiClient(
                 c1.get(Calendar.DAY_OF_YEAR) != c2.get(Calendar.DAY_OF_YEAR)
         }
 
-        fun extractDayOfMonth(ts: Long): Int {
-            val cal = Calendar.getInstance()
-            cal.timeInMillis = if (ts > 0L) ts else System.currentTimeMillis()
-            return cal.get(Calendar.DAY_OF_MONTH)
+        fun extractLocalDate(ts: Long, zone: ZoneId = ZoneId.systemDefault()): LocalDate {
+            val millis = if (ts > 0L) ts else System.currentTimeMillis()
+            return Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
         }
     }
 }

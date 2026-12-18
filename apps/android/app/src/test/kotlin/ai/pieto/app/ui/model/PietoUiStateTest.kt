@@ -1,0 +1,1199 @@
+package ai.pieto.app.ui.model
+
+import ai.pieto.app.data.BalanceResult
+import ai.pieto.app.data.BalanceStatus
+import ai.pieto.app.data.BootstrapPayload
+import ai.pieto.app.data.DeepSeekBalance
+import ai.pieto.app.data.DeepSeekBalanceClient
+import ai.pieto.app.data.MessageSegmentDto
+import ai.pieto.app.data.PietoApiClient
+import ai.pieto.app.data.PietoApiException
+import ai.pieto.app.data.ServerAmbientStatusDto
+import ai.pieto.app.data.ServerApprovalDto
+import ai.pieto.app.data.ServerChannelDto
+import ai.pieto.app.data.ServerMessageDto
+import ai.pieto.app.data.ServerSummaryDto
+import ai.pieto.app.data.ServerTaskDto
+import ai.pieto.app.i18n.PietoStrings
+import ai.pieto.app.settings.AppLinkUsage
+import ai.pieto.app.ui.chat.INLINE_OBJECT_CHAR
+import ai.pieto.app.ui.chat.InlineMediaComposerController
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PietoUiStateTest {
+
+    private class FakePietoApiClient : PietoApiClient(
+        baseUrl = "http://127.0.0.1:19999",
+        tokenProvider = { "test-token" },
+    ) {
+        var bootstrapHandler: suspend () -> BootstrapPayload = {
+            BootstrapPayload(
+                mode = "deepseek",
+                configured = true,
+                provider = "deepseek-official",
+                model = "deepseek-chat",
+                channels = listOf(ServerChannelDto("everything", "Everything", "", isRoot = true)),
+                messages = emptyList(),
+                tasks = emptyList(),
+                summaries = emptyList(),
+            )
+        }
+        var ambientStatusHandler: suspend () -> ServerAmbientStatusDto = {
+            ServerAmbientStatusDto(mode = "passive", bucketCount = 0)
+        }
+        var usageHandler: suspend () -> AppLinkUsage = {
+            AppLinkUsage(date = "2026-12-15", tokensUsed = 0L, callsUsed = 0)
+        }
+        var sendMessageHandler: suspend (String, String, List<MessageSegmentDto>, Long?) -> ServerMessageDto =
+            { channelId, text, segments, quoteId ->
+                error("sendMessageHandler not configured")
+            }
+        var updateSummaryHandler: suspend (String, String?, String?, Boolean?) -> ServerSummaryDto =
+            { _, _, _, _ -> error("updateSummaryHandler not configured") }
+        var deleteSummaryHandler: suspend (String) -> Boolean = { true }
+
+        var sendCallCount = 0
+        val recordedClientMessageIds = mutableListOf<String?>()
+        var updateSummaryCallCount = 0
+        var deleteSummaryCallCount = 0
+        var respondApprovalCallCount = 0
+        var fetchApprovalsCallCount = 0
+        var replyToTaskCallCount = 0
+        var stopTaskCallCount = 0
+
+        var respondApprovalHandler: suspend (String, Boolean, String) -> Boolean = { _, _, _ -> true }
+        var fetchApprovalsHandler: suspend () -> List<ServerApprovalDto> = { emptyList() }
+        var replyToTaskHandler: suspend (String, String) -> ServerTaskDto =
+            { _, _ -> error("replyToTaskHandler not configured") }
+        var stopTaskHandler: suspend (String) -> ServerTaskDto =
+            { _ -> error("stopTaskHandler not configured") }
+
+        var sseOnConnected: (() -> Unit)? = null
+        var sseOnDisconnected: (() -> Unit)? = null
+        var sseOnEvent: ((String, JSONObject) -> Unit)? = null
+
+        override suspend fun fetchBootstrap(): BootstrapPayload = bootstrapHandler()
+
+        override suspend fun fetchAmbientStatus(): ServerAmbientStatusDto = ambientStatusHandler()
+
+        override suspend fun fetchUsage(): AppLinkUsage = usageHandler()
+
+        override suspend fun sendMessage(
+            channelId: String,
+            text: String,
+            segments: List<MessageSegmentDto>,
+            quoteMessageId: Long?,
+            clientMessageId: String?,
+        ): ServerMessageDto {
+            sendCallCount++
+            recordedClientMessageIds.add(clientMessageId)
+            return sendMessageHandler(channelId, text, segments, quoteMessageId)
+        }
+
+        override suspend fun fetchApprovals(): List<ServerApprovalDto> {
+            fetchApprovalsCallCount++
+            return fetchApprovalsHandler()
+        }
+
+        override suspend fun respondApproval(
+            approvalId: String,
+            approved: Boolean,
+            note: String,
+        ): Boolean {
+            respondApprovalCallCount++
+            return respondApprovalHandler(approvalId, approved, note)
+        }
+
+        override suspend fun replyToTask(taskId: String, text: String): ServerTaskDto {
+            replyToTaskCallCount++
+            return replyToTaskHandler(taskId, text)
+        }
+
+        override suspend fun stopTask(taskId: String): ServerTaskDto {
+            stopTaskCallCount++
+            return stopTaskHandler(taskId)
+        }
+
+        override suspend fun updateSummary(
+            id: String,
+            title: String?,
+            content: String?,
+            pinned: Boolean?,
+        ): ServerSummaryDto {
+            updateSummaryCallCount++
+            return updateSummaryHandler(id, title, content, pinned)
+        }
+
+        override suspend fun deleteSummary(id: String): Boolean {
+            deleteSummaryCallCount++
+            return deleteSummaryHandler(id)
+        }
+
+        override suspend fun listenEvents(
+            onConnected: () -> Unit,
+            onDisconnected: () -> Unit,
+            onEvent: (eventType: String, payload: JSONObject) -> Unit,
+        ) {
+            sseOnConnected = onConnected
+            sseOnDisconnected = onDisconnected
+            sseOnEvent = onEvent
+            // Keep suspended cleanly until cancelled by test scope
+            CompletableDeferred<Unit>().await()
+        }
+    }
+
+    private class FakeBalanceClient : DeepSeekBalanceClient() {
+        var handler: suspend (String) -> BalanceResult = { BalanceResult.Unavailable }
+        var callCount = 0
+
+        override suspend fun fetchBalance(apiKey: String): BalanceResult {
+            callCount++
+            return handler(apiKey)
+        }
+    }
+
+    private fun createState(
+        scope: TestScope,
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher,
+        api: FakePietoApiClient = FakePietoApiClient(),
+        balanceClient: FakeBalanceClient = FakeBalanceClient(),
+        clockMs: () -> Long = { 100_000L },
+        retryCount: Int = 3,
+        retryDelayMs: Long = 10L,
+        summaryDebounceMs: Long = 50L,
+    ): Pair<PietoUiState, FakePietoApiClient> {
+        val state = PietoUiState(
+            scope = scope.backgroundScope,
+            api = api,
+            mainDispatcher = dispatcher,
+            bootstrapRetryCount = retryCount,
+            bootstrapRetryDelayMs = retryDelayMs,
+            summaryDebounceMs = summaryDebounceMs,
+            balanceClient = balanceClient,
+            clockMs = clockMs,
+        )
+        state.currentStrings = PietoStrings.ZH_HANS
+        return state to api
+    }
+
+    private fun sampleSummary(
+        id: String = "sum-1",
+        title: String = "原标题",
+        markdown: String = "原正文内容",
+        pinned: Boolean = false,
+    ) = LivingSummaryItem(
+        id = id,
+        channelId = "everything",
+        title = title,
+        updatedLabel = "10:00 · Agent 更新",
+        date = java.time.LocalDate.of(2026, 12, 15),
+        markdown = markdown,
+        pinned = pinned,
+    )
+
+    // -------------------------------------------------------------------------
+    // 1. Send failure -> restore draft/attachments/quote & zero negative-ID bubbles
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun initialStateHasNoFakePlaceholderBubbleAndStartsInStartingState() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, _) = createState(this, dispatcher)
+
+        assertTrue(state.messages.isEmpty())
+        assertEquals(EngineState.Starting, state.engineState)
+        assertFalse(state.isApiKeyMissing)
+    }
+
+    @Test
+    fun sendWhileEngineStartingPreservesDraftQuoteAndAddsNoFakeBubble() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        val quote = QuoteRef(label = "引用", snippet = "之前消息", messageId = 10L)
+        state.engineState = EngineState.Starting
+        state.inputText = "你好，引擎启动中"
+        state.quoteRef = quote
+
+        state.sendCurrentMessage()
+        runCurrent()
+
+        assertEquals(0, api.sendCallCount)
+        assertTrue(state.messages.isEmpty())
+        assertEquals("你好，引擎启动中", state.inputText)
+        assertEquals(quote, state.quoteRef)
+        assertEquals(PietoStrings.ZH_HANS.toastSendFailedEngineStarting, state.toastMessage)
+        assertTrue(state.awaitingReplyChannels.isEmpty())
+    }
+
+    @Test
+    fun sendWhileEngineOfflinePreservesDraftQuoteAndAddsNoFakeBubble() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        val quote = QuoteRef(label = "引用", snippet = "历史消息", messageId = 11L)
+        state.engineState = EngineState.Offline
+        state.inputText = "离线测试消息"
+        state.quoteRef = quote
+
+        state.sendCurrentMessage()
+        runCurrent()
+
+        assertEquals(0, api.sendCallCount)
+        assertTrue(state.messages.isEmpty())
+        assertEquals("离线测试消息", state.inputText)
+        assertEquals(quote, state.quoteRef)
+        assertEquals(PietoStrings.ZH_HANS.toastBackendDisconnected, state.toastMessage)
+    }
+
+    @Test
+    fun sendWhileNeedsApiKeyPreservesDraftOpensSettingsAndAddsNoFakeBubble() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        val quote = QuoteRef(label = "引用", snippet = "上下文", messageId = 12L)
+        state.engineState = EngineState.NeedsApiKey
+        state.inputText = "帮我查天气"
+        state.quoteRef = quote
+
+        state.sendCurrentMessage()
+        runCurrent()
+
+        assertEquals(0, api.sendCallCount)
+        assertTrue(state.messages.isEmpty())
+        assertEquals("帮我查天气", state.inputText)
+        assertEquals(quote, state.quoteRef)
+        assertTrue(state.autoOpenApiKeyEditor)
+        assertEquals(Subpage.Settings, state.currentSubpage)
+        assertEquals(PietoStrings.ZH_HANS.toastApiKeyRequired, state.toastMessage)
+    }
+
+    @Test
+    fun sendFailureTimeoutRestoresTextAttachmentsAndQuoteWithoutNegativeIdBubble() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.engineState = EngineState.Ready
+        api.sendMessageHandler = { _, _, _, _ ->
+            throw SocketTimeoutException("read timed out")
+        }
+
+        val composer = InlineMediaComposerController()
+        composer.setText("请看这张图和文档 ")
+        composer.insertImage(uri = "content://img/1", label = "截屏", dataBase64 = "abc")
+        composer.insertFile(uri = "content://doc/1", name = "合同.pdf", sizeBytes = 2048L)
+        val savedField = composer.fieldValue
+        val savedAttachments = composer.attachments.toList()
+        val segs = composer.exportSegments()
+        val raw = composer.exportPlainText()
+        val quote = QuoteRef(label = "摘要·买房", snippet = "首付预算 150 万", messageId = null)
+        state.quoteRef = quote
+
+        // Simulate ChatHomeScreen triggerSend clearing composer while Ready
+        composer.clear()
+        state.sendSegmentsMessage(
+            segments = segs,
+            rawText = raw,
+            onRestoreDraft = {
+                if (!composer.canSend) {
+                    composer.restoreDraft(savedField, savedAttachments)
+                }
+            },
+        )
+        runCurrent()
+
+        assertEquals(1, api.sendCallCount)
+        assertTrue(state.messages.none { it.id < 0L })
+        assertTrue(state.messages.isEmpty())
+        assertEquals(savedField.text, composer.fieldValue.text)
+        assertTrue(composer.fieldValue.text.contains(INLINE_OBJECT_CHAR))
+        assertEquals(2, composer.attachments.size)
+        assertEquals("合同.pdf", (composer.attachments[1] as MessageSegment.File).name)
+        assertEquals(quote, state.quoteRef)
+        assertEquals(PietoStrings.ZH_HANS.toastSendFailedTimeout, state.toastMessage)
+        assertTrue(state.awaitingReplyChannels.isEmpty())
+    }
+
+    @Test
+    fun sendFailureHttp500RestoresDraftQuoteAndExplainsReason() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.engineState = EngineState.Ready
+        api.sendMessageHandler = { _, _, _, _ ->
+            throw PietoApiException(statusCode = 500, code = "INTERNAL_ERROR", errorMessage = "SQLite busy")
+        }
+
+        val quote = QuoteRef(label = "引用", snippet = "上条回复", messageId = 88L)
+        state.inputText = "继续总结"
+        state.quoteRef = quote
+
+        state.sendCurrentMessage()
+        runCurrent()
+
+        assertTrue(state.messages.isEmpty())
+        assertEquals("继续总结", state.inputText)
+        assertEquals(quote, state.quoteRef)
+        assertEquals(EngineState.Ready, state.engineState)
+        assertEquals(PietoStrings.ZH_HANS.toastSendFailedServer(500, "SQLite busy"), state.toastMessage)
+    }
+
+    @Test
+    fun sendFailureDisconnectTransitionsToOfflineAndRestoresDraft() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.engineState = EngineState.Ready
+        api.sendMessageHandler = { _, _, _, _ ->
+            throw ConnectException("Connection refused")
+        }
+
+        state.inputText = "帮我记一下待办"
+        state.sendCurrentMessage()
+        runCurrent()
+
+        assertTrue(state.messages.isEmpty())
+        assertEquals("帮我记一下待办", state.inputText)
+        assertEquals(EngineState.Offline, state.engineState)
+        assertEquals(PietoStrings.ZH_HANS.toastBackendDisconnected, state.toastMessage)
+    }
+
+    @Test
+    fun sendFailureMissingCredentialTransitionsToNeedsApiKeyAndRestoresDraft() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.engineState = EngineState.Ready
+        api.sendMessageHandler = { _, _, _, _ ->
+            throw PietoApiException(412, "MISSING_CREDENTIAL", "No API Key")
+        }
+
+        state.inputText = "测试缺 Key"
+        state.sendCurrentMessage()
+        runCurrent()
+
+        assertTrue(state.messages.isEmpty())
+        assertEquals("测试缺 Key", state.inputText)
+        assertEquals(EngineState.NeedsApiKey, state.engineState)
+        assertTrue(state.autoOpenApiKeyEditor)
+        assertEquals(Subpage.Settings, state.currentSubpage)
+    }
+
+    @Test
+    fun sendSuccessPersistsRealPositiveIdMessageAndClearsDraft() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.engineState = EngineState.Ready
+        api.sendMessageHandler = { channelId, text, _, quoteId ->
+            ServerMessageDto(
+                id = 101L,
+                channelId = channelId,
+                role = "user",
+                content = text,
+                createdAt = 1734200000000L,
+            )
+        }
+
+        state.inputText = "真实落盘测试"
+        state.quoteRef = QuoteRef(label = "引用", snippet = "目标", messageId = 99L)
+        state.sendCurrentMessage()
+        runCurrent()
+
+        assertEquals("", state.inputText)
+        assertNull(state.quoteRef)
+        assertEquals(1, state.messages.size)
+        assertEquals(101L, state.messages[0].id)
+        assertTrue(state.awaitingReplyChannels.containsKey("everything"))
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Summary update / delete / pin failure rollback & delayed success toast
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun updateSummaryFailureRollsBackMultipleDebouncedEditsToBaseline() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher, summaryDebounceMs = 50L)
+        val original = sampleSummary(id = "s1", title = "最初标题", markdown = "最初内容")
+        state.summaries.add(original)
+        state.openSummary(original)
+
+        api.updateSummaryHandler = { _, _, _, _ ->
+            throw PietoApiException(500, "ERR", "save failed")
+        }
+
+        state.updateSummary("s1", "中间标题", "中间内容")
+        assertEquals(SummarySaveState.Saving, state.summarySaveState)
+        advanceTimeBy(20L)
+        runCurrent()
+        // Second edit supersedes first before debounce fires
+        state.updateSummary("s1", "最终失败标题", "最终失败内容")
+        assertEquals("最终失败标题", state.summaries[0].title)
+        assertEquals(0, api.updateSummaryCallCount)
+
+        advanceTimeBy(60L)
+        runCurrent()
+
+        assertEquals(1, api.updateSummaryCallCount)
+        // Rolled back all the way to original server baseline, not intermediate edit
+        assertEquals("最初标题", state.summaries[0].title)
+        assertEquals("最初内容", state.summaries[0].markdown)
+        assertEquals("最初标题", state.expandedSummary?.title)
+        assertEquals(SummarySaveState.Failed, state.summarySaveState)
+        assertEquals(1, state.summaryRollbackSeq)
+        assertEquals(PietoStrings.ZH_HANS.toastSummaryUpdateFailed, state.toastMessage)
+    }
+
+    @Test
+    fun updateSummarySuccessTransitionsFromSavingToSavedWithServerDto() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher, summaryDebounceMs = 40L)
+        val original = sampleSummary(id = "s1", title = "旧标题", markdown = "旧内容")
+        state.summaries.add(original)
+        state.openSummary(original)
+
+        api.updateSummaryHandler = { id, title, content, _ ->
+            ServerSummaryDto(
+                id = id,
+                channelId = "everything",
+                title = title ?: "",
+                content = content ?: "",
+                pinned = false,
+                updatedBy = "user",
+                updatedAt = 1734200000000L,
+            )
+        }
+
+        state.updateSummary("s1", "新标题", "新内容")
+        assertEquals(SummarySaveState.Saving, state.summarySaveState)
+        advanceTimeBy(50L)
+        runCurrent()
+
+        assertEquals(SummarySaveState.Saved, state.summarySaveState)
+        assertEquals("新标题", state.summaries[0].title)
+        assertEquals("新内容", state.summaries[0].markdown)
+        assertNull(state.toastMessage)
+    }
+
+    @Test
+    fun deleteSummaryWaitsForBackendAndRollsBackOnFailureOrFalse() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        val s1 = sampleSummary(id = "s1", title = "不可丢弃")
+        val s2 = sampleSummary(id = "s2", title = "第二条")
+        state.summaries.addAll(listOf(s1, s2))
+        state.openSummary(s1)
+
+        val deferred = CompletableDeferred<Boolean>()
+        api.deleteSummaryHandler = { deferred.await() }
+
+        state.deleteSummary("s1")
+        runCurrent()
+        // Before backend responds, success toast MUST NOT appear yet
+        assertNull(state.toastMessage)
+        assertEquals(1, state.summaries.size)
+
+        // Backend returns deleted=false -> must rollback and show failure toast
+        deferred.complete(false)
+        runCurrent()
+
+        assertEquals(2, state.summaries.size)
+        assertEquals("s1", state.summaries[0].id)
+        assertEquals("s1", state.expandedSummary?.id)
+        assertEquals(PietoStrings.ZH_HANS.toastSummaryDeleteFailed, state.toastMessage)
+
+        // Now backend succeeds with deleted=true
+        state.toastMessage = null
+        api.deleteSummaryHandler = { true }
+        state.deleteSummary("s1")
+        runCurrent()
+
+        assertEquals(1, state.summaries.size)
+        assertEquals("s2", state.summaries[0].id)
+        assertNull(state.expandedSummary)
+        assertEquals(PietoStrings.ZH_HANS.toastSummaryDeleted, state.toastMessage)
+    }
+
+    @Test
+    fun toggleSummaryPinWaitsForBackendAndRollsBackOnFailure() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        val s1 = sampleSummary(id = "s1", pinned = false)
+        state.summaries.add(s1)
+        state.openSummary(s1)
+
+        val deferred = CompletableDeferred<ServerSummaryDto>()
+        api.updateSummaryHandler = { _, _, _, _ -> deferred.await() }
+
+        state.toggleSummaryPin("s1")
+        runCurrent()
+        // Never toast pinned before backend persists
+        assertNull(state.toastMessage)
+        assertTrue(state.summaries[0].pinned)
+
+        // Backend fails -> rollback pinned to false & show failure toast
+        deferred.completeExceptionally(ConnectException("offline"))
+        runCurrent()
+
+        assertFalse(state.summaries[0].pinned)
+        assertEquals(false, state.expandedSummary?.pinned)
+        assertEquals(PietoStrings.ZH_HANS.toastSummaryPinFailed, state.toastMessage)
+
+        // Now backend succeeds -> toast appears only after persistence
+        state.toastMessage = null
+        api.updateSummaryHandler = { id, _, _, pinned ->
+            ServerSummaryDto(
+                id = id,
+                channelId = "everything",
+                title = "原标题",
+                content = "原正文内容",
+                pinned = pinned ?: false,
+                updatedBy = "user",
+                updatedAt = 1734200000000L,
+            )
+        }
+        state.toggleSummaryPin("s1")
+        runCurrent()
+
+        assertTrue(state.summaries[0].pinned)
+        assertEquals(PietoStrings.ZH_HANS.toastSummaryPinned, state.toastMessage)
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Engine State Machine Transitions & Ambient Sync
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun resolveEngineStateFromBootstrapMapsUnconfiguredAndConfiguredProperly() {
+        assertEquals(EngineState.NeedsApiKey, resolveEngineStateFromBootstrap("unconfigured", false))
+        assertEquals(EngineState.NeedsApiKey, resolveEngineStateFromBootstrap("unconfigured", true))
+        assertEquals(EngineState.NeedsApiKey, resolveEngineStateFromBootstrap("deepseek", false))
+        assertEquals(EngineState.NeedsApiKey, resolveEngineStateFromBootstrap("local-demo", false))
+        assertEquals(EngineState.Ready, resolveEngineStateFromBootstrap("deepseek", true))
+    }
+
+    @Test
+    fun engineStateTransitionsFromStartingToOfflineWhenBootstrapExhaustsRetries() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher, retryCount = 3, retryDelayMs = 20L)
+        var attempts = 0
+        api.bootstrapHandler = {
+            attempts++
+            throw ConnectException("starting")
+        }
+
+        state.startBackendSync()
+        runCurrent()
+        assertEquals(EngineState.Starting, state.engineState)
+        assertTrue(state.messages.isEmpty())
+
+        advanceTimeBy(100L)
+        runCurrent()
+
+        assertEquals(3, attempts)
+        assertEquals(EngineState.Offline, state.engineState)
+        assertTrue(state.messages.isEmpty())
+    }
+
+    @Test
+    fun engineStateTransitionsAcrossNeedsApiKeyRestartReadyAndOfflineReconnect() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher, retryCount = 2, retryDelayMs = 10L)
+
+        // 1. Cold start -> NeedsApiKey
+        api.bootstrapHandler = {
+            BootstrapPayload(
+                mode = "unconfigured",
+                configured = false,
+                provider = "deepseek-official",
+                model = "",
+                channels = listOf(ServerChannelDto("everything", "Everything", "", isRoot = true)),
+                messages = emptyList(),
+                tasks = emptyList(),
+                summaries = emptyList(),
+            )
+        }
+        api.ambientStatusHandler = { ServerAmbientStatusDto(mode = "tactical", bucketCount = 4) }
+
+        state.startBackendSync()
+        runCurrent()
+
+        assertEquals(EngineState.NeedsApiKey, state.engineState)
+        assertTrue(state.isApiKeyMissing)
+        assertEquals(4, state.ambientBucketCount)
+        assertTrue(state.messages.isEmpty())
+
+        // 2. User saves API key -> restartBackendSync -> Starting, ignores SSE disconnect during restart, then Ready
+        val readyGate = CompletableDeferred<BootstrapPayload>()
+        api.bootstrapHandler = { readyGate.await() }
+
+        state.restartBackendSync()
+        runCurrent()
+        assertEquals(EngineState.Starting, state.engineState)
+
+        state.handleSseDisconnected()
+        assertEquals(EngineState.Starting, state.engineState)
+
+        readyGate.complete(
+            BootstrapPayload(
+                mode = "deepseek",
+                configured = true,
+                provider = "deepseek-official",
+                model = "deepseek-chat",
+                channels = listOf(ServerChannelDto("everything", "Everything", "", isRoot = true)),
+                messages = listOf(
+                    ServerMessageDto(id = 7L, channelId = "everything", role = "assistant", content = "已就绪", createdAt = 1000L),
+                ),
+                tasks = emptyList(),
+                summaries = emptyList(),
+            ),
+        )
+        runCurrent()
+
+        assertEquals(EngineState.Ready, state.engineState)
+        assertEquals(1, state.messages.size)
+        assertEquals(7L, state.messages[0].id)
+
+        // 3. Runtime disconnect -> Offline; SSE reconnect -> Ready
+        state.handleSseDisconnected()
+        assertEquals(EngineState.Offline, state.engineState)
+
+        state.handleSseConnected()
+        runCurrent()
+        assertEquals(EngineState.Ready, state.engineState)
+    }
+
+    @Test
+    fun todayUsageSyncsOnBootstrapFallsBackAndUpdatesViaSse() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        api.usageHandler = { AppLinkUsage(date = "2026-12-15", tokensUsed = 1_500L, callsUsed = 2) }
+
+        state.startBackendSync()
+        runCurrent()
+
+        assertEquals(1_500L, state.todayUsage.tokensUsed)
+        assertEquals(2, state.todayUsage.callsUsed)
+
+        // SSE usage.updated pushes live increment & breakdown
+        api.sseOnEvent?.invoke(
+            "usage.updated",
+            JSONObject().put(
+                "usage",
+                JSONObject()
+                    .put("date", "2026-12-15")
+                    .put("tokensUsed", 12_500L)
+                    .put("callsUsed", 4)
+                    .put("inputTokens", 2_000L)
+                    .put("outputTokens", 2_500L)
+                    .put("cacheReadTokens", 8_000L)
+                    .put("cacheWriteTokens", 0L)
+                    .put("lastContextTokens", 64_000L)
+                    .put("contextWindow", 128_000L),
+            ),
+        )
+        runCurrent()
+        assertEquals(12_500L, state.todayUsage.tokensUsed)
+        assertEquals(4, state.todayUsage.callsUsed)
+        assertEquals(10_000L, state.todayUsage.billedInputTokens)
+        assertEquals(2_500L, state.todayUsage.outputTokens)
+        assertEquals(0.8f, state.todayUsage.cacheHitRate!!, 1e-4f)
+        assertEquals(0.5f, state.todayUsage.contextFraction!!, 1e-4f)
+
+        // Fallback reader kicks in when /api/usage fails
+        api.usageHandler = { throw ConnectException("offline") }
+        state.refreshTodayUsage {
+            AppLinkUsage(date = "2026-12-15", tokensUsed = 9_800L, callsUsed = 3)
+        }
+        runCurrent()
+        assertEquals(9_800L, state.todayUsage.tokensUsed)
+        assertEquals(3, state.todayUsage.callsUsed)
+    }
+
+    @Test
+    fun balanceRefreshThrottlesHandlesErrorsAndPersistsThreshold() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var nowMs = 100_000L
+        val fakeBalance = FakeBalanceClient()
+        var currentKey = ""
+        var savedThreshold: Double? = null
+        val (state, _) = createState(
+            this,
+            dispatcher,
+            balanceClient = fakeBalance,
+            clockMs = { nowMs },
+        )
+        state.apiKeyProvider = { currentKey }
+        state.persistLowBalanceThreshold = { savedThreshold = it }
+
+        // Empty key -> NoKey without calling network
+        state.refreshBalance()
+        runCurrent()
+        assertEquals(BalanceStatus.NoKey, state.balanceState.status)
+        assertEquals(0, fakeBalance.callCount)
+
+        // Key set -> fetches balance
+        currentKey = "sk-test-123"
+        fakeBalance.handler = {
+            BalanceResult.Ok(DeepSeekBalance(currency = "CNY", total = 3.5, granted = 0.5, toppedUp = 3.0))
+        }
+        state.refreshBalance()
+        runCurrent()
+        assertEquals(BalanceStatus.Ok, state.balanceState.status)
+        assertEquals(3.5, state.balanceState.balance!!.total, 1e-6)
+        assertTrue(state.balanceState.isLow)
+        assertTrue(state.balanceState.showLowBanner)
+        assertEquals(1, fakeBalance.callCount)
+
+        // Within 60s without force -> throttled
+        nowMs += 30_000L
+        state.refreshBalance()
+        runCurrent()
+        assertEquals(1, fakeBalance.callCount)
+
+        // Transient Unavailable preserves previously loaded balance
+        fakeBalance.handler = { BalanceResult.Unavailable }
+        state.refreshBalance(force = true)
+        runCurrent()
+        assertEquals(2, fakeBalance.callCount)
+        assertEquals(BalanceStatus.Ok, state.balanceState.status)
+        assertEquals(3.5, state.balanceState.balance!!.total, 1e-6)
+
+        // Dismiss banner hides banner until threshold changes
+        state.dismissLowBalanceBanner()
+        assertFalse(state.balanceState.showLowBanner)
+        state.setLowBalanceThreshold(10.0)
+        assertEquals(10.0, savedThreshold!!, 1e-6)
+        assertTrue(state.balanceState.showLowBanner)
+
+        // InvalidKey clears cached balance and reports InvalidKey
+        fakeBalance.handler = { BalanceResult.InvalidKey }
+        state.refreshBalance(force = true)
+        runCurrent()
+        assertEquals(BalanceStatus.InvalidKey, state.balanceState.status)
+        assertNull(state.balanceState.balance)
+    }
+
+    @Test
+    fun formatTokenCountAndPercentFormatCompactly() {
+        assertEquals("0", formatTokenCount(0L))
+        assertEquals("999", formatTokenCount(999L))
+        assertEquals("1K", formatTokenCount(1_000L))
+        assertEquals("1.5K", formatTokenCount(1_500L))
+        assertEquals("1M", formatTokenCount(999_950L))
+        assertEquals("1.25M", formatTokenCount(1_250_000L))
+
+        assertEquals("0%", formatPercent(0f))
+        assertEquals("<1%", formatPercent(0.004f))
+        assertEquals("12%", formatPercent(0.124f))
+        assertEquals("100%", formatPercent(1.2f))
+    }
+
+    @Test
+    fun idempotentRetryReusesClientMessageIdAndSendLockDropsDuplicates() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.startBackendSync()
+        runCurrent()
+
+        // 1. First attempt fails with timeout -> draft restored
+        api.sendMessageHandler = { _, _, _, _ -> throw SocketTimeoutException("timeout") }
+        state.inputText = "幂等重试内容"
+        state.sendCurrentMessage()
+        runCurrent()
+
+        assertEquals(1, api.sendCallCount)
+        assertEquals("幂等重试内容", state.inputText)
+        val firstKey = api.recordedClientMessageIds[0]
+        assertTrue(!firstKey.isNullOrBlank())
+
+        // 2. Second attempt is in-flight -> duplicate sendCurrentMessage() must be ignored, and same key is reused
+        val sendGate = CompletableDeferred<ServerMessageDto>()
+        api.sendMessageHandler = { _, _, _, _ -> sendGate.await() }
+        state.sendCurrentMessage()
+        runCurrent()
+        assertTrue(state.isSendingInChannel("everything"))
+        assertEquals(2, api.sendCallCount)
+        assertEquals(firstKey, api.recordedClientMessageIds[1])
+
+        // Duplicate tap while sending
+        state.inputText = "不小心多点了一次"
+        state.sendCurrentMessage()
+        runCurrent()
+        assertEquals(2, api.sendCallCount)
+
+        sendGate.complete(
+            ServerMessageDto(id = 100L, channelId = "everything", role = "user", content = "幂等重试内容", createdAt = 1000L),
+        )
+        runCurrent()
+        assertFalse(state.isSendingInChannel("everything"))
+
+        // 3. Subsequent distinct message generates a fresh clientMessageId
+        api.sendMessageHandler = { _, text, _, _ ->
+            ServerMessageDto(id = 101L, channelId = "everything", role = "user", content = text, createdAt = 2000L)
+        }
+        state.sendCurrentMessage()
+        runCurrent()
+        assertEquals(3, api.sendCallCount)
+        assertTrue(api.recordedClientMessageIds[2] != firstKey)
+    }
+
+    @Test
+    fun attachmentSaveFailedRestoresDraftAndShowsAttachmentToast() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.startBackendSync()
+        runCurrent()
+
+        api.sendMessageHandler = { _, _, _, _ ->
+            throw PietoApiException(422, "ATTACHMENT_SAVE_FAILED", "disk full")
+        }
+        var restored = false
+        state.sendSegmentsMessage(
+            segments = listOf(MessageSegment.Text("附上截图"), MessageSegment.Image(id = "img-1", uri = "file:///bad.png")),
+            rawText = "附上截图",
+            onRestoreDraft = { restored = true },
+        )
+        runCurrent()
+
+        assertTrue(restored)
+        assertEquals(PietoStrings.ZH_HANS.toastSendFailedAttachment("disk full"), state.toastMessage)
+        assertTrue(state.messages.isEmpty())
+    }
+
+    @Test
+    fun channelSwitchIsolatesDraftsAndRoutesFailureRestoreToSourceChannel() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        api.bootstrapHandler = {
+            BootstrapPayload(
+                mode = "deepseek",
+                configured = true,
+                provider = "deepseek-official",
+                model = "deepseek-chat",
+                channels = listOf(
+                    ServerChannelDto("everything", "Everything", "", isRoot = true),
+                    ServerChannelDto("work", "Work", "", isRoot = false),
+                ),
+                messages = emptyList(),
+                tasks = emptyList(),
+                summaries = emptyList(),
+            )
+        }
+        state.startBackendSync()
+        runCurrent()
+
+        // Compose draft + quote in Everything, switch to Work, draft stays isolated
+        state.inputText = "大厅草稿"
+        state.quoteRef = QuoteRef("引用卡", "内容", messageId = 5L)
+        state.selectChannel("work")
+        assertEquals("", state.inputText)
+        assertNull(state.quoteRef)
+
+        state.inputText = "工作草稿"
+        state.selectChannel("everything")
+        assertEquals("大厅草稿", state.inputText)
+        assertEquals(5L, state.quoteRef?.messageId)
+
+        // Start sending from Everything, switch to Work while request is suspended, then fail Everything send
+        val failGate = CompletableDeferred<ServerMessageDto>()
+        api.sendMessageHandler = { _, _, _, _ -> failGate.await() }
+        state.sendCurrentMessage()
+        runCurrent()
+
+        state.selectChannel("work")
+        assertEquals("工作草稿", state.inputText)
+
+        failGate.completeExceptionally(SocketTimeoutException("slow"))
+        runCurrent()
+
+        // Active channel Work's draft must NOT be overwritten
+        assertEquals("工作草稿", state.inputText)
+        assertNull(state.quoteRef)
+
+        // Switching back to Everything reveals its restored draft & quote
+        state.selectChannel("everything")
+        assertEquals("大厅草稿", state.inputText)
+        assertEquals(5L, state.quoteRef?.messageId)
+    }
+
+    @Test
+    fun upsertMessageInsertsAscendingAndBootstrapPreservesOlderHistoryWithRunningChannels() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.startBackendSync()
+        runCurrent()
+
+        // Simulate older paged message + higher-id SSE message, then out-of-order SSE message in the middle
+        api.sseOnEvent?.invoke(
+            "message.created",
+            JSONObject().put(
+                "message",
+                JSONObject().put("id", 2L).put("channelId", "everything").put("role", "user").put("content", "很早").put("createdAt", 100L),
+            ),
+        )
+        api.sseOnEvent?.invoke(
+            "message.created",
+            JSONObject().put(
+                "message",
+                JSONObject().put("id", 10L).put("channelId", "everything").put("role", "assistant").put("content", "较晚").put("createdAt", 300L),
+            ),
+        )
+        api.sseOnEvent?.invoke(
+            "message.created",
+            JSONObject().put(
+                "message",
+                JSONObject().put("id", 5L).put("channelId", "everything").put("role", "user").put("content", "中间").put("createdAt", 200L),
+            ),
+        )
+        runCurrent()
+        assertEquals(listOf(2L, 5L, 10L), state.messages.map { it.id })
+
+        // Reconnect bootstrap only carries tail [10L, 11L] + runningChannels = ["everything"]
+        api.bootstrapHandler = {
+            BootstrapPayload(
+                mode = "deepseek",
+                configured = true,
+                provider = "deepseek-official",
+                model = "deepseek-chat",
+                channels = listOf(ServerChannelDto("everything", "Everything", "", isRoot = true)),
+                messages = listOf(
+                    ServerMessageDto(id = 10L, channelId = "everything", role = "assistant", content = "较晚(更新)", createdAt = 300L),
+                    ServerMessageDto(id = 11L, channelId = "everything", role = "user", content = "最新", createdAt = 400L),
+                ),
+                tasks = emptyList(),
+                summaries = emptyList(),
+                runningChannels = listOf("everything"),
+            )
+        }
+        state.handleSseDisconnected()
+        state.handleSseConnected()
+        runCurrent()
+
+        // Older paged messages (2L, 5L) preserved and list remains strictly sorted
+        assertEquals(listOf(2L, 5L, 10L, 11L), state.messages.map { it.id })
+        assertTrue(state.awaitingReplyChannels.containsKey("everything"))
+
+        // Subsequent bootstrap with empty runningChannels clears awaiting state
+        api.bootstrapHandler = {
+            BootstrapPayload(
+                mode = "deepseek",
+                configured = true,
+                provider = "deepseek-official",
+                model = "deepseek-chat",
+                channels = listOf(ServerChannelDto("everything", "Everything", "", isRoot = true)),
+                messages = emptyList(),
+                tasks = emptyList(),
+                summaries = emptyList(),
+                runningChannels = emptyList(),
+            )
+        }
+        state.handleSseDisconnected()
+        state.handleSseConnected()
+        runCurrent()
+        assertFalse(state.awaitingReplyChannels.containsKey("everything"))
+    }
+
+    @Test
+    fun channelTurnSseDrivesAwaitingReplyWithFiveMinuteCrashGuard() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.startBackendSync()
+        runCurrent()
+
+        api.sseOnEvent?.invoke(
+            "channel.turn",
+            JSONObject().put("channelId", "everything").put("status", "running"),
+        )
+        runCurrent()
+        assertTrue(state.awaitingReplyChannels.containsKey("everything"))
+
+        // Still awaiting after 60s (old 45s timeout removed in favor of 5-min crash guard)
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertTrue(state.awaitingReplyChannels.containsKey("everything"))
+
+        // SSE idle clears immediately
+        api.sseOnEvent?.invoke(
+            "channel.turn",
+            JSONObject().put("channelId", "everything").put("status", "idle"),
+        )
+        runCurrent()
+        assertFalse(state.awaitingReplyChannels.containsKey("everything"))
+
+        // Verify 300s crash guard eventually clears orphaned running turn if SSE dies silently
+        api.sseOnEvent?.invoke(
+            "channel.turn",
+            JSONObject().put("channelId", "everything").put("status", "running"),
+        )
+        runCurrent()
+        advanceTimeBy(300_001L)
+        runCurrent()
+        assertFalse(state.awaitingReplyChannels.containsKey("everything"))
+    }
+
+    @Test
+    fun respondApprovalGuardsDoubleClickAndRollsBackWhenBothRequestsFail() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        val item1 = PendingApprovalItem(id = "app-1", title = "发短信")
+        val item2 = PendingApprovalItem(id = "app-2", title = "查日历")
+        state.pendingApprovals.addAll(listOf(item1, item2))
+
+        val gate = CompletableDeferred<Boolean>()
+        api.respondApprovalHandler = { _, _, _ -> gate.await() }
+        api.fetchApprovalsHandler = { throw ConnectException("offline") }
+
+        state.respondApproval("app-1", approved = true)
+        state.respondApproval("app-1", approved = true) // double-click while in flight
+        runCurrent()
+
+        assertEquals(1, api.respondApprovalCallCount)
+        assertEquals(listOf("app-2"), state.pendingApprovals.map { it.id })
+
+        gate.completeExceptionally(ConnectException("network dropped"))
+        runCurrent()
+
+        assertEquals(1, api.fetchApprovalsCallCount)
+        // Explicit snapshot rollback restores app-1 at original index 0 when both respond & fetchApprovals fail
+        assertEquals(listOf("app-1", "app-2"), state.pendingApprovals.map { it.id })
+    }
+
+    @Test
+    fun replyToTaskAndStopTaskInvokeCallbacksOnlyOnConfirmedOutcome() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.startBackendSync()
+        runCurrent()
+
+        val okTask = ServerTaskDto(
+            id = "task-1",
+            channelId = "everything",
+            title = "订票",
+            brief = "",
+            originMessage = "订票",
+            status = "working",
+            latestReport = "已收到补充",
+            questionText = null,
+            questionOptions = emptyList(),
+            updatedAt = 1000L,
+        )
+
+        var replySucceeded = 0
+        var replyFailed = 0
+        api.replyToTaskHandler = { _, _ -> throw ConnectException("offline") }
+        state.replyToTask("task-1", "选二等座", onSuccess = { replySucceeded++ }, onFailure = { replyFailed++ })
+        runCurrent()
+        assertEquals(0, replySucceeded)
+        assertEquals(1, replyFailed)
+
+        api.replyToTaskHandler = { _, _ -> okTask }
+        state.replyToTask("task-1", "选二等座", onSuccess = { replySucceeded++ }, onFailure = { replyFailed++ })
+        runCurrent()
+        assertEquals(1, replySucceeded)
+        assertEquals(1, replyFailed)
+
+        var stopSucceeded = 0
+        var stopFailed = 0
+        api.stopTaskHandler = { _ -> throw ConnectException("offline") }
+        state.stopTask("task-1", onSuccess = { stopSucceeded++ }, onFailure = { stopFailed++ })
+        runCurrent()
+        assertEquals(0, stopSucceeded)
+        assertEquals(1, stopFailed)
+
+        api.stopTaskHandler = { _ -> okTask.copy(status = "stopped") }
+        state.stopTask("task-1", onSuccess = { stopSucceeded++ }, onFailure = { stopFailed++ })
+        runCurrent()
+        assertEquals(1, stopSucceeded)
+        assertEquals(1, stopFailed)
+    }
+
+    @Test
+    fun channelTurnMissingCredentialTransitionsEngineStateToNeedsApiKey() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.startBackendSync()
+        runCurrent()
+        assertEquals(EngineState.Ready, state.engineState)
+
+        api.sseOnEvent?.invoke(
+            "channel.turn",
+            JSONObject().put("channelId", "everything").put("status", "running"),
+        )
+        runCurrent()
+        assertTrue(state.awaitingReplyChannels.containsKey("everything"))
+
+        api.sseOnEvent?.invoke(
+            "channel.turn",
+            JSONObject()
+                .put("channelId", "everything")
+                .put("status", "error")
+                .put("errorCode", "MISSING_CREDENTIAL"),
+        )
+        runCurrent()
+
+        assertFalse(state.awaitingReplyChannels.containsKey("everything"))
+        assertEquals(EngineState.NeedsApiKey, state.engineState)
+        assertTrue(state.isApiKeyMissing)
+        assertEquals(PietoStrings.ZH_HANS.toastApiKeyRequired, state.toastMessage)
+    }
+
+    @Test
+    fun rsiEventsStaySilentWithoutUserToast() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.startBackendSync()
+        runCurrent()
+        state.toastMessage = null
+
+        api.sseOnEvent?.invoke("rsi.dream.finished", JSONObject())
+        runCurrent()
+        assertNull(state.toastMessage)
+
+        api.sseOnEvent?.invoke("rsi.rollback", JSONObject())
+        runCurrent()
+        assertNull(state.toastMessage)
+    }
+
+    @Test
+    fun taskHandbackShowsLocalizedToast() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.startBackendSync()
+        runCurrent()
+
+        state.currentStrings = PietoStrings.EN
+        api.sseOnEvent?.invoke("task.handback", JSONObject())
+        runCurrent()
+        assertEquals(PietoStrings.EN.toastTaskHandback, state.toastMessage)
+    }
+
+    @Test
+    fun rootChannelLocalizesDisplayNameWhilePreservingEverythingId() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, _) = createState(this, dispatcher)
+        state.startBackendSync()
+        runCurrent()
+
+        assertEquals("everything", state.channels[0].id)
+        assertEquals(PietoStrings.ZH_HANS.channelRootName, state.channels[0].name)
+        assertEquals(PietoStrings.ZH_HANS.channelRootName, state.channelNameOf("everything"))
+
+        state.currentStrings = PietoStrings.ZH_HANT
+        assertEquals("everything", state.channels[0].id)
+        assertEquals(PietoStrings.ZH_HANT.channelRootName, state.channels[0].name)
+
+        state.currentStrings = PietoStrings.EN
+        assertEquals("everything", state.channels[0].id)
+        assertEquals("Everything", state.channels[0].name)
+    }
+}

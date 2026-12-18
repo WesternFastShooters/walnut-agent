@@ -108,10 +108,12 @@ enum class IconKind {
     Globe,
     Bell,
     Download,
+    Share,
     Shield,
     Book,
     Copy,
     Reply,
+    SelectText,
     Trash,
     Check,
     ChatBubble,
@@ -125,6 +127,7 @@ enum class IconKind {
     Dot,
     Grid,
     Clock,
+    Keyboard,
 }
 
 @Composable
@@ -351,6 +354,25 @@ fun PietoIcon(
                 }
                 drawPath(tray, tint, style = st)
             }
+            IconKind.Share -> {
+                // 上箭头出盒：iOS / Claude 风格分享
+                drawLine(tint, Offset(12f * u, 3.5f * u), Offset(12f * u, 14.5f * u), st.width, StrokeCap.Round)
+                val arrow = Path().apply {
+                    moveTo(8f * u, 7.5f * u)
+                    lineTo(12f * u, 3.5f * u)
+                    lineTo(16f * u, 7.5f * u)
+                }
+                drawPath(arrow, tint, style = st)
+                val box = Path().apply {
+                    moveTo(8.5f * u, 10.5f * u)
+                    lineTo(5.5f * u, 10.5f * u)
+                    lineTo(5.5f * u, 20.5f * u)
+                    lineTo(18.5f * u, 20.5f * u)
+                    lineTo(18.5f * u, 10.5f * u)
+                    lineTo(15.5f * u, 10.5f * u)
+                }
+                drawPath(box, tint, style = st)
+            }
             IconKind.Shield -> {
                 val p = Path().apply {
                     moveTo(12f * u, 2.5f * u)
@@ -406,6 +428,21 @@ fun PietoIcon(
                     lineTo(4.5f * u, 9f * u)
                 }
                 drawPath(p, tint, style = st)
+            }
+            IconKind.SelectText -> {
+                // 选取文字：带光标 I-beam 感或虚线选框图标（对齐千问「选取文字」）
+                drawLine(tint, Offset(4f * u, 5f * u), Offset(4f * u, 19f * u), st.width, StrokeCap.Round)
+                drawLine(tint, Offset(2f * u, 5f * u), Offset(6f * u, 5f * u), st.width, StrokeCap.Round)
+                drawLine(tint, Offset(2f * u, 19f * u), Offset(6f * u, 19f * u), st.width, StrokeCap.Round)
+                drawRoundRect(
+                    tint,
+                    Offset(8.5f * u, 5f * u),
+                    Size(11.5f * u, 14f * u),
+                    CornerRadius(2.2f * u, 2.2f * u),
+                    style = st,
+                )
+                drawLine(tint, Offset(11.5f * u, 9.5f * u), Offset(17f * u, 9.5f * u), st.width, StrokeCap.Round)
+                drawLine(tint, Offset(11.5f * u, 14f * u), Offset(15.5f * u, 14f * u), st.width, StrokeCap.Round)
             }
             IconKind.Trash -> {
                 drawLine(tint, Offset(4f * u, 6.5f * u), Offset(20f * u, 6.5f * u), st.width, StrokeCap.Round)
@@ -565,6 +602,26 @@ fun PietoIcon(
                 drawCircle(tint, 8.5f * u, Offset(12f * u, 12f * u), style = st)
                 drawLine(tint, Offset(12f * u, 7.5f * u), Offset(12f * u, 12f * u), st.width, StrokeCap.Round)
                 drawLine(tint, Offset(12f * u, 12f * u), Offset(15.5f * u, 14f * u), st.width, StrokeCap.Round)
+            }
+            IconKind.Keyboard -> {
+                drawRoundRect(
+                    tint,
+                    topLeft = Offset(2.5f * u, 5.5f * u),
+                    size = Size(19f * u, 13f * u),
+                    cornerRadius = CornerRadius(2.6f * u, 2.6f * u),
+                    style = st,
+                )
+                // Row 1 keys
+                val dotR = 0.85f * u
+                for (x in listOf(6.2f, 9.2f, 12.0f, 14.8f, 17.8f)) {
+                    drawCircle(tint, dotR, Offset(x * u, 9.2f * u))
+                }
+                // Row 2 keys
+                for (x in listOf(7.2f, 10.4f, 13.6f, 16.8f)) {
+                    drawCircle(tint, dotR, Offset(x * u, 12.2f * u))
+                }
+                // Spacebar
+                drawLine(tint, Offset(8f * u, 15.3f * u), Offset(16f * u, 15.3f * u), st.width, StrokeCap.Round)
             }
         }
     }

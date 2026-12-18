@@ -7,11 +7,9 @@ import ai.pieto.app.ui.components.PietoIcon
 import ai.pieto.app.ui.components.PietoLogoIcon
 import ai.pieto.app.ui.components.PietoTextField
 import ai.pieto.app.ui.model.ChannelItem
-import ai.pieto.app.ui.model.ChatMessage
+import ai.pieto.app.ui.model.MessageSearchHit
 import ai.pieto.app.ui.model.PietoUiState
 import ai.pieto.app.ui.model.Subpage
-import ai.pieto.app.ui.model.previewText
-import ai.pieto.app.ui.model.searchText
 import ai.pieto.app.ui.theme.LocalPietoColors
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -23,7 +21,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +49,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +61,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -65,16 +73,73 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 
 @Composable
 fun PietoSideDrawer(state: PietoUiState) {
     val c = LocalPietoColors.current
     val s = LocalPietoStrings.current
+    val focusManager = LocalFocusManager.current
+    val softwareKeyboardController = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
     var showNewChannelBox by remember { mutableStateOf(false) }
     var newChannelName by remember { mutableStateOf("") }
     var newChannelDesc by remember { mutableStateOf("") }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    fun dismissKeyboard() {
+        focusManager.clearFocus(force = true)
+        softwareKeyboardController?.hide()
+    }
+
+    LaunchedEffect(state.drawerOpen) {
+        dismissKeyboard()
+    }
+
+    val canSwipeCloseDrawer = state.drawerOpen && !showNewChannelBox
+
+    val swipeCloseModifier = if (canSwipeCloseDrawer) {
+        Modifier.pointerInput(Unit) {
+            val triggerDistancePx = with(density) { 48.dp.toPx() }
+            val touchSlop = viewConfiguration.touchSlop
+            awaitEachGesture {
+                val down = awaitFirstDown(
+                    requireUnconsumed = false,
+                    pass = PointerEventPass.Initial,
+                )
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.changes.count { it.pressed } > 1) break
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    val dx = change.position.x - down.position.x
+                    val dy = change.position.y - down.position.y
+                    if (abs(dy) > touchSlop && abs(dy) > abs(dx)) break
+                    if (dx > touchSlop) break
+                    if (dx <= -triggerDistancePx && abs(dx) > abs(dy) * 1.4f) {
+                        event.changes.forEach { it.consume() }
+                        dismissKeyboard()
+                        state.drawerOpen = false
+                        if (change.pressed) {
+                            while (true) {
+                                val drain = awaitPointerEvent(PointerEventPass.Initial)
+                                drain.changes.forEach { it.consume() }
+                                if (drain.changes.none { it.pressed }) break
+                            }
+                        }
+                        break
+                    }
+                    if (!change.pressed) break
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(swipeCloseModifier),
+    ) {
         // Backdrop
         AnimatedVisibility(
             visible = state.drawerOpen,
@@ -88,7 +153,10 @@ fun PietoSideDrawer(state: PietoUiState) {
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                    ) { state.drawerOpen = false },
+                    ) {
+                        dismissKeyboard()
+                        state.drawerOpen = false
+                    },
             )
         }
 
@@ -106,7 +174,7 @@ fun PietoSideDrawer(state: PietoUiState) {
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = {},
+                        onClick = { dismissKeyboard() },
                     )
                     .statusBarsPadding()
                     .navigationBarsPadding(),
@@ -138,7 +206,10 @@ fun PietoSideDrawer(state: PietoUiState) {
                             .size(32.dp)
                             .clip(CircleShape)
                             .background(c.surfaceCard)
-                            .clickable { state.drawerOpen = false },
+                            .clickable {
+                                dismissKeyboard()
+                                state.drawerOpen = false
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         PietoIcon(IconKind.Close, tint = c.textSecondary, size = 14.dp)
@@ -174,7 +245,7 @@ fun PietoSideDrawer(state: PietoUiState) {
                             PietoIcon(IconKind.Search, tint = c.textMuted, size = 15.dp)
                             PietoTextField(
                                 value = state.drawerSearchQuery,
-                                onValueChange = { state.drawerSearchQuery = it },
+                                onValueChange = { state.updateDrawerSearchQuery(it) },
                                 placeholder = s.drawerSearchPlaceholder,
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,
@@ -187,7 +258,7 @@ fun PietoSideDrawer(state: PietoUiState) {
                                         .size(16.dp)
                                         .clip(CircleShape)
                                         .background(c.surfaceElevated)
-                                        .clickable { state.drawerSearchQuery = "" },
+                                        .clickable { state.updateDrawerSearchQuery("") },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     PietoIcon(IconKind.Close, tint = c.textPrimary, size = 9.dp)
@@ -200,41 +271,53 @@ fun PietoSideDrawer(state: PietoUiState) {
                                 text = s.cancel,
                                 color = c.textSecondary,
                                 fontSize = 12.5.sp,
-                                modifier = Modifier.clickable { state.drawerSearchQuery = "" },
+                                modifier = Modifier.clickable {
+                                    dismissKeyboard()
+                                    state.updateDrawerSearchQuery("")
+                                },
                             )
                         }
                     }
 
                     val query = state.drawerSearchQuery.trim()
                     if (query.isNotEmpty()) {
-                        // Conditionally render search results (hides Channel tree)
-                        val hits = state.messages.filter {
-                            it.searchText().contains(query, ignoreCase = true)
-                        }
-                        if (hits.isEmpty()) {
+                        // Conditionally render backend search results (hides Channel tree)
+                        val hits = state.drawerSearchHits
+                        if (state.drawerSearchLoading && hits.isEmpty()) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 32.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("未找到包含「$query」的聊天记录", color = c.textMuted, fontSize = 12.sp)
+                                Text(s.drawerSearchLoading, color = c.textMuted, fontSize = 12.sp)
+                            }
+                        } else if (hits.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 32.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(s.drawerSearchEmpty(query), color = c.textMuted, fontSize = 12.sp)
                             }
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "跨全部频道找到 ${hits.size} 条记录",
+                                    text = if (state.drawerSearchLoading) s.drawerSearchLoading else s.drawerSearchHits(hits.size),
                                     color = c.textMuted,
                                     fontSize = 11.5.sp,
                                     modifier = Modifier.padding(horizontal = 4.dp),
                                 )
                                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(hits, key = { it.id }) { m ->
+                                    items(hits, key = { it.id }) { hit ->
                                         SearchResultRow(
-                                            msg = m,
-                                            channelName = state.channelNameOf(m.channelId),
+                                            hit = hit,
                                             query = query,
-                                            onClick = { state.jumpToMessage(m.id) },
+                                            onClick = {
+                                                dismissKeyboard()
+                                                state.jumpToMessage(hit.id, hit.channelId)
+                                            },
                                         )
                                     }
                                 }
@@ -251,7 +334,10 @@ fun PietoSideDrawer(state: PietoUiState) {
                                     RootChannelRow(
                                         channel = rootChannel,
                                         selected = state.activeChannelId == rootChannel.id,
-                                        onClick = { state.selectChannel(rootChannel.id) },
+                                        onClick = {
+                                            dismissKeyboard()
+                                            state.selectChannel(rootChannel.id)
+                                        },
                                     )
                                     Spacer(Modifier.height(4.dp))
                                 }
@@ -262,7 +348,10 @@ fun PietoSideDrawer(state: PietoUiState) {
                                     channel = ch,
                                     selected = state.activeChannelId == ch.id,
                                     isLast = idx == childChannels.lastIndex,
-                                    onClick = { state.selectChannel(ch.id) },
+                                    onClick = {
+                                        dismissKeyboard()
+                                        state.selectChannel(ch.id)
+                                    },
                                 )
                             }
 
@@ -273,7 +362,10 @@ fun PietoSideDrawer(state: PietoUiState) {
                                         .fillMaxWidth()
                                         .padding(start = 24.dp)
                                         .clip(RoundedCornerShape(16.dp))
-                                        .clickable { showNewChannelBox = true }
+                                        .clickable {
+                                            dismissKeyboard()
+                                            showNewChannelBox = true
+                                        }
                                         .padding(horizontal = 12.dp, vertical = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -293,20 +385,22 @@ fun PietoSideDrawer(state: PietoUiState) {
 
                 HairlineDivider()
 
-                // Footer: Settings + Update
+                // Footer: Settings
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { state.openSubpage(Subpage.Settings) }
+                            .clickable {
+                                dismissKeyboard()
+                                state.openSubpage(Subpage.Settings)
+                            }
                             .padding(end = 10.dp, top = 2.dp, bottom = 2.dp),
                     ) {
                         Box(
@@ -319,29 +413,6 @@ fun PietoSideDrawer(state: PietoUiState) {
                             PietoIcon(IconKind.Settings, tint = c.textPrimary, size = 18.dp)
                         }
                         Text(s.drawerSettings, color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                state.updateAvailable = false
-                                state.showToast("当前已是最新版本 v0.1.0")
-                            }
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                    ) {
-                        PietoIcon(IconKind.Refresh, tint = c.textSecondary, size = 16.dp)
-                        Text("更新", color = c.textPrimary, fontSize = 15.sp)
-                        if (state.updateAvailable) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(c.redDot),
-                            )
-                        }
                     }
                 }
             }
@@ -362,6 +433,7 @@ fun PietoSideDrawer(state: PietoUiState) {
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                     ) {
+                        dismissKeyboard()
                         showNewChannelBox = false
                         newChannelName = ""
                         newChannelDesc = ""
@@ -369,16 +441,20 @@ fun PietoSideDrawer(state: PietoUiState) {
                     .padding(horizontal = 20.dp),
                 contentAlignment = Alignment.Center,
             ) {
+                val dialogBg = if (c.isDark) Color(0xFF181A1F) else c.surfaceCard
+                val dialogBorder = if (c.isDark) Color(0xFF2A2D36) else c.hairlineStrong
+                val fieldBg = if (c.isDark) Color(0xFF101216) else c.surfaceInner
+                val fieldBorder = if (c.isDark) Color(0xFF2B2E38) else c.hairlineStrong
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xFF181A1F))
-                        .border(1.dp, Color(0xFF2A2D36), RoundedCornerShape(22.dp))
+                        .background(dialogBg)
+                        .border(1.dp, dialogBorder, RoundedCornerShape(22.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClick = {},
+                            onClick = { dismissKeyboard() },
                         )
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -389,8 +465,8 @@ fun PietoSideDrawer(state: PietoUiState) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "新建子频道",
-                            color = Color(0xFFF1F3F7),
+                            text = s.drawerNewChannelTitle,
+                            color = c.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -399,6 +475,7 @@ fun PietoSideDrawer(state: PietoUiState) {
                                 .size(28.dp)
                                 .clip(CircleShape)
                                 .clickable {
+                                    dismissKeyboard()
                                     showNewChannelBox = false
                                     newChannelName = ""
                                     newChannelDesc = ""
@@ -410,20 +487,56 @@ fun PietoSideDrawer(state: PietoUiState) {
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("频道名称", color = c.textMuted, fontSize = 11.5.sp)
+                        Text(s.drawerChannelTemplateLabel, color = c.textMuted, fontSize = 11.5.sp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            for ((tplName, tplDesc) in s.drawerChannelTemplates) {
+                                val selected = newChannelName == tplName && newChannelDesc == tplDesc
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (selected) c.accent.primary.copy(alpha = 0.22f) else fieldBg)
+                                        .border(
+                                            1.dp,
+                                            if (selected) c.accent.primary else fieldBorder,
+                                            CircleShape,
+                                        )
+                                        .clickable {
+                                            newChannelName = tplName
+                                            newChannelDesc = tplDesc
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = tplName,
+                                        color = if (selected) c.accent.primary else c.textSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(s.drawerChannelNameLabel, color = c.textMuted, fontSize = 11.5.sp)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF101216))
-                                .border(1.dp, Color(0xFF2B2E38), RoundedCornerShape(12.dp))
+                                .background(fieldBg)
+                                .border(1.dp, fieldBorder, RoundedCornerShape(12.dp))
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             PietoTextField(
                                 value = newChannelName,
                                 onValueChange = { newChannelName = it },
-                                placeholder = "例如：买房看房 / 健身饮食",
+                                placeholder = s.drawerChannelNamePlaceholder,
                                 fontSize = 13.5.sp,
                                 lineHeight = 18.sp,
                                 modifier = Modifier.fillMaxWidth(),
@@ -432,20 +545,20 @@ fun PietoSideDrawer(state: PietoUiState) {
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("一句话说明（同时告诉 Agent 本频道聚焦范围）", color = c.textMuted, fontSize = 11.5.sp)
+                        Text(s.drawerChannelDescLabel, color = c.textMuted, fontSize = 11.5.sp)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF101216))
-                                .border(1.dp, Color(0xFF2B2E38), RoundedCornerShape(12.dp))
+                                .background(fieldBg)
+                                .border(1.dp, fieldBorder, RoundedCornerShape(12.dp))
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             PietoTextField(
                                 value = newChannelDesc,
                                 onValueChange = { newChannelDesc = it },
-                                placeholder = "例如：只聊房源对比、谈价和合同避坑",
+                                placeholder = s.drawerChannelDescPlaceholder,
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,
                                 modifier = Modifier.fillMaxWidth(),
@@ -464,13 +577,14 @@ fun PietoSideDrawer(state: PietoUiState) {
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
+                                    dismissKeyboard()
                                     showNewChannelBox = false
                                     newChannelName = ""
                                     newChannelDesc = ""
                                 }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
-                            Text("取消", color = c.textSecondary, fontSize = 13.sp)
+                            Text(s.cancel, color = c.textSecondary, fontSize = 13.sp)
                         }
                         Spacer(Modifier.width(8.dp))
                         Box(
@@ -479,6 +593,7 @@ fun PietoSideDrawer(state: PietoUiState) {
                                 .background(c.accent.primary)
                                 .clickable {
                                     if (newChannelName.isNotBlank()) {
+                                        dismissKeyboard()
                                         state.addChannel(newChannelName, newChannelDesc)
                                         newChannelName = ""
                                         newChannelDesc = ""
@@ -487,7 +602,7 @@ fun PietoSideDrawer(state: PietoUiState) {
                                 }
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                         ) {
-                            Text("创建并进入", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(s.drawerCreateAndEnter, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -620,14 +735,19 @@ private fun SubChannelRow(
 
 @Composable
 private fun SearchResultRow(
-    msg: ChatMessage,
-    channelName: String,
+    hit: MessageSearchHit,
     query: String,
     onClick: () -> Unit,
 ) {
     val c = LocalPietoColors.current
-    val preview = msg.previewText()
-    val hitIdx = preview.indexOf(query, ignoreCase = true)
+    val preview = hit.text
+    val terms = remember(query) {
+        query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    }
+    val hitIdx = terms
+        .map { preview.indexOf(it, ignoreCase = true) }
+        .filter { it >= 0 }
+        .minOrNull() ?: -1
     val snippet = buildString {
         val start = if (hitIdx > 12) hitIdx - 10 else 0
         if (start > 0) append("…")
@@ -638,25 +758,44 @@ private fun SearchResultRow(
     val annotated = buildAnnotatedString {
         var cursor = 0
         while (cursor < snippet.length) {
-            val found = snippet.indexOf(query, cursor, ignoreCase = true)
-            if (found < 0) {
+            var bestIdx = -1
+            var bestLen = 0
+            for (term in terms) {
+                val idx = snippet.indexOf(term, cursor, ignoreCase = true)
+                if (idx >= 0 && (bestIdx < 0 || idx < bestIdx || (idx == bestIdx && term.length > bestLen))) {
+                    bestIdx = idx
+                    bestLen = term.length
+                }
+            }
+            if (bestIdx < 0 || bestLen <= 0) {
                 append(snippet.substring(cursor))
                 break
             }
-            if (found > cursor) append(snippet.substring(cursor, found))
-            withStyle(SpanStyle(color = Color(0xFFC7E0FF), background = Color(0x525B8ABF), fontWeight = FontWeight.Medium)) {
-                append(snippet.substring(found, found + query.length))
+            if (bestIdx > cursor) append(snippet.substring(cursor, bestIdx))
+            val highlightStyle = if (c.isDark) {
+                SpanStyle(color = Color(0xFFC7E0FF), background = Color(0x525B8ABF), fontWeight = FontWeight.Medium)
+            } else {
+                SpanStyle(color = c.accent.primary, background = c.accent.primary.copy(alpha = 0.18f), fontWeight = FontWeight.Medium)
             }
-            cursor = found + query.length
+            withStyle(highlightStyle) {
+                append(snippet.substring(bestIdx, bestIdx + bestLen))
+            }
+            cursor = bestIdx + bestLen
         }
     }
+
+    val cardBg = if (c.isDark) Color(0xFF16181D) else c.surfaceCard
+    val cardBorder = if (c.isDark) Color(0xFF23262F) else c.hairlineStrong
+    val badgeBg = if (c.isDark) Color(0xFF23262F) else c.surfaceInner
+    val badgeText = if (c.isDark) Color(0xFFA8B4C6) else c.textSecondary
+    val snippetColor = if (c.isDark) Color(0xFFDFE3EB) else c.textPrimary
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF16181D))
-            .border(1.dp, Color(0xFF23262F), RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -669,21 +808,21 @@ private fun SearchResultRow(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFF23262F))
+                    .background(badgeBg)
                     .padding(horizontal = 7.dp, vertical = 2.dp),
             ) {
                 Text(
-                    text = channelName,
-                    color = Color(0xFFA8B4C6),
+                    text = hit.channelName,
+                    color = badgeText,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                 )
             }
-            Text(msg.time, color = c.textMuted, fontSize = 11.sp)
+            Text(hit.time, color = c.textMuted, fontSize = 11.sp)
         }
         Text(
             text = annotated,
-            color = Color(0xFFDFE3EB),
+            color = snippetColor,
             fontSize = 12.5.sp,
             lineHeight = 18.sp,
             maxLines = 2,
