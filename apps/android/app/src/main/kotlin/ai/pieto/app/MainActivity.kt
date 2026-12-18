@@ -421,6 +421,7 @@ fun PietoApp(
                                                 dividerBefore = linkedTask.done,
                                             ) {
                                                 state.dismissContextMenu()
+                                                state.selectHomeTab(HomeTab.Todo)
                                                 state.expandedTask = linkedTask
                                             },
                                         )

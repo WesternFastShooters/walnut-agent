@@ -300,6 +300,46 @@ interface PietoStrings {
     val chatDecisionExpand: String
     val chatDecisionDetail: String
     val chatDecisionFallbackPrompt: String
+    val chatPendingWorking: String
+    val chatStatusWorking: (String) -> String
+    val chatStatusWaiting: (String) -> String
+    val chatStatusDone: (String) -> String
+    val chatStatusFailed: (String) -> String
+    val chatStatusStopped: (String) -> String
+    val chatStatusWorkingShort: String
+    val chatStatusWaitingShort: String
+    val chatStatusDoneShort: String
+    val chatStatusFailedShort: String
+    val chatStatusStoppedShort: String
+    val chatTaskActionStop: String
+    val chatTaskActionView: String
+    val chatApprovalAllowOnce: String
+    val chatApprovalQueueLabel: (Int, Int) -> String
+    val chatConnectHelpTitle: String
+    val chatConnectSkipHint: String
+    val chatConnectSkip: String
+    val chatConnectActionFallback: String
+    val chatConnectOAuthFallback: String
+    val chatConnectResolving: String
+    val chatReceiptViewTask: String
+    val chatReceiptRetry: String
+    val chatReceiptReopen: String
+    val chatReceiptConnected: String
+    val chatReceiptConnectedAccount: (String) -> String
+    val chatReceiptConnectSkipped: String
+    val chatReceiptConnectExpired: String
+    val chatReceiptConnectFailed: (String) -> String
+    val chatReceiptConnectFailedGeneric: String
+    val chatReceiptApprovalAllowed: String
+    val chatReceiptApprovalDenied: String
+    val chatReceiptApprovalTimeout: String
+    val chatReceiptReinitiateMessage: (String) -> String
+    val chatPendingStop: String
+    val chatPendingStopping: String
+    val chatReceiptReplyStopped: String
+    val chatReceiptResend: String
+    val chatReceiptStoppedSubjectFallback: String
+    val toastStopReplyFailed: String
     val chatInteractiveView: String
     val chatEmptyRootTitle: String
     val chatEmptyRootSubtitle: String
@@ -958,7 +998,7 @@ interface PietoStrings {
             override val toastOpenGalleryFailed = "无法打开相册"
             override val toastOpenFilePickerFailed = "无法打开文件选择器"
             override val chatBgDelivery: (String) -> String = { "后台交付 · $it" }
-            override val chatApprovalConfirmTool: (String) -> String = { "确认执行 $it" }
+            override val chatApprovalConfirmTool: (String) -> String = { "请求确认：$it" }
             override val chatApprovalRequestTitle = "Pieto 请求操作确认"
             override val chatDecisionTitle = "等你拍板"
             override val chatDecisionTitleMultiple: (Int) -> String = { "有 $it 件事等你拍板" }
@@ -970,6 +1010,46 @@ interface PietoStrings {
             override val chatDecisionExpand = "展开"
             override val chatDecisionDetail = "详情"
             override val chatDecisionFallbackPrompt = "这件事需要你确认下一步做法"
+            override val chatPendingWorking = "正在处理，请稍候…"
+            override val chatStatusWorking: (String) -> String = { "正在处理 · $it" }
+            override val chatStatusWaiting: (String) -> String = { "等待你确认 · $it" }
+            override val chatStatusDone: (String) -> String = { "已完成 · $it" }
+            override val chatStatusFailed: (String) -> String = { "未完成 · $it" }
+            override val chatStatusStopped: (String) -> String = { "已停止 · $it" }
+            override val chatStatusWorkingShort = "正在处理…"
+            override val chatStatusWaitingShort = "等待你确认"
+            override val chatStatusDoneShort = "已完成"
+            override val chatStatusFailedShort = "未完成"
+            override val chatStatusStoppedShort = "已停止"
+            override val chatTaskActionStop = "停止"
+            override val chatTaskActionView = "查看"
+            override val chatApprovalAllowOnce = "允许一次"
+            override val chatApprovalQueueLabel: (Int, Int) -> String = { cur, total -> "第 $cur / $total 个" }
+            override val chatConnectHelpTitle = "需要你帮忙"
+            override val chatConnectSkipHint = "跳过的话这一步不会完成，之后可以再点开。"
+            override val chatConnectSkip = "先不用"
+            override val chatConnectActionFallback = "去配置"
+            override val chatConnectOAuthFallback = "去连接"
+            override val chatConnectResolving = "正在处理…"
+            override val chatReceiptViewTask = "查看任务"
+            override val chatReceiptRetry = "重试"
+            override val chatReceiptReopen = "重新发起"
+            override val chatReceiptConnected = "已连上"
+            override val chatReceiptConnectedAccount: (String) -> String = { "已连上（$it）" }
+            override val chatReceiptConnectSkipped = "已跳过 · 这一步没有执行"
+            override val chatReceiptConnectExpired = "已超时，未完成"
+            override val chatReceiptConnectFailed: (String) -> String = { "没办成：$it" }
+            override val chatReceiptConnectFailedGeneric = "没办成，请稍后再试"
+            override val chatReceiptApprovalAllowed = "已允许"
+            override val chatReceiptApprovalDenied = "已拒绝"
+            override val chatReceiptApprovalTimeout = "已超时，操作已自动取消"
+            override val chatReceiptReinitiateMessage: (String) -> String = { "请重新发起：$it" }
+            override val chatPendingStop = "停止"
+            override val chatPendingStopping = "正在停止…"
+            override val chatReceiptReplyStopped = "你已停止本次回复"
+            override val chatReceiptResend = "重新发送"
+            override val chatReceiptStoppedSubjectFallback = "上一条消息"
+            override val toastStopReplyFailed = "停止回复失败，请稍后再试"
             override val chatInteractiveView = "交互视图"
             override val chatEmptyRootTitle = "你好，我是 Pieto"
             override val chatEmptyRootSubtitle = "直接发消息就行。复杂的事交给我后台去跑，聊出的结论会自动沉淀到摘要。"
@@ -1573,7 +1653,7 @@ interface PietoStrings {
             override val toastOpenGalleryFailed = "無法開啟相簿"
             override val toastOpenFilePickerFailed = "無法開啟檔案選擇器"
             override val chatBgDelivery: (String) -> String = { "背景交付 · $it" }
-            override val chatApprovalConfirmTool: (String) -> String = { "確認執行 $it" }
+            override val chatApprovalConfirmTool: (String) -> String = { "請求確認：$it" }
             override val chatApprovalRequestTitle = "Pieto 請求操作確認"
             override val chatDecisionTitle = "等你決定"
             override val chatDecisionTitleMultiple: (Int) -> String = { "有 $it 件事等你決定" }
@@ -1585,6 +1665,46 @@ interface PietoStrings {
             override val chatDecisionExpand = "展開"
             override val chatDecisionDetail = "詳情"
             override val chatDecisionFallbackPrompt = "這件事需要你確認下一步做法"
+            override val chatPendingWorking = "正在處理，請稍候…"
+            override val chatStatusWorking: (String) -> String = { "正在處理 · $it" }
+            override val chatStatusWaiting: (String) -> String = { "等你確認 · $it" }
+            override val chatStatusDone: (String) -> String = { "已完成 · $it" }
+            override val chatStatusFailed: (String) -> String = { "未完成 · $it" }
+            override val chatStatusStopped: (String) -> String = { "已停止 · $it" }
+            override val chatStatusWorkingShort = "正在處理…"
+            override val chatStatusWaitingShort = "等你確認"
+            override val chatStatusDoneShort = "已完成"
+            override val chatStatusFailedShort = "未完成"
+            override val chatStatusStoppedShort = "已停止"
+            override val chatTaskActionStop = "停止"
+            override val chatTaskActionView = "查看"
+            override val chatApprovalAllowOnce = "允許一次"
+            override val chatApprovalQueueLabel: (Int, Int) -> String = { cur, total -> "第 $cur / $total 個" }
+            override val chatConnectHelpTitle = "需要你幫忙"
+            override val chatConnectSkipHint = "跳過的話這一步不會完成，之後可以再點開。"
+            override val chatConnectSkip = "先不用"
+            override val chatConnectActionFallback = "去設定"
+            override val chatConnectOAuthFallback = "去連結"
+            override val chatConnectResolving = "正在處理…"
+            override val chatReceiptViewTask = "查看任務"
+            override val chatReceiptRetry = "重試"
+            override val chatReceiptReopen = "重新發起"
+            override val chatReceiptConnected = "已連上"
+            override val chatReceiptConnectedAccount: (String) -> String = { "已連上（$it）" }
+            override val chatReceiptConnectSkipped = "已跳過 · 這一步沒有執行"
+            override val chatReceiptConnectExpired = "已逾時，未完成"
+            override val chatReceiptConnectFailed: (String) -> String = { "沒辦成：$it" }
+            override val chatReceiptConnectFailedGeneric = "沒辦成，請稍後再試"
+            override val chatReceiptApprovalAllowed = "已允許"
+            override val chatReceiptApprovalDenied = "已拒絕"
+            override val chatReceiptApprovalTimeout = "已逾時，操作已自動取消"
+            override val chatReceiptReinitiateMessage: (String) -> String = { "請重新發起：$it" }
+            override val chatPendingStop = "停止"
+            override val chatPendingStopping = "正在停止…"
+            override val chatReceiptReplyStopped = "你已停止本次回覆"
+            override val chatReceiptResend = "重新傳送"
+            override val chatReceiptStoppedSubjectFallback = "上一則訊息"
+            override val toastStopReplyFailed = "停止回覆失敗，請稍後再試"
             override val chatInteractiveView = "互動檢視"
             override val chatEmptyRootTitle = "你好，我是 Pieto"
             override val chatEmptyRootSubtitle = "直接傳訊息就行。複雜的事交給我背景去跑，聊出的結論會自動沉澱到摘要。"
@@ -2188,7 +2308,7 @@ interface PietoStrings {
             override val toastOpenGalleryFailed = "Unable to open gallery"
             override val toastOpenFilePickerFailed = "Unable to open file picker"
             override val chatBgDelivery: (String) -> String = { "Background · $it" }
-            override val chatApprovalConfirmTool: (String) -> String = { "Confirm $it" }
+            override val chatApprovalConfirmTool: (String) -> String = { "Confirm: $it" }
             override val chatApprovalRequestTitle = "Confirmation Needed"
             override val chatDecisionTitle = "Your decision"
             override val chatDecisionTitleMultiple: (Int) -> String = { "$it decisions waiting" }
@@ -2200,6 +2320,46 @@ interface PietoStrings {
             override val chatDecisionExpand = "Open"
             override val chatDecisionDetail = "Details"
             override val chatDecisionFallbackPrompt = "Needs your input on how to proceed"
+            override val chatPendingWorking = "Working on it…"
+            override val chatStatusWorking: (String) -> String = { "Working · $it" }
+            override val chatStatusWaiting: (String) -> String = { "Waiting for you · $it" }
+            override val chatStatusDone: (String) -> String = { "Done · $it" }
+            override val chatStatusFailed: (String) -> String = { "Not finished · $it" }
+            override val chatStatusStopped: (String) -> String = { "Stopped · $it" }
+            override val chatStatusWorkingShort = "Working…"
+            override val chatStatusWaitingShort = "Waiting for you"
+            override val chatStatusDoneShort = "Done"
+            override val chatStatusFailedShort = "Not finished"
+            override val chatStatusStoppedShort = "Stopped"
+            override val chatTaskActionStop = "Stop"
+            override val chatTaskActionView = "View"
+            override val chatApprovalAllowOnce = "Allow once"
+            override val chatApprovalQueueLabel: (Int, Int) -> String = { cur, total -> "$cur of $total" }
+            override val chatConnectHelpTitle = "Needs your help"
+            override val chatConnectSkipHint = "If you skip, this step won't finish. You can reopen it later."
+            override val chatConnectSkip = "Not now"
+            override val chatConnectActionFallback = "Configure"
+            override val chatConnectOAuthFallback = "Connect"
+            override val chatConnectResolving = "Working…"
+            override val chatReceiptViewTask = "View task"
+            override val chatReceiptRetry = "Retry"
+            override val chatReceiptReopen = "Start again"
+            override val chatReceiptConnected = "Connected"
+            override val chatReceiptConnectedAccount: (String) -> String = { "Connected ($it)" }
+            override val chatReceiptConnectSkipped = "Skipped · this step did not run"
+            override val chatReceiptConnectExpired = "Timed out, not finished"
+            override val chatReceiptConnectFailed: (String) -> String = { "Failed: $it" }
+            override val chatReceiptConnectFailedGeneric = "Failed, please try again later"
+            override val chatReceiptApprovalAllowed = "Allowed"
+            override val chatReceiptApprovalDenied = "Denied"
+            override val chatReceiptApprovalTimeout = "Timed out, action cancelled"
+            override val chatReceiptReinitiateMessage: (String) -> String = { "Please start again: $it" }
+            override val chatPendingStop = "Stop"
+            override val chatPendingStopping = "Stopping…"
+            override val chatReceiptReplyStopped = "You stopped this reply"
+            override val chatReceiptResend = "Send again"
+            override val chatReceiptStoppedSubjectFallback = "Previous message"
+            override val toastStopReplyFailed = "Couldn't stop the reply. Please try again."
             override val chatInteractiveView = "Interactive View"
             override val chatEmptyRootTitle = "Hi, I'm Pieto"
             override val chatEmptyRootSubtitle = "Just send a message. I'll run heavy tasks in the background and distill key takeaways into summaries."

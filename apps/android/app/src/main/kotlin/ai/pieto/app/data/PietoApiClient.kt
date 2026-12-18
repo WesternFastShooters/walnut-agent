@@ -753,6 +753,12 @@ open class PietoApiClient(
         parseConnectCards(res.optJSONArray("connects"))
     }
 
+    open suspend fun stopChannelReply(channelId: String): Boolean = withContext(ioDispatcher) {
+        val encoded = URLEncoder.encode(channelId, "UTF-8")
+        val res = requestJson("POST", "/api/channels/$encoded/stop", JSONObject())
+        res.optBoolean("stopped", false)
+    }
+
     open suspend fun respondConnect(
         connectId: String,
         action: String,

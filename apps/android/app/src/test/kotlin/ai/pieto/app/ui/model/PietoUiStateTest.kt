@@ -100,6 +100,8 @@ class PietoUiStateTest {
         var stopTaskCallCount = 0
 
         var respondApprovalHandler: suspend (String, Boolean, String) -> Boolean = { _, _, _ -> true }
+        var respondConnectHandler: suspend (String, String, String) -> Boolean = { _, _, _ -> true }
+        var stopChannelReplyHandler: suspend (String) -> Boolean = { true }
         var fetchApprovalsHandler: suspend () -> List<ServerApprovalDto> = { emptyList() }
         var replyToTaskHandler: suspend (String, String) -> ServerTaskDto =
             { _, _ -> error("replyToTaskHandler not configured") }
@@ -187,6 +189,14 @@ class PietoUiStateTest {
             respondApprovalCallCount++
             return respondApprovalHandler(approvalId, approved, note)
         }
+
+        override suspend fun respondConnect(
+            connectId: String,
+            action: String,
+            value: String,
+        ): Boolean = respondConnectHandler(connectId, action, value)
+
+        override suspend fun stopChannelReply(channelId: String): Boolean = stopChannelReplyHandler(channelId)
 
         override suspend fun replyToTask(taskId: String, text: String): ServerTaskDto {
             replyToTaskCallCount++
@@ -1506,5 +1516,164 @@ class PietoUiStateTest {
             .getJSONArray("everything")
             .let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).getLong("id") } }
         assertEquals(listOf(5L, 7L), savedIds)
+    }
+
+    @Test
+    fun replyToDecisionCreatesReceiptWithQuestionAndAnswer() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.engineState = EngineState.Ready
+        state.activeTasks.add(
+            ActiveTaskItem(
+                id = "task-1",
+                channelId = "everything",
+                title = "订餐厅",
+                rawStatus = "needs_input",
+                statusLabel = "待处理",
+                tone = TaskTone.Amber,
+                questionText = "这两家更想订哪一家？",
+                questionOptions = listOf("A 川菜", "B 粤菜"),
+            ),
+        )
+        api.replyToTaskHandler = { _, _ ->
+            ServerTaskDto(
+                id = "task-1",
+                channelId = "everything",
+                title = "订餐厅",
+                brief = "",
+                originMessage = "",
+                status = "working",
+                latestReport = "",
+                questionText = null,
+                questionOptions = emptyList(),
+                updatedAt = 1000L,
+            )
+        }
+        var ok = false
+        state.replyToTask("task-1", "B 粤菜", onSuccess = { ok = true })
+        runCurrent()
+        assertTrue(ok)
+        val receipt = state.receipts.single()
+        assertEquals("这两家更想订哪一家？", receipt.subject)
+        assertEquals("B 粤菜", receipt.result)
+        assertEquals(ReceiptAction.OpenTask, receipt.actionKind)
+        assertEquals("task-1", receipt.actionRef)
+        // Receipt joins the chat flow after the messages.
+        assertEquals(1, state.visibleChatFlow.count { it is ChatFlowEntry.Receipt })
+    }
+
+    @Test
+    fun connectSkipRemovesPendingCardAndLeavesReceipt() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.connectCards.add(
+            ConnectCardItem(
+                id = "c-1",
+                taskId = "task-1",
+                channelId = "everything",
+                appId = "gdrive",
+                appName = "Google Drive",
+                title = "配置 Google Drive",
+                url = "https://example.com/oauth",
+                status = "pending",
+            ),
+        )
+        api.respondConnectHandler = { _, _, _ -> true }
+        state.respondConnect("c-1", action = "skip")
+        runCurrent()
+        assertTrue(state.visiblePendingConnectCards.isEmpty())
+        val receipt = state.receipts.single()
+        assertEquals("connect_c-1", receipt.id)
+        assertEquals(ReceiptTone.Muted, receipt.tone)
+        assertEquals("配置 Google Drive", receipt.subject)
+        assertEquals(PietoStrings.ZH_HANS.chatReceiptConnectSkipped, receipt.result)
+        assertEquals(ReceiptAction.ReopenConnect, receipt.actionKind)
+    }
+
+    @Test
+    fun connectResolvedEventCreatesConnectedReceipt() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.startBackendSync()
+        runCurrent()
+        api.sseOnEvent?.invoke(
+            "connect.resolved",
+            JSONObject().put(
+                "card",
+                JSONObject()
+                    .put("id", "c-2")
+                    .put("taskId", "task-9")
+                    .put("channelId", "everything")
+                    .put("appName", "Google Drive")
+                    .put("title", "配置 Google Drive")
+                    .put("status", "connected")
+                    .put("accountLabel", "mingrui@example.com"),
+            ),
+        )
+        runCurrent()
+        val receipt = state.receipts.single()
+        assertEquals(ReceiptTone.Ok, receipt.tone)
+        assertEquals("✓", receipt.icon)
+        assertEquals(PietoStrings.ZH_HANS.chatReceiptConnectedAccount("mingrui@example.com"), receipt.result)
+        assertEquals(ReceiptAction.OpenTask, receipt.actionKind)
+        assertEquals("task-9", receipt.actionRef)
+    }
+
+    @Test
+    fun respondApprovalSuccessCreatesReceiptWithCommandSummary() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.pendingApprovals.add(
+            PendingApprovalItem(
+                id = "app-1",
+                taskId = "task-3",
+                channelId = "everything",
+                title = "运行测试命令",
+                argsPreview = "npm test -- --runInBand\nline 2",
+            ),
+        )
+        api.respondApprovalHandler = { _, _, _ -> true }
+        state.respondApproval("app-1", approved = true)
+        runCurrent()
+        val receipt = state.receipts.single()
+        assertEquals(ReceiptTone.Ok, receipt.tone)
+        assertEquals("运行测试命令", receipt.subject)
+        assertEquals("已允许 · npm test -- --runInBand", receipt.result)
+        assertEquals(ReceiptAction.OpenTask, receipt.actionKind)
+    }
+
+    @Test
+    fun stopChannelReplyClearsPendingBubbleAndLeavesStoppedReceipt() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.currentStrings = PietoStrings.ZH_HANS
+        state.engineState = EngineState.Ready
+        state.messages.add(
+            ChatMessage.User(
+                id = 1L,
+                channelId = "everything",
+                time = "16:12",
+                text = "查明天上海天气",
+                timestampMs = 1_000L,
+            ),
+        )
+        state.awaitingReplyChannels["everything"] = 2_000L
+        var stoppedChannel = ""
+        api.stopChannelReplyHandler = { cid ->
+            stoppedChannel = cid
+            true
+        }
+        state.stopChannelReply("everything")
+        runCurrent()
+        assertEquals("everything", stoppedChannel)
+        assertFalse(state.awaitingReplyChannels.containsKey("everything"))
+        assertFalse(state.isStoppingChannel("everything"))
+        val receipt = state.receipts.single()
+        assertEquals(ReceiptTone.Muted, receipt.tone)
+        assertEquals("■", receipt.icon)
+        assertEquals("查明天上海天气", receipt.subject)
+        assertEquals(PietoStrings.ZH_HANS.chatReceiptReplyStopped, receipt.result)
+        assertEquals(ReceiptAction.ResendLast, receipt.actionKind)
+        assertEquals("everything", receipt.actionRef)
     }
 }

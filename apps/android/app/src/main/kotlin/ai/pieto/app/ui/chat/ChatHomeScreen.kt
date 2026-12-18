@@ -16,6 +16,7 @@ import ai.pieto.app.ui.components.PietoLogoIcon
 import ai.pieto.app.ui.components.PietoTextField
 import ai.pieto.app.ui.components.openDeepSeekTopUp
 import ai.pieto.app.ui.model.ActiveTaskItem
+import ai.pieto.app.ui.model.ChatFlowEntry
 import ai.pieto.app.ui.model.ChatMessage
 import ai.pieto.app.ui.model.ConnectCardItem
 import ai.pieto.app.ui.model.EngineState
@@ -25,6 +26,8 @@ import ai.pieto.app.ui.model.PendingApprovalItem
 import ai.pieto.app.ui.model.PhoneLiveCardState
 import ai.pieto.app.ui.model.PietoUiState
 import ai.pieto.app.ui.model.QuoteRef
+import ai.pieto.app.ui.model.ReceiptItem
+import ai.pieto.app.ui.model.ReceiptTone
 import ai.pieto.app.ui.model.ScheduledTaskItem
 import ai.pieto.app.ui.model.TaskTone
 import ai.pieto.app.ui.model.previewText
@@ -138,6 +141,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -170,6 +174,9 @@ fun ChatHomeScreen(
     val composersByChannel = remember { mutableStateMapOf<String, InlineMediaComposerController>() }
     val composer = composersByChannel.getOrPut(state.activeChannelId) { InlineMediaComposerController() }
     val visibleMsgs = state.visibleMessages
+    val flowItems = state.visibleChatFlow
+    var approvalPage by remember { mutableStateOf(0) }
+    var connectPage by remember { mutableStateOf(0) }
     val voiceInput = remember(context, coroutineScope) {
         ChatVoiceInputController.create(context, coroutineScope)
     }
@@ -419,10 +426,9 @@ fun ChatHomeScreen(
     LaunchedEffect(state.scrollToMsgId, state.activeChannelId, state.activeHomeTab, visibleMsgs.size) {
         val targetId = state.scrollToMsgId ?: return@LaunchedEffect
         if (state.activeHomeTab != HomeTab.Chat) return@LaunchedEffect
-        val idx = visibleMsgs.indexOfFirst { it.id == targetId }
+        val idx = flowItems.indexOfLast { it is ChatFlowEntry.Message && it.msg.id == targetId }
         if (idx >= 0) {
-            // 倒序列表：连接卡片占底部低位下标，消息按时间倒序排在其上
-            val reversedIndex = state.visibleConnectCards.size + (visibleMsgs.lastIndex - idx)
+            val reversedIndex = flowItems.lastIndex - idx
             listState.animateScrollToItem(reversedIndex)
             state.scrollToMsgId = null
         }
@@ -685,68 +691,68 @@ fun ChatHomeScreen(
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
                             ) {
-                                items(state.visibleConnectCards.asReversed(), key = { "connect_${it.id}" }) { card ->
-                                    ConnectBubbleCard(
-                                        card = card,
-                                        onOpenUrl = { url, code ->
-                                            if (!code.isNullOrBlank()) {
-                                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("code", code))
+                                itemsIndexed(flowItems.asReversed(), key = { _, e -> e.key }) { reversedIndex, entry ->
+                                    when (entry) {
+                                        is ChatFlowEntry.Receipt -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 2.dp),
+                                            ) {
+                                                ReceiptRow(
+                                                    receipt = entry.receipt,
+                                                    onAction = { state.onReceiptAction(entry.receipt) },
+                                                )
                                             }
-                                            runCatching {
-                                                val extras = android.os.Bundle().apply {
-                                                    putBinder("android.support.customtabs.extra.SESSION", null)
-                                                }
-                                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
-                                                    putExtras(extras)
-                                                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                }
-                                                context.startActivity(intent)
-                                            }.onFailure {
-                                                state.showToast(s.toastRetry)
-                                            }
-                                        },
-                                        onSkip = { state.respondConnect(card.id, action = "skip") },
-                                    )
-                                }
-                                itemsIndexed(visibleMsgs.asReversed(), key = { _, m -> m.id }) { reversedIndex, msg ->
-                                    val index = visibleMsgs.lastIndex - reversedIndex
-                                    val prev = if (index > 0) visibleMsgs[index - 1] else null
-                                    val showDivider = shouldShowTimeDivider(prev, msg)
-
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        if (showDivider) {
-                                            TimeDividerPill(
-                                                label = PietoApiClient.formatTimeDivider(msg.timestampMs, s),
-                                            )
                                         }
+                                        is ChatFlowEntry.Message -> {
+                                            val msg = entry.msg
+                                            val index = flowItems.lastIndex - reversedIndex
+                                            var prev: ChatMessage? = null
+                                            for (i in index - 1 downTo 0) {
+                                                val candidate = flowItems[i]
+                                                if (candidate is ChatFlowEntry.Message) {
+                                                    prev = candidate.msg
+                                                    break
+                                                }
+                                            }
+                                            val showDivider = shouldShowTimeDivider(prev, msg)
 
-                                        val isHighlighted = state.highlightedMsgId == msg.id
-                                        val rowBg by animateColorAsState(
-                                            targetValue = if (isHighlighted) c.accent.primary.copy(alpha = 0.24f) else Color.Transparent,
-                                            animationSpec = tween(450),
-                                            label = "msg_highlight",
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(18.dp))
-                                                .background(rowBg)
-                                                .padding(vertical = 2.dp),
-                                        ) {
-                                            MessageRow(
-                                                msg = msg,
-                                                state = state,
-                                                selectionActive = state.selectTextMsg?.id == msg.id,
-                                                onLongPress = { anchorBounds, touchOffset ->
-                                                    if (!(msg is ChatMessage.AiPlain && msg.isPending)) {
-                                                        state.openContextMenu(msg, anchorBounds, touchOffset)
-                                                    }
-                                                },
-                                            )
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                if (showDivider) {
+                                                    TimeDividerPill(
+                                                        label = PietoApiClient.formatTimeDivider(msg.timestampMs, s),
+                                                    )
+                                                }
+
+                                                val isHighlighted = state.highlightedMsgId == msg.id
+                                                val rowBg by animateColorAsState(
+                                                    targetValue = if (isHighlighted) c.accent.primary.copy(alpha = 0.24f) else Color.Transparent,
+                                                    animationSpec = tween(450),
+                                                    label = "msg_highlight",
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(18.dp))
+                                                        .background(rowBg)
+                                                        .padding(vertical = 2.dp),
+                                                ) {
+                                                    MessageRow(
+                                                        msg = msg,
+                                                        state = state,
+                                                        selectionActive = state.selectTextMsg?.id == msg.id,
+                                                        onLongPress = { anchorBounds, touchOffset ->
+                                                            if (!(msg is ChatMessage.AiPlain && msg.isPending)) {
+                                                                state.openContextMenu(msg, anchorBounds, touchOffset)
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1025,7 +1031,9 @@ fun ChatHomeScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 // Pending General Agent Approval Dock (DSH @deepseek-ai/dsh-user-approval)
-                val topApproval = state.visiblePendingApprovals.firstOrNull()
+                val approvals = state.visiblePendingApprovals
+                val safeApprovalIndex = if (approvals.isEmpty()) 0 else approvalPage.coerceIn(0, approvals.lastIndex)
+                val topApproval = approvals.getOrNull(safeApprovalIndex)
                 AnimatedVisibility(
                     visible = topApproval != null,
                     enter = fadeIn() + expandVertically(),
@@ -1034,23 +1042,64 @@ fun ChatHomeScreen(
                     if (topApproval != null) {
                         AgentApprovalDockCard(
                             approval = topApproval,
-                            totalCount = state.visiblePendingApprovals.size,
+                            queueIndex = safeApprovalIndex + 1,
+                            totalCount = approvals.size,
+                            onPrev = { approvalPage = (safeApprovalIndex - 1 + approvals.size) % approvals.size },
+                            onNext = { approvalPage = (safeApprovalIndex + 1) % approvals.size },
                             onApprove = { state.respondApproval(topApproval.id, approved = true) },
                             onReject = { state.respondApproval(topApproval.id, approved = false) },
                         )
                     }
                 }
 
-                // Pending Decision Dock (A/B options + custom input + confirm above composer)
-                // Hide the decision dock for tasks that already show a pending action/connect card:
-                // the card carries the action, and the user can reply in the main composer.
-                val needsInputTasks = state.visibleNeedsInputTasks.filter { task ->
-                    state.visibleConnectCards.none { card ->
-                        card.status == "pending" && card.taskId == task.id
+                // Pending Connect / User-Action Dock (moved out of chat list to composer top)
+                val pendingConnects = state.visiblePendingConnectCards
+                val safeConnectIndex = if (pendingConnects.isEmpty()) 0 else connectPage.coerceIn(0, pendingConnects.lastIndex)
+                val topConnect = pendingConnects.getOrNull(safeConnectIndex)
+                AnimatedVisibility(
+                    visible = topConnect != null,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    if (topConnect != null) {
+                        ConnectDockCard(
+                            card = topConnect,
+                            pendingCount = pendingConnects.size,
+                            queueIndex = safeConnectIndex + 1,
+                            onPrev = { connectPage = (safeConnectIndex - 1 + pendingConnects.size) % pendingConnects.size },
+                            onNext = { connectPage = (safeConnectIndex + 1) % pendingConnects.size },
+                            resolving = state.isResolvingConnect(topConnect.id),
+                            onOpenUrl = { url, code ->
+                                if (!code.isNullOrBlank()) {
+                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("code", code))
+                                }
+                                runCatching {
+                                    val extras = android.os.Bundle().apply {
+                                        putBinder("android.support.customtabs.extra.SESSION", null)
+                                    }
+                                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
+                                        putExtras(extras)
+                                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(intent)
+                                }.onFailure {
+                                    state.showToast(s.toastRetry)
+                                }
+                            },
+                            onSkip = { state.respondConnect(topConnect.id, action = "skip") },
+                        )
                     }
                 }
+
+                // Pending Decision Dock (A/B options + custom input + confirm above composer)
+                // Hide the decision dock for tasks that already show a pending connect dock:
+                // the connect card carries the action, and the user can reply in the main composer.
+                val needsInputTasks = state.visibleNeedsInputTasks.filter { task ->
+                    pendingConnects.none { card -> card.taskId == task.id }
+                }
                 AnimatedVisibility(
-                    visible = topApproval == null && needsInputTasks.isNotEmpty(),
+                    visible = needsInputTasks.isNotEmpty(),
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically(),
                 ) {
@@ -3158,7 +3207,10 @@ private fun MessageRow(
 
         is ChatMessage.AiPlain -> {
             if (msg.isPending) {
-                PendingBreathingBubble()
+                PendingBreathingBubble(
+                    stopping = state.isStoppingChannel(msg.channelId),
+                    onStop = { state.stopChannelReply(msg.channelId) },
+                )
                 return
             }
 
@@ -3201,61 +3253,6 @@ private fun MessageRow(
                             )
                         }
 
-                        if (!msg.fromTaskId.isNullOrBlank()) {
-                            val normalizedState = msg.taskState?.lowercase()
-                                ?: if (msg.actionHint == "open_phone_control") "needs_input" else "ready"
-                            val (badgeIcon, badgeLabel, badgeColor) = when (normalizedState) {
-                                "failed" -> Triple("✕", "未完成", Color(0xFFF87171))
-                                "needs_input" -> Triple("!", "待处理", Color(0xFFFBBF24))
-                                else -> Triple("✓", "已完成", Color(0xFF34D399))
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .background(badgeColor.copy(alpha = 0.22f))
-                                        .border(1.dp, badgeColor.copy(alpha = 0.65f), CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = badgeIcon,
-                                        color = badgeColor,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(badgeColor.copy(alpha = 0.14f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                ) {
-                                    Text(
-                                        text = badgeLabel,
-                                        color = badgeColor,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                                if (!msg.taskTitle.isNullOrBlank()) {
-                                    Text(
-                                        text = msg.taskTitle,
-                                        color = c.textMuted,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                }
-                            }
-                        }
-
                         if (msg.text.isNotBlank()) {
                             if (selectionActive) {
                                 MarkdownSelectableTextView(
@@ -3269,69 +3266,6 @@ private fun MessageRow(
                                     textColor = c.textBubble,
                                     selectable = false,
                                 )
-                            }
-                        }
-
-                        // 派活首句气泡内联后台处理中 loading 态（任务完成后自动收起）
-                        val dispatchedTask = if (!msg.dispatchedTaskId.isNullOrBlank()) {
-                            state.activeTasks.firstOrNull { it.id == msg.dispatchedTaskId && !it.done }
-                        } else {
-                            null
-                        }
-                        AnimatedVisibility(
-                            visible = dispatchedTask != null,
-                            enter = fadeIn(tween(180)) + expandVertically(tween(200)),
-                            exit = fadeOut(tween(150)) + shrinkVertically(tween(180)),
-                        ) {
-                            if (dispatchedTask != null) {
-                                val waitingUser = dispatchedTask.rawStatus == "needs_input" ||
-                                    dispatchedTask.rawStatus == "waiting_approval"
-                                val accentTint = if (waitingUser) Color(0xFFFBBF24) else c.accent.light
-                                val statusText = if (waitingUser) {
-                                    "等待你确认"
-                                } else {
-                                    val shortTitle = dispatchedTask.title.trim().takeIf { it.isNotBlank() }
-                                    if (shortTitle != null) "后台处理中 · $shortTitle" else "后台处理中…"
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .padding(top = 2.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(accentTint.copy(alpha = 0.11f))
-                                        .border(0.8.dp, accentTint.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            state.selectHomeTab(HomeTab.Todo)
-                                            state.expandedTask = dispatchedTask
-                                            state.refreshPhoneState(dispatchedTask.id)
-                                        }
-                                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                ) {
-                                    if (waitingUser) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(accentTint),
-                                        )
-                                    } else {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(12.dp),
-                                            strokeWidth = 1.6.dp,
-                                            color = accentTint,
-                                            trackColor = accentTint.copy(alpha = 0.2f),
-                                        )
-                                    }
-                                    Text(
-                                        text = statusText,
-                                        color = accentTint,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
                             }
                         }
 
@@ -3371,6 +3305,52 @@ private fun MessageRow(
                                     )
                                 }
                             }
+                        }
+
+                        val linkedTask = when {
+                            !msg.dispatchedTaskId.isNullOrBlank() -> state.activeTasks.firstOrNull { it.id == msg.dispatchedTaskId }
+                            !msg.fromTaskId.isNullOrBlank() -> state.activeTasks.firstOrNull { it.id == msg.fromTaskId }
+                            else -> null
+                        }
+                        val statusKind: TaskStatusKind? = when {
+                            linkedTask != null -> when (linkedTask.rawStatus) {
+                                "working", "queued" -> TaskStatusKind.Running
+                                "needs_input", "waiting_approval" -> TaskStatusKind.Waiting
+                                "failed" -> TaskStatusKind.Failed
+                                "stopped" -> TaskStatusKind.Stopped
+                                else -> TaskStatusKind.Done
+                            }
+                            !msg.fromTaskId.isNullOrBlank() -> when (msg.taskState?.lowercase()) {
+                                "failed" -> TaskStatusKind.Failed
+                                "needs_input" -> TaskStatusKind.Waiting
+                                "stopped" -> TaskStatusKind.Stopped
+                                else -> TaskStatusKind.Done
+                            }
+                            else -> null
+                        }
+                        val statusTitle = linkedTask?.title?.trim().orEmpty().ifBlank {
+                            msg.taskTitle?.trim().orEmpty().ifBlank {
+                                msg.dispatchedTaskTitle?.trim().orEmpty()
+                            }
+                        }
+                        if (statusKind != null && (linkedTask != null || !msg.fromTaskId.isNullOrBlank())) {
+                            val openTask = linkedTask?.let { task ->
+                                {
+                                    state.selectHomeTab(HomeTab.Todo)
+                                    state.expandedTask = task
+                                    state.refreshPhoneState(task.id)
+                                }
+                            }
+                            TaskStatusLine(
+                                kind = statusKind,
+                                title = statusTitle,
+                                onStop = if (statusKind == TaskStatusKind.Running && linkedTask != null) {
+                                    { state.stopTask(linkedTask.id) }
+                                } else {
+                                    null
+                                },
+                                onOpen = openTask,
+                            )
                         }
 
                     }
@@ -3597,7 +3577,10 @@ private fun ErrorAssistantBubble(
 @Composable
 private fun AgentApprovalDockCard(
     approval: PendingApprovalItem,
+    queueIndex: Int,
     totalCount: Int,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
     onApprove: () -> Unit,
     onReject: () -> Unit,
 ) {
@@ -3622,14 +3605,14 @@ private fun AgentApprovalDockCard(
         "剩 %d:%02d".format(m, r)
     }
     val headline = approval.title.ifBlank { s.chatApprovalRequestTitle }
-    val detail = listOf(approval.description, approval.reason, approval.argsPreview)
-        .firstOrNull { it.isNotBlank() }
-        .orEmpty()
 
     val cardBg = if (c.isDark) Color(0xFF211A10) else c.surfaceCard
     val titleColor = if (c.isDark) Color(0xFFFFEDC8) else c.textPrimary
     val countColor = if (c.isDark) Color(0xFFCBB894) else c.textMuted
     val detailColor = if (c.isDark) Color(0xFFE6D8BE) else c.textSecondary
+    val codeBg = if (c.isDark) Color(0xFF17130C) else c.surfaceInner
+    val codeBorder = if (c.isDark) Color(0xFF4D4236) else c.hairlineStrong
+    val codeText = if (c.isDark) Color(0xFFF3EAD8) else c.textPrimary
     val approveTextColor = if (c.isDark) Color(0xFF1A1205) else Color.White
     val denyBg = if (c.isDark) Color(0xFF2D261F) else c.surfaceInner
     val denyBorder = if (c.isDark) Color(0xFF4D4236) else c.hairlineStrong
@@ -3646,7 +3629,7 @@ private fun AgentApprovalDockCard(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
@@ -3661,7 +3644,7 @@ private fun AgentApprovalDockCard(
                         .background(c.amber),
                 )
                 Text(
-                    text = headline,
+                    text = if (approval.title.isBlank()) headline else s.chatApprovalConfirmTool(approval.title.trim()),
                     color = titleColor,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -3669,37 +3652,88 @@ private fun AgentApprovalDockCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (remainingLabel != null) {
-                    Text(
-                        text = remainingLabel,
-                        color = if ((remainingSec ?: 999L) <= 60L) c.danger else countColor,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                if (totalCount > 1) {
-                    Text(
-                        text = "1/$totalCount",
-                        color = countColor,
-                        fontSize = 10.5.sp,
-                    )
-                }
+            if (remainingLabel != null) {
+                Text(
+                    text = remainingLabel,
+                    color = if ((remainingSec ?: 999L) <= 60L) c.danger else countColor,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
             }
         }
 
-        if (detail.isNotBlank()) {
+        if (approval.description.isNotBlank()) {
             Text(
-                text = detail,
+                text = approval.description.trim(),
                 color = detailColor,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (approval.reason.isNotBlank()) {
+            Text(
+                text = approval.reason.trim(),
+                color = countColor,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (approval.argsPreview.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(codeBg)
+                    .border(0.8.dp, codeBorder, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = approval.argsPreview.trim(),
+                    color = codeText,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (totalCount > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable { onPrev() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PietoIcon(IconKind.ChevronLeft, tint = countColor, size = 12.dp)
+                }
+                Text(
+                    text = s.chatApprovalQueueLabel(queueIndex, totalCount),
+                    color = countColor,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable { onNext() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PietoIcon(IconKind.ChevronRight, tint = countColor, size = 12.dp)
+                }
+            }
         }
 
         Row(
@@ -3716,7 +3750,7 @@ private fun AgentApprovalDockCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = s.allow,
+                    text = s.chatApprovalAllowOnce,
                     color = approveTextColor,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -3835,7 +3869,10 @@ private fun AmbientSoundBars(
 }
 
 @Composable
-private fun PendingBreathingBubble() {
+private fun PendingBreathingBubble(
+    stopping: Boolean,
+    onStop: () -> Unit,
+) {
     val c = LocalPietoColors.current
     val transition = rememberInfiniteTransition(label = "ai_breathing")
     val a1 by transition.animateFloat(
@@ -3857,6 +3894,7 @@ private fun PendingBreathingBubble() {
         label = "dot3",
     )
 
+    val s = LocalPietoStrings.current
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
         Row(
             modifier = Modifier
@@ -3874,6 +3912,26 @@ private fun PendingBreathingBubble() {
                         .alpha(alpha)
                         .clip(CircleShape)
                         .background(dotColor),
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = if (stopping) s.chatPendingStopping else s.chatPendingWorking,
+                color = c.textSecondary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            if (!stopping) {
+                Spacer(modifier = Modifier.width(2.dp))
+                Text(
+                    text = s.chatPendingStop,
+                    color = c.accent.light,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onStop() }
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
                 )
             }
         }
@@ -4045,21 +4103,58 @@ private fun VoiceRecordingGlowOverlay(
 }
 
 @Composable
-private fun ConnectBubbleCard(
+private fun ConnectDockCard(
     card: ConnectCardItem,
+    pendingCount: Int,
+    queueIndex: Int,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    resolving: Boolean,
     onOpenUrl: (url: String, code: String?) -> Unit,
     onSkip: () -> Unit,
 ) {
     val c = LocalPietoColors.current
-    val isPending = card.status == "pending"
-    val isConnected = card.status == "connected"
-    val isUserAction = card.kind == "user-action"
+    val s = LocalPietoStrings.current
+    var collapsed by remember(card.id) { mutableStateOf(false) }
     val appTitle = card.appName.ifBlank { card.appId }
+    val isUserAction = card.kind == "user-action"
+    val displayTitle = card.title.trim().ifBlank { appTitle.trim() }.ifBlank { s.chatConnectHelpTitle }
 
-    val borderColor = when {
-        isConnected -> c.emerald.copy(alpha = 0.45f)
-        isPending -> c.accent.primary.copy(alpha = 0.35f)
-        else -> c.hairline
+    if (collapsed) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(c.surfaceCard)
+                .border(1.1.dp, c.accent.primary.copy(alpha = 0.48f), RoundedCornerShape(16.dp))
+                .clickable { collapsed = false }
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(c.accent.primary),
+            )
+            Text(
+                text = "${s.chatConnectHelpTitle} · $displayTitle",
+                color = c.textPrimary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = s.chatDecisionExpand,
+                color = c.accent.light,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        return
     }
 
     Column(
@@ -4067,73 +4162,116 @@ private fun ConnectBubbleCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(c.surfaceCard)
-            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .border(1.1.dp, c.accent.primary.copy(alpha = 0.48f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(7.dp)
                     .clip(CircleShape)
-                    .background(
-                        when {
-                            isConnected -> c.emerald
-                            isPending -> c.accent.primary
-                            else -> c.textMuted
-                        },
-                    ),
+                    .background(c.accent.primary),
             )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = s.chatConnectHelpTitle,
+                    color = c.accent.light,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "· $displayTitle",
+                    color = c.textSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (pendingCount > 1) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .clickable { onPrev() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PietoIcon(IconKind.ChevronLeft, tint = c.textSecondary, size = 12.dp)
+                }
+                Text(
+                    text = "$queueIndex/$pendingCount",
+                    color = c.textMuted,
+                    fontSize = 11.sp,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .clickable { onNext() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PietoIcon(IconKind.ChevronRight, tint = c.textSecondary, size = 12.dp)
+                }
+            }
             Text(
-                text = if (isUserAction) {
-                    when {
-                        isConnected -> "这一步已办好，继续帮你处理中…"
-                        isPending -> card.title.ifBlank { "需要你帮忙配一下 $appTitle" }
-                        card.status == "expired" -> "等待你处理已超时，需要时再叫我"
-                        card.status == "cancelled" -> "已跳过这一步"
-                        else -> "这一步没办成，请稍后再试"
-                    }
-                } else {
-                    when {
-                        isConnected -> if (!card.accountLabel.isNullOrBlank()) {
-                            "已连上 $appTitle（${card.accountLabel}）"
-                        } else {
-                            "已连上 $appTitle，继续帮你处理中…"
-                        }
-                        isPending -> "需要连上你的 $appTitle"
-                        card.status == "expired" -> "连接 $appTitle 已过期，需要时再叫我"
-                        card.status == "cancelled" -> "已跳过连接 $appTitle"
-                        else -> "没连上 $appTitle，请稍后再试"
-                    }
-                },
+                text = s.chatDecisionLater,
+                color = c.textMuted,
+                fontSize = 11.5.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { collapsed = true }
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+        }
+
+        if (card.purpose.isNotBlank()) {
+            Text(
+                text = card.purpose.trim(),
                 color = c.textPrimary,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-
-        if (isPending && card.purpose.isNotBlank()) {
-            Text(
-                text = card.purpose,
-                color = c.textSecondary,
                 fontSize = 13.5.sp,
-                lineHeight = 19.sp,
+                lineHeight = 19.5.sp,
             )
         }
 
-        if (isPending && isUserAction && card.instruction.isNotBlank()) {
-            Text(
-                text = card.instruction,
-                color = c.textPrimary,
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
-            )
+        if (isUserAction && card.instruction.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(c.accent.primary.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "1",
+                        color = c.accent.light,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = card.instruction.trim(),
+                    color = c.textPrimary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.5.sp,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
 
-        if (isPending && !card.code.isNullOrBlank()) {
+        if (!card.code.isNullOrBlank()) {
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
@@ -4150,48 +4288,266 @@ private fun ConnectBubbleCard(
             }
         }
 
-        if (isPending) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                val targetUrl = card.url
-                if (!targetUrl.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(c.accent.primary)
-                            .clickable { onOpenUrl(targetUrl, card.code) }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (isUserAction) card.actionLabel.ifBlank { "去配置" } else "去连接",
-                            color = Color.White,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.surfaceInner)
+                .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+        ) {
+            Text(
+                text = s.chatConnectSkipHint,
+                color = c.textMuted,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val targetUrl = card.url
+            if (!targetUrl.isNullOrBlank()) {
+                val primaryLabel = if (isUserAction) {
+                    card.actionLabel.ifBlank { s.chatConnectActionFallback }
+                } else {
+                    s.chatConnectOAuthFallback
                 }
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.surfaceElevated)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
-                        .clickable { onSkip() }
-                        .padding(vertical = 10.dp),
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.accent.primary.copy(alpha = if (resolving) 0.5f else 1f))
+                        .clickable(enabled = !resolving) { onOpenUrl(targetUrl, card.code) }
+                        .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "先不用",
-                        color = c.textSecondary,
-                        fontSize = 13.5.sp,
+                        text = primaryLabel,
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.surfaceElevated)
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
+                    .clickable(enabled = !resolving) { onSkip() }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (resolving) s.chatConnectResolving else s.chatConnectSkip,
+                    color = c.textSecondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+private enum class TaskStatusKind { Running, Waiting, Done, Failed, Stopped }
+
+@Composable
+private fun TaskStatusLine(
+    kind: TaskStatusKind,
+    title: String,
+    onStop: (() -> Unit)?,
+    onOpen: (() -> Unit)?,
+) {
+    val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
+    val tone = when (kind) {
+        TaskStatusKind.Running -> c.accent.light
+        TaskStatusKind.Waiting -> c.amber
+        TaskStatusKind.Done -> c.emerald
+        TaskStatusKind.Failed -> c.danger
+        TaskStatusKind.Stopped -> c.textSecondary
+    }
+    val text = when (kind) {
+        TaskStatusKind.Running -> if (title.isNotBlank()) s.chatStatusWorking(title) else s.chatStatusWorkingShort
+        TaskStatusKind.Waiting -> if (title.isNotBlank()) s.chatStatusWaiting(title) else s.chatStatusWaitingShort
+        TaskStatusKind.Done -> if (title.isNotBlank()) s.chatStatusDone(title) else s.chatStatusDoneShort
+        TaskStatusKind.Failed -> if (title.isNotBlank()) s.chatStatusFailed(title) else s.chatStatusFailedShort
+        TaskStatusKind.Stopped -> if (title.isNotBlank()) s.chatStatusStopped(title) else s.chatStatusStoppedShort
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(tone.copy(alpha = 0.11f))
+            .border(0.8.dp, tone.copy(alpha = 0.26f), RoundedCornerShape(10.dp))
+            .then(
+                if (onOpen != null && kind != TaskStatusKind.Running) {
+                    Modifier.clickable { onOpen() }
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 9.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        when (kind) {
+            TaskStatusKind.Running -> CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.6.dp,
+                color = tone,
+                trackColor = tone.copy(alpha = 0.2f),
+            )
+            TaskStatusKind.Waiting -> Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(tone),
+            )
+            else -> Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(tone.copy(alpha = 0.2f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = when (kind) {
+                        TaskStatusKind.Done -> "✓"
+                        TaskStatusKind.Failed -> "✕"
+                        else -> "⊘"
+                    },
+                    color = tone,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        Text(
+            text = text,
+            color = tone,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (onStop != null) {
+            Text(
+                text = s.chatTaskActionStop,
+                color = tone,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onStop() }
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+        } else if (onOpen != null && kind == TaskStatusKind.Waiting) {
+            Text(
+                text = s.chatTaskActionView,
+                color = tone,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onOpen() }
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReceiptRow(
+    receipt: ReceiptItem,
+    onAction: () -> Unit,
+) {
+    val c = LocalPietoColors.current
+    val toneColor = when (receipt.tone) {
+        ReceiptTone.Ok -> c.emerald
+        ReceiptTone.Muted -> c.textSecondary
+        ReceiptTone.Warn -> c.amber
+        ReceiptTone.Bad -> c.danger
+    }
+    val isMuted = receipt.tone == ReceiptTone.Muted
+    val iconBg = if (isMuted) {
+        if (c.isDark) Color(0x14FFFFFF) else Color(0x0F000000)
+    } else {
+        toneColor.copy(alpha = 0.16f)
+    }
+    val iconBorder = if (isMuted) c.hairlineStrong else toneColor.copy(alpha = 0.45f)
+
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = 336.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(c.surfaceCard)
+                .border(1.dp, c.hairlineStrong, RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(iconBg)
+                    .border(1.dp, iconBorder, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = receipt.icon,
+                    color = toneColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (receipt.subject.isNotBlank()) {
+                    Text(
+                        text = receipt.subject,
+                        color = c.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = receipt.result,
+                    color = if (isMuted) c.textSecondary else c.textPrimary,
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val actionLabel = receipt.actionLabel
+            if (!actionLabel.isNullOrBlank()) {
+                Text(
+                    text = actionLabel,
+                    color = c.accent.light,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.accent.primary.copy(alpha = 0.12f))
+                        .border(1.dp, c.accent.primary.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                        .clickable { onAction() }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                )
             }
         }
     }

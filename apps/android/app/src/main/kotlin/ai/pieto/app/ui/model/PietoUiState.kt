@@ -304,6 +304,43 @@ data class PendingApprovalItem(
     val createdAt: Long = 0L,
 )
 
+enum class ReceiptTone { Ok, Muted, Warn, Bad }
+
+object ReceiptAction {
+    const val OpenTask = "open_task"
+    const val ReopenConnect = "reopen_connect"
+    const val ResendLast = "resend_last"
+}
+
+/** 聊天流里的一行处理回执：图标 + 原问题 + 结果 + 可选动作。 */
+data class ReceiptItem(
+    val id: String,
+    val channelId: String,
+    val timestampMs: Long,
+    val tone: ReceiptTone,
+    val icon: String,
+    val subject: String,
+    val result: String,
+    val actionLabel: String? = null,
+    val actionKind: String? = null,
+    val actionRef: String? = null,
+)
+
+sealed interface ChatFlowEntry {
+    val key: String
+    val timestampMs: Long
+
+    data class Message(val msg: ChatMessage) : ChatFlowEntry {
+        override val key: String get() = "msg_${msg.id}"
+        override val timestampMs: Long get() = msg.timestampMs
+    }
+
+    data class Receipt(val receipt: ReceiptItem) : ChatFlowEntry {
+        override val key: String get() = "receipt_${receipt.id}"
+        override val timestampMs: Long get() = receipt.timestampMs
+    }
+}
+
 sealed class MessageSegment {
     data class Text(val text: String) : MessageSegment()
 
@@ -449,6 +486,7 @@ fun resolveEngineStateFromBootstrap(mode: String, configured: Boolean): EngineSt
 
 const val PENDING_AI_MESSAGE_ID = -9_876_543_210L
 private const val CACHED_CHANNEL_MESSAGES = 100
+private const val MAX_CACHED_RECEIPTS = 120
 
 fun ChatMessage.previewText(): String = when (this) {
     is ChatMessage.User -> text
@@ -794,6 +832,9 @@ class PietoUiState(
     val summaries = mutableStateListOf<LivingSummaryItem>()
     val pendingApprovals = mutableStateListOf<PendingApprovalItem>()
     val connectCards = mutableStateListOf<ConnectCardItem>()
+    val receipts = mutableStateListOf<ReceiptItem>()
+    val resolvingConnectIds = mutableStateMapOf<String, Boolean>()
+    val stoppingChannels = mutableStateMapOf<String, Boolean>()
 
     // Live embedded phone control card states keyed by taskId
     val phoneLiveStates = mutableStateMapOf<String, PhoneLiveCardState>()
@@ -1098,6 +1139,31 @@ class PietoUiState(
             connectCards.filter { it.channelId.isNullOrBlank() || it.channelId == activeChannelId }
         }
 
+    val visiblePendingConnectCards: List<ConnectCardItem>
+        get() = visibleConnectCards.filter { it.status.isBlank() || it.status == "pending" }
+
+    val visibleReceipts: List<ReceiptItem>
+        get() = if (activeChannelId == "everything") {
+            receipts
+        } else {
+            receipts.filter { it.channelId.isBlank() || it.channelId == activeChannelId }
+        }
+
+    /** 消息与处理回执按时间合并后的聊天流（同一毫秒时消息在前、回执在后）。 */
+    val visibleChatFlow: List<ChatFlowEntry>
+        get() {
+            val msgs = visibleMessages.map { ChatFlowEntry.Message(it) }
+            val rs = visibleReceipts.map { ChatFlowEntry.Receipt(it) }
+            return (msgs + rs).sortedWith(
+                compareBy<ChatFlowEntry> { it.timestampMs }
+                    .thenBy { if (it is ChatFlowEntry.Message) 0 else 1 },
+            )
+        }
+
+    fun isResolvingConnect(connectId: String): Boolean = resolvingConnectIds[connectId] == true
+
+    fun isStoppingChannel(channelId: String): Boolean = stoppingChannels[channelId] == true
+
     /**
      * 跨频道 / 跨 Tab / 子页面防错过提醒：
      * 当用户不在待处理项所在的聊天视图时，在全局顶层透出高优先级待介入提醒。
@@ -1303,6 +1369,7 @@ class PietoUiState(
         for (dto in cachedMsgs) {
             upsertMessage(dto.toUi(currentStrings))
         }
+        restoreCachedReceipts(parsed.raw)
         if (cachedMsgs.isNotEmpty()) {
             loadedChannelIds.add(activeChannelId)
         }
@@ -1332,6 +1399,66 @@ class PietoUiState(
                 applyCachedChat(parsed)
             }
         }
+    }
+
+    private fun restoreCachedReceipts(raw: org.json.JSONObject) {
+        if (receipts.isNotEmpty()) return
+        val arr = raw.optJSONArray("receipts") ?: return
+        val restored = ArrayList<ReceiptItem>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val tone = runCatching { ReceiptTone.valueOf(o.optString("tone", "Muted")) }.getOrDefault(ReceiptTone.Muted)
+            val id = o.optString("id", "")
+            if (id.isBlank()) continue
+            restored.add(
+                ReceiptItem(
+                    id = id,
+                    channelId = o.optString("channelId", ""),
+                    timestampMs = o.optLong("timestampMs", 0L),
+                    tone = tone,
+                    icon = o.optString("icon", "—"),
+                    subject = o.optString("subject", ""),
+                    result = o.optString("result", ""),
+                    actionLabel = o.optString("actionLabel", "").takeIf { it.isNotBlank() },
+                    actionKind = o.optString("actionKind", "").takeIf { it.isNotBlank() },
+                    actionRef = o.optString("actionRef", "").takeIf { it.isNotBlank() },
+                ),
+            )
+        }
+        receipts.addAll(restored)
+    }
+
+    private fun cacheReceipts() {
+        if (chatCacheWriter == null && chatCacheLoader == null) return
+        val cache = ensureChatCache()
+        val arr = org.json.JSONArray()
+        for (r in receipts.takeLast(MAX_CACHED_RECEIPTS)) {
+            arr.put(
+                org.json.JSONObject()
+                    .put("id", r.id)
+                    .put("channelId", r.channelId)
+                    .put("timestampMs", r.timestampMs)
+                    .put("tone", r.tone.name)
+                    .put("icon", r.icon)
+                    .put("subject", r.subject)
+                    .put("result", r.result)
+                    .put("actionLabel", r.actionLabel.orEmpty())
+                    .put("actionKind", r.actionKind.orEmpty())
+                    .put("actionRef", r.actionRef.orEmpty()),
+            )
+        }
+        cache.put("receipts", arr)
+        scheduleChatCachePersist()
+    }
+
+    private fun upsertReceipt(receipt: ReceiptItem) {
+        val idx = receipts.indexOfFirst { it.id == receipt.id }
+        if (idx >= 0) receipts[idx] = receipt else receipts.add(receipt)
+        if (receipts.size > MAX_CACHED_RECEIPTS) {
+            val drop = receipts.take(receipts.size - MAX_CACHED_RECEIPTS).map { it.id }.toSet()
+            receipts.removeAll { it.id in drop }
+        }
+        cacheReceipts()
     }
 
     private fun ensureChatCache(): org.json.JSONObject {
@@ -1915,8 +2042,15 @@ class PietoUiState(
                     val existing = pendingApprovals.firstOrNull { it.id == id }
                     pendingApprovals.removeAll { it.id == id }
                     if (note == "timeout" || (status == "unavailable" && note.contains("timeout", ignoreCase = true))) {
-                        val label = existing?.title?.ifBlank { currentStrings.chatApprovalRequestTitle }
-                            ?: appObj.optString("title", "").ifBlank { currentStrings.chatApprovalRequestTitle }
+                        val inline = existing ?: PietoApiClient.parseApproval(appObj).toUi()
+                        val label = inline.title.ifBlank { currentStrings.chatApprovalRequestTitle }
+                        if (id !in resolvingApprovalIds) {
+                            recordApprovalReceipt(
+                                approval = inline,
+                                approved = null,
+                                commandSummary = approvalCommandSummary(inline),
+                            )
+                        }
                         showToast("「$label」审批已超时，操作已自动取消", isError = true)
                     }
                 }
@@ -1935,6 +2069,7 @@ class PietoUiState(
                 if (item.id.isNotBlank()) {
                     val idx = connectCards.indexOfFirst { it.id == item.id }
                     if (idx >= 0) connectCards[idx] = item else connectCards.add(item)
+                    recordConnectReceipt(item)
                 }
             }
             "summary.updated" -> {
@@ -2077,21 +2212,295 @@ class PietoUiState(
         }
     }
 
+    private fun connectSubject(card: ConnectCardItem): String =
+        card.title.trim().ifBlank {
+            card.appName.trim().ifBlank {
+                card.appId.trim().ifBlank { currentStrings.chatConnectHelpTitle }
+            }
+        }
+
+    private fun recordConnectReceipt(card: ConnectCardItem) {
+        val status = card.status.lowercase()
+        if (status.isBlank() || status == "pending") return
+        val s = currentStrings
+        val subject = connectSubject(card)
+        val channelId = card.channelId?.takeIf { it.isNotBlank() } ?: activeChannelId
+        val taskId = card.taskId?.takeIf { it.isNotBlank() }
+        val base = ReceiptItem(
+            id = "connect_${card.id}",
+            channelId = channelId,
+            timestampMs = clockMs(),
+            tone = ReceiptTone.Muted,
+            icon = "⊘",
+            subject = subject,
+            result = "",
+        )
+        val receipt = when (status) {
+            "connected" -> base.copy(
+                tone = ReceiptTone.Ok,
+                icon = "✓",
+                result = if (!card.accountLabel.isNullOrBlank()) {
+                    s.chatReceiptConnectedAccount(card.accountLabel)
+                } else {
+                    s.chatReceiptConnected
+                },
+                actionLabel = taskId?.let { s.chatReceiptViewTask },
+                actionKind = taskId?.let { ReceiptAction.OpenTask },
+                actionRef = taskId,
+            )
+            "cancelled" -> base.copy(
+                tone = ReceiptTone.Muted,
+                icon = "⊘",
+                result = s.chatReceiptConnectSkipped,
+                actionLabel = s.chatReceiptReopen,
+                actionKind = ReceiptAction.ReopenConnect,
+                actionRef = subject,
+            )
+            "expired" -> base.copy(
+                tone = ReceiptTone.Warn,
+                icon = "!",
+                result = s.chatReceiptConnectExpired,
+                actionLabel = s.chatReceiptReopen,
+                actionKind = ReceiptAction.ReopenConnect,
+                actionRef = subject,
+            )
+            else -> base.copy(
+                tone = ReceiptTone.Bad,
+                icon = "✕",
+                result = if (card.reason.isNotBlank()) {
+                    s.chatReceiptConnectFailed(card.reason.trim())
+                } else {
+                    s.chatReceiptConnectFailedGeneric
+                },
+                actionLabel = s.chatReceiptRetry,
+                actionKind = ReceiptAction.ReopenConnect,
+                actionRef = subject,
+            )
+        }
+        upsertReceipt(receipt)
+    }
+
+    private fun approvalCommandSummary(approval: PendingApprovalItem): String {
+        val source = approval.argsPreview.trim().ifBlank { approval.description.trim() }
+        if (source.isBlank()) return ""
+        val firstLine = source.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+        return if (firstLine.length > 60) firstLine.take(59) + "…" else firstLine
+    }
+
+    private fun recordApprovalReceipt(
+        approval: PendingApprovalItem,
+        approved: Boolean?,
+        commandSummary: String,
+    ) {
+        val s = currentStrings
+        val subject = approval.title.trim().ifBlank { s.chatApprovalRequestTitle }
+        val channelId = approval.channelId?.takeIf { it.isNotBlank() } ?: activeChannelId
+        val taskId = approval.taskId?.takeIf { it.isNotBlank() }
+        val receipt = when (approved) {
+            true -> ReceiptItem(
+                id = "approval_${approval.id}",
+                channelId = channelId,
+                timestampMs = clockMs(),
+                tone = ReceiptTone.Ok,
+                icon = "✓",
+                subject = subject,
+                result = listOf(s.chatReceiptApprovalAllowed, commandSummary)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · "),
+                actionLabel = taskId?.let { s.chatReceiptViewTask },
+                actionKind = taskId?.let { ReceiptAction.OpenTask },
+                actionRef = taskId,
+            )
+            false -> ReceiptItem(
+                id = "approval_${approval.id}",
+                channelId = channelId,
+                timestampMs = clockMs(),
+                tone = ReceiptTone.Muted,
+                icon = "⊘",
+                subject = subject,
+                result = s.chatReceiptApprovalDenied,
+                actionLabel = taskId?.let { s.chatReceiptViewTask },
+                actionKind = taskId?.let { ReceiptAction.OpenTask },
+                actionRef = taskId,
+            )
+            null -> ReceiptItem(
+                id = "approval_${approval.id}",
+                channelId = channelId,
+                timestampMs = clockMs(),
+                tone = ReceiptTone.Warn,
+                icon = "!",
+                subject = subject,
+                result = s.chatReceiptApprovalTimeout,
+                actionLabel = taskId?.let { s.chatReceiptViewTask },
+                actionKind = taskId?.let { ReceiptAction.OpenTask },
+                actionRef = taskId,
+            )
+        }
+        upsertReceipt(receipt)
+    }
+
+    private fun recordDecisionReceipt(task: ActiveTaskItem, answer: String) {
+        val s = currentStrings
+        val subject = task.questionText?.trim().orEmpty().ifBlank {
+            task.latestReport.trim().ifBlank { task.title.trim().ifBlank { s.chatDecisionFallbackPrompt } }
+        }
+        val channelId = task.channelId.ifBlank { activeChannelId }
+        val receipt = ReceiptItem(
+            id = "decision_${task.id}_${clockMs()}",
+            channelId = channelId,
+            timestampMs = clockMs(),
+            tone = ReceiptTone.Ok,
+            icon = "✓",
+            subject = subject,
+            result = answer,
+            actionLabel = s.chatReceiptViewTask,
+            actionKind = ReceiptAction.OpenTask,
+            actionRef = task.id,
+        )
+        upsertReceipt(receipt)
+    }
+
+    fun openTaskById(taskId: String) {
+        if (taskId.isBlank()) return
+        val task = activeTasks.firstOrNull { it.id == taskId }
+        selectHomeTab(HomeTab.Todo)
+        if (task != null) {
+            expandedTask = task
+            refreshPhoneState(task.id)
+        }
+    }
+
+    fun onReceiptAction(receipt: ReceiptItem) {
+        when (receipt.actionKind) {
+            ReceiptAction.OpenTask -> openTaskById(receipt.actionRef.orEmpty())
+            ReceiptAction.ReopenConnect -> reopenConnectFromReceipt(receipt)
+            ReceiptAction.ResendLast -> retryLastUserMessage(
+                receipt.actionRef?.takeIf { it.isNotBlank() } ?: receipt.channelId.ifBlank { activeChannelId },
+            )
+        }
+    }
+
+    fun stopChannelReply(channelId: String = activeChannelId) {
+        if (channelId.isBlank()) return
+        if (stoppingChannels[channelId] == true) return
+        stoppingChannels[channelId] = true
+        scope.launch(mainDispatcher) {
+            try {
+                val stopped = api.stopChannelReply(channelId)
+                clearAwaitingReply(channelId)
+                if (stopped) {
+                    val s = currentStrings
+                    val lastUser = messages.lastOrNull { it.channelId == channelId && it is ChatMessage.User } as? ChatMessage.User
+                    val subject = lastUser?.previewText()?.trim().orEmpty().take(48).ifBlank {
+                        s.chatReceiptStoppedSubjectFallback
+                    }
+                    upsertReceipt(
+                        ReceiptItem(
+                            id = "stop_${channelId}_${clockMs()}",
+                            channelId = channelId,
+                            timestampMs = clockMs(),
+                            tone = ReceiptTone.Muted,
+                            icon = "■",
+                            subject = subject,
+                            result = s.chatReceiptReplyStopped,
+                            actionLabel = s.chatReceiptResend,
+                            actionKind = ReceiptAction.ResendLast,
+                            actionRef = channelId,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                showToast(currentStrings.toastStopReplyFailed, isError = true)
+            } catch (e: Throwable) {
+                showToast(currentStrings.toastStopReplyFailed, isError = true)
+            } finally {
+                stoppingChannels.remove(channelId)
+            }
+        }
+    }
+
+    fun reopenConnectFromReceipt(receipt: ReceiptItem) {
+        val channelId = receipt.channelId.ifBlank { activeChannelId }
+        val subject = receipt.actionRef?.takeIf { it.isNotBlank() } ?: receipt.subject
+        if (subject.isBlank()) return
+        when (engineState) {
+            EngineState.NeedsApiKey -> {
+                showToast(currentStrings.toastApiKeyRequired)
+                openApiKeySettings()
+                return
+            }
+            EngineState.Starting -> {
+                showToast(currentStrings.toastSendFailedEngineStarting)
+                return
+            }
+            EngineState.Offline -> {
+                showToast(currentStrings.toastBackendDisconnected)
+                return
+            }
+            EngineState.Ready -> Unit
+        }
+        if (sendingChannels[channelId] == true) return
+        sendingChannels[channelId] = true
+        scope.launch(mainDispatcher) {
+            try {
+                val text = currentStrings.chatReceiptReinitiateMessage(subject)
+                val sentDto = api.sendMessage(
+                    channelId = channelId,
+                    text = text,
+                    segments = emptyList(),
+                    quoteMessageId = null,
+                    clientMessageId = "cm-${UUID.randomUUID()}",
+                )
+                val uiMsg = sentDto.toUi(currentStrings)
+                upsertMessage(uiMsg)
+                sentDto.raw?.let { cacheRawMessages(channelId, listOf(it)) }
+                val replyAlreadyArrived = messages.any {
+                    it is ChatMessage.AiPlain && it.channelId == channelId && it.id > uiMsg.id
+                }
+                if (!replyAlreadyArrived) markAwaitingReply(channelId)
+                forceScrollBottomSeq++
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                showToast(currentStrings.toastRetry, isError = true)
+            } catch (e: Throwable) {
+                showToast(currentStrings.toastRetry, isError = true)
+            } finally {
+                sendingChannels.remove(channelId)
+            }
+        }
+    }
+
     fun respondConnect(connectId: String, action: String, value: String = "") {
         if (connectId.isBlank()) return
+        if (resolvingConnectIds[connectId] == true) return
+        resolvingConnectIds[connectId] = true
         scope.launch(mainDispatcher) {
-            runCatching { api.respondConnect(connectId, action, value) }
-                .onSuccess {
-                    if (action == "skip") {
-                        val idx = connectCards.indexOfFirst { it.id == connectId }
-                        if (idx >= 0) {
-                            connectCards[idx] = connectCards[idx].copy(status = "cancelled")
+            try {
+                val ok = api.respondConnect(connectId, action, value)
+                if (!ok) {
+                    showToast(currentStrings.toastRetry, isError = true)
+                    return@launch
+                }
+                if (action == "skip") {
+                    val idx = connectCards.indexOfFirst { it.id == connectId }
+                    if (idx >= 0) {
+                        val current = connectCards[idx]
+                        if (current.status.isBlank() || current.status == "pending") {
+                            val cancelled = current.copy(status = "cancelled", reason = current.reason.ifBlank { "user_skipped" })
+                            connectCards[idx] = cancelled
+                            recordConnectReceipt(cancelled)
                         }
                     }
                 }
-                .onFailure {
-                    showToast(currentStrings.toastRetry)
-                }
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                showToast(currentStrings.toastRetry, isError = true)
+            } catch (e: Throwable) {
+                showToast(currentStrings.toastRetry, isError = true)
+            } finally {
+                resolvingConnectIds.remove(connectId)
+            }
         }
     }
 
@@ -2104,6 +2513,13 @@ class PietoUiState(
         scope.launch(mainDispatcher) {
             try {
                 api.respondApproval(approvalId, approved, note)
+                if (snapshot != null) {
+                    recordApprovalReceipt(
+                        approval = snapshot,
+                        approved = approved,
+                        commandSummary = approvalCommandSummary(snapshot),
+                    )
+                }
                 showToast(if (approved) currentStrings.toastApprovalAllowed else currentStrings.toastApprovalDenied)
             } catch (e: CancellationException) {
                 if (e !is TimeoutCancellationException) throw e
@@ -2475,10 +2891,20 @@ class PietoUiState(
             }
             EngineState.Ready -> Unit
         }
+        val priorTask = activeTasks.firstOrNull { it.id == taskId }
+        val wasDecision = priorTask != null && (
+            priorTask.rawStatus == "needs_input" ||
+                !priorTask.questionText.isNullOrBlank() ||
+                priorTask.questionOptions.isNotEmpty()
+            )
         scope.launch(mainDispatcher) {
             runCatching { api.replyToTask(taskId, clean) }
                 .onSuccess { dto ->
-                    upsertTask(dto.toUi(currentStrings))
+                    val updatedTask = dto.toUi(currentStrings)
+                    upsertTask(updatedTask)
+                    if (wasDecision && priorTask != null) {
+                        recordDecisionReceipt(priorTask, clean)
+                    }
                     showToast(currentStrings.toastTaskReplied)
                     onSuccess()
                 }

@@ -1,0 +1,1305 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Pieto 聊天气泡与卡片 · Storybook</title>
+<style>
+:root{
+  --bg:#0B0D11; --panel:#101319; --panel-2:#141821; --line:#1E2430;
+  --surface:#1C1C1F; --surface-inner:#1A1A1D; --elev:#2C2C30; --input:#1D1D20;
+  --ai:#242426; --text:#F5F5F7; --text-bubble:#F2F2F5; --text2:#A1A1AA; --muted:#71717A; --placeholder:#787880;
+  --accent:#6E8EB8; --accent-light:#8FB1DC; --user-top:#7596C2; --user-bottom:#5D7EA9;
+  --emerald:#34D399; --amber:#FBBF24; --danger:#E06C54; --blue:#5B9EFF;
+  --hair:rgba(255,255,255,.055); --hair-strong:rgba(255,255,255,.08);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  background:var(--bg); color:#E7EAF1;
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.ic{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.shell{display:grid;grid-template-columns:252px minmax(0,1fr);min-height:100vh}
+
+/* ---------- Sidebar ---------- */
+.sidebar{background:var(--panel);border-right:1px solid var(--line);padding:18px 12px 48px;position:sticky;top:0;height:100vh;overflow:auto}
+.brand{display:flex;align-items:center;gap:10px;padding:2px 8px 14px}
+.brand-mark{width:28px;height:28px;border-radius:9px;background:linear-gradient(135deg,#6E8EB8,#3F5C83);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:13px}
+.brand b{font-size:13.5px;letter-spacing:.2px;display:block}
+.brand small{font-size:11px;color:var(--muted);display:block;margin-top:1px}
+.nav-group{font-size:10.5px;letter-spacing:1.2px;color:#5E6778;font-weight:700;padding:16px 10px 6px}
+.nav-item{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:9px;font-size:12.5px;color:#ADB6C6;cursor:pointer;line-height:1.3;margin-bottom:1px;user-select:none}
+.nav-item:hover{background:#171C26;color:#E7EAF1}
+.nav-item.active{background:#1F2A3A;color:#fff}
+.nav-item .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill{font-size:10px;line-height:1;padding:3px 6px;border-radius:999px;font-weight:600;white-space:nowrap}
+.pill.now{background:rgba(224,108,84,.16);color:#F09B87}
+.pill.good{background:rgba(52,211,153,.14);color:#6EE7B7}
+.pill.neutral{background:rgba(110,142,184,.18);color:#A9C2E4}
+
+/* ---------- Main ---------- */
+.main{padding:22px 26px 70px;min-width:0}
+.topline{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:18px;flex-wrap:wrap}
+.topline h1{margin:0;font-size:17px;font-weight:700;letter-spacing:.2px}
+.topline p{margin:5px 0 0;font-size:12px;color:var(--muted);line-height:1.5}
+.toggle{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:#AEB7C8;background:var(--panel-2);border:1px solid var(--line);border-radius:999px;padding:7px 12px;cursor:pointer;user-select:none}
+.toggle input{accent-color:#6E8EB8}
+.stage{display:flex;gap:26px;align-items:flex-start;flex-wrap:wrap}
+.canvas{display:flex;gap:26px;align-items:flex-start;flex-wrap:wrap;justify-content:center;flex:1 1 420px;min-width:0;padding:2px 0 20px}
+.notes{width:292px;flex:0 0 292px;position:sticky;top:18px;background:var(--panel-2);border:1px solid var(--line);border-radius:16px;padding:16px 16px 14px}
+.notes h2{margin:0 0 8px;font-size:15px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;line-height:1.35}
+.notes .lead{font-size:12.5px;line-height:1.7;color:#B8C0CF;margin:0 0 12px}
+.notes .sec{font-size:10.5px;letter-spacing:1.2px;color:#5E6778;font-weight:700;margin:14px 0 7px}
+.note-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px}
+.note-list li{display:flex;gap:8px;font-size:12px;line-height:1.6;color:#C3CAD8}
+.note-list .num{flex-shrink:0;width:18px;height:18px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;font-size:10.5px;font-weight:700;margin-top:1px;color:#fff;background:#3A4252}
+.note-list .num.bad{background:#C85B45}
+.note-list .num.good{background:#0F9F76}
+.note-list .num.plain{background:#2A3241;color:#9AA5B8}
+.notes .meta{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+.meta-chip{font-size:10.5px;color:#8D97A9;background:#181D27;border:1px solid var(--line);border-radius:7px;padding:3px 7px}
+
+/* ---------- Phone frame ---------- */
+.phone{width:390px;height:820px;border-radius:42px;background:#000;border:1px solid #2B313D;box-shadow:0 34px 90px rgba(0,0,0,.6),inset 0 0 0 1px rgba(255,255,255,.03);overflow:hidden;position:relative;display:flex;flex-direction:column;flex-shrink:0}
+.phone.short{height:700px}
+.statusbar{height:32px;display:flex;justify-content:space-between;align-items:center;padding:0 22px;font-size:11px;color:#fff;flex-shrink:0;padding-top:4px}
+.statusbar .sbi{opacity:.85;font-size:10px;letter-spacing:.3px}
+.appbar{display:flex;justify-content:space-between;align-items:center;padding:4px 14px 8px;flex-shrink:0;background:linear-gradient(#000 55%,rgba(0,0,0,0))}
+.ab-left{display:flex;align-items:center;gap:8px}
+.ab-circle{width:38px;height:38px;border-radius:50%;background:var(--surface);border:1px solid var(--hair-strong);display:flex;align-items:center;justify-content:center;color:var(--text)}
+.amb{display:flex;align-items:center;gap:5px;background:var(--surface);border:1px solid var(--hair-strong);border-radius:999px;padding:6px 10px;font-size:11px;font-weight:500;color:var(--text)}
+.dot{width:6px;height:6px;border-radius:50%;display:inline-block;flex-shrink:0}
+.dot.green{background:var(--emerald)} .dot.accent{background:var(--accent)} .dot.amber{background:var(--amber)} .dot.muted{background:var(--muted)} .dot.danger{background:var(--danger)}
+.bars{display:flex;align-items:center;gap:2.5px;height:14px}
+.bars i{width:2.5px;border-radius:2px;background:var(--emerald);opacity:.85}
+.bars i:nth-child(1){height:4px}.bars i:nth-child(2){height:9px}.bars i:nth-child(3){height:13px}.bars i:nth-child(4){height:7px}.bars i:nth-child(5){height:10px}
+.ab-right{display:flex;align-items:center;gap:4px;background:var(--surface);border:1px solid var(--hair-strong);border-radius:999px;padding:4px 6px;color:#D7DCE6}
+.ab-right > span{width:28px;height:28px;display:flex;align-items:center;justify-content:center;position:relative}
+.ab-right .bdg{position:absolute;top:1px;right:0;min-width:13px;height:13px;border-radius:999px;background:#F59E0B;color:#1A1205;font-size:9px;font-weight:800;display:flex;align-items:center;justify-content:center;padding:0 3px}
+
+.chat{flex:1;overflow-y:auto;padding:8px 14px 14px;display:flex;flex-direction:column;gap:12px;scrollbar-width:thin;scrollbar-color:#2B313D transparent}
+.chat::-webkit-scrollbar{width:4px}
+.chat::-webkit-scrollbar-thumb{background:#2B313D;border-radius:4px}
+.msg-col{display:flex;flex-direction:column;gap:10px}
+.row-user{display:flex;justify-content:flex-end}
+.row-left{display:flex;justify-content:flex-start;width:100%}
+
+/* ---------- Bubbles ---------- */
+.bub-user{max-width:304px;border-radius:24px;background:linear-gradient(180deg,var(--user-top),var(--user-bottom));padding:11px 15px;color:#fff;font-size:15px;line-height:23px;word-break:break-word}
+.bub-user .chip{display:inline-flex;align-items:center;gap:3px;background:rgba(0,0,0,.22);border-radius:8px;padding:1px 6px;font-size:13px;vertical-align:baseline;white-space:nowrap}
+.bub-ai{max-width:312px;border-radius:24px;background:var(--ai);padding:11px 15px;color:var(--text-bubble);font-size:15px;line-height:23px;display:flex;flex-direction:column;gap:9px;word-break:break-word}
+.bub-ai.rich{max-width:336px;width:100%}
+.bub-ai p{margin:0}
+.qstrip{display:flex;align-items:center;gap:5px;border-radius:10px;padding:5px 9px;font-size:11.5px;line-height:1.3;color:rgba(255,255,255,.68);background:rgba(0,0,0,.28);max-width:100%}
+.qstrip i{width:2px;height:12px;border-radius:2px;background:rgba(255,255,255,.45);flex-shrink:0}
+.qstrip span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qstrip.user{background:rgba(0,0,0,.22);color:rgba(255,255,255,.78)}
+.qstrip.user i{background:rgba(255,255,255,.65)}
+.qstrip.light{background:rgba(0,0,0,.06);color:var(--text2)}
+.qstrip.light i{background:rgba(110,142,184,.65)}
+
+.quick{display:flex;gap:12px;padding-left:8px;color:var(--muted);font-size:11.5px;align-items:center}
+.quick span{display:inline-flex;align-items:center;gap:4px;padding:3px 6px}
+.quick .ok{color:var(--emerald)}
+
+.tdiv{text-align:center;font-size:11px;color:var(--muted);padding:4px 0}
+
+/* ---------- Task badge / dispatch pill ---------- */
+.task-badge{display:flex;align-items:center;gap:6px;width:100%}
+.badge-ic{width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;border:1px solid;line-height:1;flex-shrink:0}
+.badge-label{font-size:10.5px;font-weight:600;padding:2px 6px;border-radius:6px;line-height:1.3;white-space:nowrap}
+.badge-title{font-size:11px;color:var(--muted);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.tone-amber .badge-ic{color:var(--amber);background:rgba(251,191,36,.22);border-color:rgba(251,191,36,.65)}
+.tone-amber .badge-label{color:var(--amber);background:rgba(251,191,36,.14)}
+.tone-emerald .badge-ic{color:var(--emerald);background:rgba(52,211,153,.18);border-color:rgba(52,211,153,.6)}
+.tone-emerald .badge-label{color:var(--emerald);background:rgba(52,211,153,.12)}
+.tone-red .badge-ic{color:#F87171;background:rgba(248,113,113,.18);border-color:rgba(248,113,113,.6)}
+.tone-red .badge-label{color:#F87171;background:rgba(248,113,113,.12)}
+
+.dispatch{display:inline-flex;align-items:center;gap:7px;align-self:flex-start;padding:5px 9px;border-radius:8px;font-size:11.5px;font-weight:500;background:rgba(110,142,184,.11);border:.8px solid rgba(110,142,184,.28);color:var(--accent-light);max-width:100%}
+.dispatch.nowait{background:rgba(251,191,36,.11);border-color:rgba(251,191,36,.28);color:var(--amber)}
+.spin{width:11px;height:11px;border-radius:50%;border:1.6px solid rgba(143,177,220,.25);border-top-color:var(--accent-light);display:inline-block;flex-shrink:0}
+
+/* ---------- Status line inside bubble (suggested) ---------- */
+.statusline{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:10px;font-size:12px;font-weight:500;line-height:1.35}
+.statusline .st-ic{width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;flex-shrink:0}
+.statusline .st-txt{flex:1;min-width:0}
+.statusline .st-act{font-size:11.5px;font-weight:600;padding:2px 6px;border-radius:6px;white-space:nowrap}
+.statusline.run{background:rgba(110,142,184,.11);border:1px solid rgba(110,142,184,.24);color:var(--accent-light)}
+.statusline.run .st-ic{background:rgba(110,142,184,.2)}
+.statusline.run .st-act{color:#DCE6F6;background:rgba(110,142,184,.22)}
+.statusline.done{background:rgba(52,211,153,.1);border:1px solid rgba(52,211,153,.25);color:#7BE3BB}
+.statusline.done .st-ic{background:rgba(52,211,153,.2);color:var(--emerald)}
+.statusline.fail{background:rgba(224,108,84,.12);border:1px solid rgba(224,108,84,.3);color:#F0A08E}
+.statusline.fail .st-ic{background:rgba(224,108,84,.2);color:var(--danger)}
+.st-acts{display:flex;gap:10px;font-size:12px;color:var(--accent-light);font-weight:500;padding-top:1px}
+.st-acts span{display:inline-flex;align-items:center;gap:4px}
+
+/* ---------- Breathing dots ---------- */
+.dots{display:flex;gap:6px;align-items:center;padding:3px 1px}
+.dots i{width:6.5px;height:6.5px;border-radius:50%;background:#C5CCD9;animation:breathe 1.3s ease-in-out infinite}
+.dots i:nth-child(2){animation-delay:.18s}.dots i:nth-child(3){animation-delay:.36s}
+@keyframes breathe{0%,100%{opacity:.28}50%{opacity:.92}}
+@media (prefers-reduced-motion: reduce){.dots i{animation:none;opacity:.7}}
+
+/* ---------- Error bubble ---------- */
+.err{max-width:316px;border-radius:20px;padding:11px 14px;display:flex;flex-direction:column;gap:8px;border:1px solid}
+.err.warn{background:#211A10;border-color:rgba(251,191,36,.48)}
+.err.bad{background:#231518;border-color:rgba(224,108,84,.48)}
+.err-head{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600}
+.err.warn .err-head{color:var(--amber)} .err.bad .err-head{color:var(--danger)}
+.err-body{font-size:14px;line-height:20px;color:var(--text)}
+.err-foot{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.err-cta{font-size:12px;font-weight:600;padding:5px 12px;border-radius:999px;border:1px solid;cursor:default;white-space:nowrap}
+.err.warn .err-cta{color:var(--amber);background:rgba(251,191,36,.16);border-color:rgba(251,191,36,.5)}
+.err.bad .err-cta{color:var(--danger);background:rgba(224,108,84,.16);border-color:rgba(224,108,84,.5)}
+.err-more{font-size:11px;color:var(--muted);padding:3px 6px;white-space:nowrap}
+.err-detail{font-size:11px;line-height:15px;color:var(--muted);background:#141113;border-radius:10px;padding:7px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all}
+
+/* ---------- Rich cards ---------- */
+.card{width:100%;border-radius:14px;background:#111318;border:1px solid #262B36;overflow:hidden;color:#C9D1E1;font-size:13px;line-height:1.5}
+.card-head{display:flex;justify-content:space-between;align-items:center;background:#171A21;padding:7px 10px;gap:6px}
+.card-head .label{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:500;color:#CDD5E3;min-width:0}
+.card-head .label .dot{width:6px;height:6px;background:var(--accent-light)}
+.card-head .label.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#9BA4B5}
+.card-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.seg{display:flex;gap:2px;background:#101217;border-radius:7px;padding:2px}
+.seg span{font-size:11px;padding:1px 7px;border-radius:5px;color:#8A93A6;line-height:1.4}
+.seg span.on{background:#2B3140;color:#DCE3F0}
+.hact{font-size:11px;color:#9FB7D9;padding:2px 5px;border-radius:6px;display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+.hact.dim{color:#9BA4B5}
+pre.code{margin:0;padding:12px;font:12px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace;color:#C9D1E1;overflow:auto}
+.tok-k{color:#C792EA}.tok-s{color:#A5D6A7}.tok-c{color:#6B7280}.tok-f{color:#82AAFF}.tok-n{color:#F78C6C}
+.mermaid-body{padding:15px 12px;display:flex;flex-direction:column;align-items:center;gap:5px;background:#111318}
+.mnode{padding:6px 13px;border-radius:8px;border:1px solid #3B4354;background:#1B1F2A;font-size:12px;color:#D7DEEE}
+.mnode.on{border-color:rgba(110,142,184,.7);background:rgba(110,142,184,.16);color:#DCE8F8}
+.mline{width:1px;height:11px;background:#3B4354}
+.html-body{padding:12px;background:#111318;display:flex;flex-direction:column;gap:9px}
+.hw-title{font-size:12px;font-weight:600;color:#DCE3F0}
+.hw-row{display:flex;align-items:center;gap:8px;font-size:11px;color:#9BA4B5}
+.hw-row b{color:#DCE3F0;font-weight:600;margin-left:auto}
+.hw-bar{flex:1;height:6px;border-radius:999px;background:#1D2330;overflow:hidden}
+.hw-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#6E8EB8,#8FB1DC)}
+
+/* ---------- File cards ---------- */
+.filecard{display:flex;align-items:center;gap:10px;width:100%;max-width:268px;border-radius:14px;background:#17191E;border:1px solid #282C36;padding:9px 10px}
+.filebadge{width:36px;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:10.5px;font-weight:700;flex-shrink:0;border:1px solid}
+.filebadge.xls{background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.3);color:var(--emerald)}
+.filebadge.pdf{background:rgba(224,108,84,.14);border-color:rgba(224,108,84,.3);color:#F09B87}
+.filemeta{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.filemeta b{font-size:13px;font-weight:500;color:#F2F4F8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.filemeta small{font-size:11px;color:var(--muted)}
+.fileshare{width:28px;height:28px;border-radius:50%;background:#232730;display:flex;align-items:center;justify-content:center;color:#A1A1AA;flex-shrink:0}
+.imgthumb{width:172px;height:112px;border-radius:12px;border:1px solid #282C36;background:linear-gradient(160deg,#2D3A4F 0%,#1C2533 55%,#141A24 100%);display:flex;align-items:flex-end;padding:8px;font-size:11px;color:#CBD5E1;position:relative;overflow:hidden}
+.imgthumb::before{content:"";position:absolute;right:-18px;top:10px;width:96px;height:96px;border-radius:50%;background:radial-gradient(circle at 35% 35%,rgba(143,177,220,.5),rgba(143,177,220,0) 68%)}
+
+/* ---------- Markdown ---------- */
+.md-h{font-size:16px;font-weight:600;line-height:1.35}
+.md-p{margin:0}
+.md-ul{margin:0;padding-left:17px;display:flex;flex-direction:column;gap:3px}
+.md-ul li::marker{color:var(--accent-light)}
+.md-quote{border-left:3px solid rgba(143,177,220,.8);background:#1A1D24;color:#C8CDD8;border-radius:10px;padding:8px 10px;font-size:14px;line-height:21px}
+.icode{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;background:#151820;color:#9CD1FF;border-radius:5px;padding:1px 5px}
+.mdtable{width:100%;border-collapse:collapse;font-size:12.5px;line-height:1.45}
+.mdtable th{text-align:left;color:var(--text2);font-weight:500;padding:4px 6px;border-bottom:1px solid #333742}
+.mdtable td{padding:4px 6px;border-bottom:1px solid rgba(51,55,66,.55);color:var(--text-bubble)}
+
+/* ---------- Connect card (current) ---------- */
+.connect{width:100%;border-radius:18px;background:var(--surface);border:1px solid var(--hair);padding:14px 16px;display:flex;flex-direction:column;gap:8px;color:var(--text)}
+.connect.pending{border-color:rgba(110,142,184,.35)}
+.connect.connected{border-color:rgba(52,211,153,.45)}
+.connect-head{display:flex;align-items:center;gap:8px;font-size:14.5px;font-weight:600;color:var(--text)}
+.connect-purpose{font-size:13.5px;line-height:19px;color:var(--text2)}
+.connect-instr{font-size:13.5px;line-height:19px;color:var(--text)}
+.connect-code{align-self:flex-start;border-radius:10px;background:var(--elev);padding:8px 12px;font-size:18px;font-weight:700;letter-spacing:2px}
+.connect-btns{display:flex;gap:10px;padding-top:2px}
+.btn{flex:1;border-radius:12px;padding:10px;text-align:center;font-size:13.5px;cursor:default;line-height:1.3}
+.btn.primary{background:var(--accent);color:#fff;font-weight:500}
+.btn.secondary{background:var(--elev);border:1px solid var(--hair-strong);color:var(--text2)}
+
+/* ---------- Dock cards ---------- */
+.dock{width:100%}
+.dcard{width:100%;border-radius:18px;background:var(--surface);border:1.1px solid rgba(110,142,184,.48);padding:11px 13px;display:flex;flex-direction:column;gap:9px;color:var(--text)}
+.dcard-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.dcard-title{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;font-weight:600;color:var(--accent)}
+.dcard-title .sub{color:var(--text2);font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dcard-later{font-size:11.5px;color:var(--muted);padding:3px 6px;white-space:nowrap}
+.dcard-q{font-size:13.5px;line-height:19.5px;color:var(--text)}
+.opt{display:flex;align-items:flex-start;gap:9px;border-radius:12px;background:var(--surface-inner);border:.9px solid var(--hair-strong);padding:9px 10px;font-size:13px;line-height:18px;color:var(--text)}
+.opt .obadge{width:20px;height:20px;border-radius:50%;background:var(--elev);color:var(--text2);font-size:10.5px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:-1px}
+.opt.sel{background:rgba(110,142,184,.18);border:1.2px solid rgba(110,142,184,.75)}
+.opt.sel .obadge{background:var(--accent);color:#fff}
+.opt.sel span:last-child{font-weight:600}
+.dinput{display:flex;align-items:center;gap:8px;border-radius:12px;border:1px solid var(--hair-strong);padding:10px;font-size:13px;color:var(--text);background:transparent}
+.dinput.ph{color:var(--placeholder)}
+.dinput.filled{border-color:rgba(110,142,184,.65)}
+.dinput .grow{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dinput .x{color:var(--muted);display:flex}
+.dsend{width:100%;border-radius:12px;padding:9.5px;text-align:center;font-size:13px;font-weight:600;line-height:1.3}
+.dsend.on{background:var(--accent);color:#fff}
+.dsend.off{background:var(--elev);color:var(--muted)}
+.dcollapsed{width:100%;border-radius:14px;background:var(--surface);border:1px solid rgba(110,142,184,.48);padding:9px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.dcollapsed .l{display:flex;align-items:center;gap:8px;min-width:0;font-size:12.5px;font-weight:500;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dcollapsed .r{font-size:12px;font-weight:600;color:var(--accent);white-space:nowrap}
+.dcollapsed .dot{width:7px;height:7px}
+
+/* ---------- Approval card ---------- */
+.approval{width:100%;border-radius:16px;background:#211A10;border:1.1px solid rgba(251,191,36,.58);padding:10px 12px;display:flex;flex-direction:column;gap:7px}
+.ap-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.ap-title{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:#FFEDC8;min-width:0}
+.ap-title .dot{width:7px;height:7px}
+.ap-meta{display:flex;gap:6px;font-size:10.5px;color:#CBB894;font-weight:500;white-space:nowrap}
+.ap-meta .urgent{color:var(--danger)}
+.ap-detail{font-size:12px;line-height:17px;color:#E6D8BE;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.ap-cmd{margin:0;border-radius:9px;background:#14110C;border:1px solid rgba(251,191,36,.18);padding:7px 9px;font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#F3E7CF;word-break:break-all;white-space:pre-wrap}
+.ap-extra{font-size:11.5px;color:#CBB894;line-height:1.5}
+.ap-details-row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.ap-details{font-size:11px;color:#CBB894;white-space:nowrap}
+.ap-btns{display:flex;gap:8px}
+.ap-btn{flex:1;border-radius:10px;padding:7px;text-align:center;font-size:12.5px;line-height:1.35}
+.ap-btn.allow{background:var(--amber);color:#1A1205;font-weight:700}
+.ap-btn.deny{background:#2D261F;border:.8px solid #4D4236;color:#E5DFD5;font-weight:500}
+.ap-queue{display:flex;align-items:center;gap:4px}
+.ap-queue b{font-weight:500}
+
+/* ---------- Receipt (suggested) ---------- */
+.receipt{width:100%;max-width:336px;border-radius:14px;background:var(--surface);border:1px solid var(--hair-strong);padding:10px 12px;display:flex;align-items:center;gap:10px}
+.receipt .ric{width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;flex-shrink:0;border:1px solid}
+.receipt .rbody{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.receipt .rq{font-size:12px;line-height:1.45;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.receipt .ra{font-size:13.5px;line-height:1.45;font-weight:600;color:var(--text)}
+.receipt .ract{font-size:12px;font-weight:600;color:var(--accent-light);border-radius:8px;padding:5px 9px;background:rgba(110,142,184,.12);border:1px solid rgba(110,142,184,.3);white-space:nowrap;flex-shrink:0}
+.receipt.muted .ric{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.14);color:var(--text2)}
+.receipt.muted .ra{color:var(--text2)}
+.receipt.ok .ric{background:rgba(52,211,153,.16);border-color:rgba(52,211,153,.45);color:var(--emerald)}
+.receipt.warn .ric{background:rgba(251,191,36,.14);border-color:rgba(251,191,36,.45);color:var(--amber)}
+.receipt.bad .ric{background:rgba(224,108,84,.16);border-color:rgba(224,108,84,.5);color:var(--danger)}
+
+/* ---------- Composer ---------- */
+.bottom{padding:8px 14px 16px;display:flex;flex-direction:column;gap:10px;background:linear-gradient(rgba(0,0,0,0) 0%,rgba(0,0,0,.92) 30%,#000 100%);flex-shrink:0}
+.composer{display:flex;align-items:center;gap:10px;background:var(--input);border-radius:26px;padding:10px 12px}
+.cbtn{width:32px;height:32px;border-radius:50%;background:var(--elev);display:flex;align-items:center;justify-content:center;color:var(--text);flex-shrink:0}
+.cinput{flex:1;min-width:0;font-size:15px;color:var(--placeholder);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cinput.has{color:var(--text)}
+.csend{width:32px;height:32px;border-radius:50%;background:var(--accent);display:flex;align-items:center;justify-content:center;color:#fff;flex-shrink:0}
+.csend.off{opacity:.5}
+.qb{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--input);border-radius:16px;padding:8px 14px}
+.qb-l{display:flex;gap:4px;align-items:center;min-width:0;font-size:12px}
+.qb-label{color:var(--accent-light);white-space:nowrap}
+.qb-text{color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qb-x{color:var(--muted);flex-shrink:0}
+.cchips{display:flex;gap:8px;flex-wrap:wrap}
+.cchip{display:inline-flex;align-items:center;gap:6px;background:var(--input);border:1px solid var(--hair-strong);border-radius:10px;padding:5px 8px;font-size:12px;color:var(--text2)}
+.cchip b{font-weight:500;color:var(--text);max-width:120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cchip .tag{font-size:10px;padding:1px 4px;border-radius:4px;background:rgba(52,211,153,.16);color:var(--emerald);font-weight:700}
+.cchip .tag.pdf{background:rgba(224,108,84,.16);color:#F09B87}
+.voice-pill{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;font-size:15px;font-weight:500;color:var(--text);min-height:34px}
+.voice-pill .sp{width:15px;height:15px;border-radius:50%;border:1.8px solid rgba(110,142,184,.25);border-top-color:var(--accent);animation:rot 1s linear infinite}
+@keyframes rot{to{transform:rotate(360deg)}}
+.plus-drawer{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;background:var(--surface);border:1px solid var(--hair);border-radius:18px;padding:10px}
+.plus-tile{border-radius:14px;background:var(--surface-inner);padding:12px 4px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;color:var(--text2)}
+
+/* ---------- Overlays ---------- */
+.scrollpill{position:absolute;right:16px;bottom:118px;display:inline-flex;align-items:center;gap:5px;padding:7px 12px;border-radius:999px;font-size:11.5px;font-weight:500;background:#1D2028;border:1px solid #323846;color:#E5EAF4;box-shadow:0 8px 24px rgba(0,0,0,.45);z-index:4}
+.scrollpill .dot{width:6px;height:6px}
+.ctxmenu{position:absolute;right:16px;top:270px;width:182px;background:#1C1C1F;border:1px solid var(--hair-strong);border-radius:14px;padding:6px;box-shadow:0 18px 50px rgba(0,0,0,.65);z-index:5;display:flex;flex-direction:column;gap:1px}
+.ctxmenu div{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:9px;font-size:13px;color:var(--text)}
+.ctxmenu div.danger{color:var(--danger)}
+.ctxmenu div.sep{margin-top:4px;border-top:1px solid var(--hair);padding-top:10px;border-radius:0 0 9px 9px}
+.ctxmenu div small{margin-left:auto;font-size:10.5px;color:var(--muted)}
+
+/* ---------- Annotations ---------- */
+.anno{position:relative}
+body.show-anno .anno.bad{outline:2px dashed rgba(224,108,84,.85);outline-offset:4px}
+body.show-anno .anno.good{outline:2px dashed rgba(52,211,153,.7);outline-offset:4px}
+body.show-anno .anno::before{content:attr(data-n);position:absolute;top:-9px;right:-9px;min-width:18px;height:18px;padding:0 5px;border-radius:999px;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;color:#fff;z-index:9;line-height:1}
+body.show-anno .anno.bad::before{background:#D9614A}
+body.show-anno .anno.good::before{background:#0F9F76}
+
+.stage-title{width:100%;display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 2px;padding:0 2px}
+.stage-title h2{margin:0;font-size:15px}
+.caption{width:100%;font-size:11.5px;color:var(--muted);text-align:center;margin-top:-8px;line-height:1.5}
+
+@media (max-width:980px){
+  .shell{grid-template-columns:212px minmax(0,1fr)}
+  .main{padding:16px 14px 60px}
+  .notes{position:static;width:100%;flex:1 1 100%;max-width:390px}
+}
+</style>
+</head>
+<body class="show-anno">
+
+<!-- SVG symbols -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></symbol>
+  <symbol id="i-checklist" viewBox="0 0 24 24"><path d="M4 7l2 2 3-3M4 15l2 2 3-3M12 8h8M12 16h8"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+  <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9 8l-5 4 5 4"/><path d="M4 12h10a5 5 0 0 1 5 5v1"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/></symbol>
+  <symbol id="i-select" viewBox="0 0 24 24"><path d="M5 4l6 16 2.5-6.5L20 11z"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M5 17l5-4 3 2 3-3 3 4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+</svg>
+
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">P</div>
+      <div><b>Pieto Chat Bubbles</b><small>Storybook · 深色主题 · 390px</small></div>
+    </div>
+    <nav id="nav"></nav>
+  </aside>
+
+  <main class="main">
+    <div class="topline">
+      <div>
+        <h1 id="pageTitle">聊天气泡与卡片 · Storybook</h1>
+        <p>每个故事都把组件放回真实聊天记录里展示。「现状」按代码还原；「建议稿」是评估里给出的改法，只用于对比，未改代码。</p>
+      </div>
+      <label class="toggle"><input type="checkbox" id="annoToggle" checked /> 显示批注</label>
+    </div>
+    <div class="stage">
+      <div class="canvas" id="canvas"></div>
+      <aside class="notes" id="notes"></aside>
+    </div>
+  </main>
+</div>
+
+<script>
+/* ============================================================
+   Helpers
+   ============================================================ */
+const ic = (n, cls='') => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${n}"></use></svg>`;
+
+function phone({chat, bottom='', overlay='', cls=''}) {
+  return `
+  <div class="phone ${cls}">
+    <div class="statusbar"><span>16:29</span><span class="sbi">VPN · 5G · 100%</span></div>
+    <div class="appbar">
+      <div class="ab-left">
+        <div class="ab-circle">${ic('menu')}</div>
+        <div class="amb"><span class="dot green"></span>被动 · 2</div>
+        <div class="bars"><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+      <div class="ab-right">
+        <span>${ic('search')}</span>
+        <span>${ic('checklist')}<b class="bdg">1</b></span>
+        <span>${ic('edit')}</span>
+      </div>
+    </div>
+    <div class="chat">${chat}</div>
+    ${overlay}
+    ${bottom ? `<div class="bottom">${bottom}</div>` : ''}
+  </div>`;
+}
+
+function composer({quote='', dock='', media='', text='', placeholder='发消息给 Pieto...', send} = {}) {
+  const showSend = (send === undefined) ? !!text : send;
+  return `
+  ${dock}
+  ${quote}
+  ${media}
+  <div class="composer">
+    <div class="cbtn">${ic('plus')}</div>
+    <div class="cinput ${text ? 'has' : ''}">${text || placeholder}</div>
+    <div class="cbtn">${ic('mic')}</div>
+    ${showSend ? `<div class="csend ${text ? '' : 'off'}">${ic('send')}</div>` : ''}
+  </div>`;
+}
+
+const tdiv = (label) => `<div class="tdiv">${label}</div>`;
+const qstrip = (text, kind='') => `<div class="qstrip ${kind}"><i></i><span>${text}</span></div>`;
+const quickRow = (copied=false) => `<div class="quick">
+  <span class="${copied ? 'ok' : ''}">${ic(copied ? 'check' : 'copy')}${copied ? '已复制' : '复制'}</span>
+  <span>${ic('reply')}回复</span></div>`;
+const quoteBanner = (label, snippet) => `<div class="qb"><div class="qb-l"><span class="qb-label">${label}</span><span class="qb-text">${snippet}</span></div>${ic('x','qb-x')}</div>`;
+
+const userBubble = (inner, extra='') => `<div class="row-user"><div class="bub-user ${extra}">${inner}</div></div>`;
+
+function taskBadge(tone, icon, label, title, extra='', n='') {
+  const dn = n ? ` data-n="${n}"` : '';
+  return `<div class="task-badge tone-${tone} ${extra}"${dn}><span class="badge-ic">${icon}</span><span class="badge-label">${label}</span><span class="badge-title">${title}</span></div>`;
+}
+
+function receipt({tone='muted', icon='⊘', q='', a='', act=''}) {
+  return `<div class="row-left"><div class="receipt ${tone}">
+    <span class="ric">${icon}</span>
+    <div class="rbody"><div class="rq">${q}</div><div class="ra">${a}</div></div>
+    ${act ? `<span class="ract">${act}</span>` : ''}
+  </div></div>`;
+}
+
+function codeCard() {
+  return `<div class="card">
+    <div class="card-head">
+      <div class="label">Python</div>
+      <div class="card-actions"><span class="hact dim">${ic('copy')}复制</span></div>
+    </div>
+    <pre class="code"><span class="tok-k">def</span> <span class="tok-f">summarize</span>(invoices):
+    total = <span class="tok-n">0</span>
+    <span class="tok-k">for</span> item <span class="tok-k">in</span> invoices:
+        total += item.amount
+    <span class="tok-k">return</span> {<span class="tok-s">"count"</span>: <span class="tok-f">len</span>(invoices), <span class="tok-s">"total"</span>: total}</pre>
+  </div>`;
+}
+
+function mermaidCard() {
+  return `<div class="card">
+    <div class="card-head">
+      <div class="label mono">Mermaid</div>
+      <div class="card-actions">
+        <div class="seg"><span class="on">图形</span><span>源码</span></div>
+        <span class="hact">全屏</span>
+        <span class="hact dim">${ic('copy')}复制</span>
+      </div>
+    </div>
+    <div class="mermaid-body">
+      <div class="mnode">收到报销单</div><div class="mline"></div>
+      <div class="mnode on">读取发票信息</div><div class="mline"></div>
+      <div class="mnode">生成汇总表</div>
+    </div>
+  </div>`;
+}
+
+function htmlCard() {
+  return `<div class="card">
+    <div class="card-head">
+      <div class="label"><span class="dot"></span>交互视图</div>
+      <div class="card-actions">
+        <div class="seg"><span class="on">预览</span><span>源码</span></div>
+        <span class="hact">全屏</span>
+        <span class="hact dim">${ic('copy')}复制</span>
+      </div>
+    </div>
+    <div class="html-body">
+      <div class="hw-title">本月报销 · ¥ 1,286</div>
+      <div class="hw-row"><span>交通</span><div class="hw-bar"><i style="width:62%"></i></div><b>¥ 420</b></div>
+      <div class="hw-row"><span>餐饮</span><div class="hw-bar"><i style="width:44%"></i></div><b>¥ 300</b></div>
+      <div class="hw-row"><span>住宿</span><div class="hw-bar"><i style="width:79%"></i></div><b>¥ 566</b></div>
+    </div>
+  </div>`;
+}
+
+function fileCard(badge, cls, name, sub) {
+  return `<div class="filecard">
+    <div class="filebadge ${cls}">${badge}</div>
+    <div class="filemeta"><b>${name}</b><small>${sub}</small></div>
+    <div class="fileshare">${ic('share')}</div>
+  </div>`;
+}
+
+/* Existing components, reproduced from code */
+const connectPendingCard = () => `<div class="connect pending">
+  <div class="connect-head"><span class="dot accent"></span>需要你帮忙配一下 Google Drive</div>
+  <div class="connect-purpose">用来帮你把报销单存进云端硬盘，并列出文件。</div>
+  <div class="connect-instr">复制「去配置」里给的链接，在 Google Cloud 创建 OAuth 客户端，再把客户端 ID 和密钥贴回聊天。</div>
+  <div class="connect-btns"><div class="btn primary">去配置</div><div class="btn secondary">先不用</div></div>
+</div>`;
+
+const connectCancelledCard = (extra='', n='') => `<div class="connect ${extra}"${n ? ` data-n="${n}"` : ''}>
+  <div class="connect-head"><span class="dot muted"></span>已跳过这一步</div>
+</div>`;
+
+function decisionCard({selected='B', custom='', later=true, disabled=false}) {
+  const opts = [
+    ['A','公司楼下的川菜馆（步行 5 分钟）'],
+    ['B','商场里的粤式茶点（可以订包间）']
+  ];
+  const rows = opts.map(([k,label]) => {
+    const sel = selected === k && !custom;
+    return `<div class="opt ${sel ? 'sel' : ''}"><span class="obadge">${sel ? ic('check') : k}</span><span>${label}</span></div>`;
+  }).join('');
+  const input = custom
+    ? `<div class="dinput filled"><span class="grow">${custom}</span><span class="x">${ic('x')}</span></div>`
+    : `<div class="dinput ph"><span class="grow">或者直接输入你的想法…</span></div>`;
+  const can = !!selected || !!custom;
+  return `<div class="dcard">
+    <div class="dcard-head">
+      <div class="dcard-title"><span class="dot accent"></span>等你拍板 <span class="sub">· 订周五晚餐</span></div>
+      ${later ? `<span class="dcard-later">稍后</span>` : ''}
+    </div>
+    <div class="dcard-q">这两家你更想订哪一家？</div>
+    ${rows}
+    ${input}
+    <div class="dsend ${can && !disabled ? 'on' : 'off'}">${disabled ? '正在发送…' : '确认发送'}</div>
+  </div>`;
+}
+
+const approvalNowCard = (ann=false) => `<div class="approval">
+  <div class="ap-head">
+    <div class="ap-title"><span class="dot amber"></span>Pieto 请求操作确认</div>
+    <div class="ap-meta"><span>剩 4:32</span><span class="${ann ? 'anno bad' : ''}" ${ann ? 'data-n="2"' : ''}>1/2</span></div>
+  </div>
+  <div class="ap-detail">在项目目录运行测试命令，验证刚才的修复是否通过。</div>
+  <div class="ap-btns"><div class="ap-btn allow">允许</div><div class="ap-btn deny">拒绝</div></div>
+</div>`;
+
+const approvalProposedCard = () => `<div class="approval">
+  <div class="ap-head">
+    <div class="ap-title"><span class="dot amber"></span>请求确认：运行测试命令</div>
+    <div class="ap-meta"><span class="urgent">剩 4:32</span></div>
+  </div>
+  <div class="ap-details-row">
+    <span class="ap-extra">会运行 12 个测试文件，只读，不会修改文件。</span>
+    <span class="ap-queue"><span class="ap-details">‹ 第 1 / 2 个 ›</span></span>
+  </div>
+  <pre class="ap-cmd">npm test -- --runInBand</pre>
+  <div class="ap-btns"><div class="ap-btn allow">允许一次</div><div class="ap-btn deny">拒绝</div></div>
+</div>`;
+
+/* ============================================================
+   Stories
+   ============================================================ */
+const STORIES = [];
+
+/* ---------- 总览 ---------- */
+STORIES.push({
+  id:'all', group:'总览', badge:'now', title:'一条完整对话（现状）',
+  toc:'完整对话长卷',
+  lead:'把常见气泡叠在同一屏里：任务气泡、连接卡、用户消息、AI 回复、等待气泡、错误气泡和快捷行。先看整体密度和状态是否自洽。',
+  notes:[
+    ['bad','任务气泡顶部写「待处理」，下面连接卡却已「已跳过这一步」：同一件事两个状态。'],
+    ['bad','「可选方案 1. 2.」只是正文文字，不能点。'],
+    ['bad','「后台处理中」胶囊完成后原地消失，不会留下完成回执。'],
+    ['plain','每条 AI 气泡下都常驻「复制 / 回复」，信息流偏吵。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('帮我把这周的报销单整理一下，顺便看看云端硬盘里有没有上个月的汇总')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai">
+          ${taskBadge('amber','!','待处理','Configure Google Drive MCP','anno bad','1')}
+          <p>云端硬盘还没连上。要把文件存进去，需要你先帮我配好 Google Drive。</p>
+          <p class="anno bad" data-n="2">可选方案：<br/>1. 我现在贴给你<br/>2. 我找不到客户端密钥了，帮我重新说下怎么找</p>
+        </div></div>
+        <div class="row-left">${connectCancelledCard('anno bad','1')}</div>
+      </div>
+      ${userBubble('那先不用云端硬盘了，直接整理本地下载目录里的报销单吧')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai rich">
+          ${taskBadge('amber','!','待处理','整理本周报销单')}
+          <p>好，我先看本地文件。找到 12 张发票 PDF，正在核对金额和抬头。</p>
+          <span class="dispatch nowait"><span class="dot amber"></span>等待你确认</span>
+        </div></div>
+        ${quickRow()}
+      </div>
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai"><div class="dots"><i></i><i></i><i></i></div></div></div>
+      </div>
+      ${tdiv('今天 16:29')}
+      <div class="msg-col">
+        <div class="row-left"><div class="err bad">
+          <div class="err-head"><span class="dot danger"></span>回复未能生成</div>
+          <div class="err-body">网络开小差了，这条回复没能生成。可以重试一次。</div>
+          <div class="err-foot"><span class="err-cta">重试上一条</span><span class="err-more">查看详情</span></div>
+        </div></div>
+      </div>`;
+    return phone({
+      chat,
+      overlay:`<div class="scrollpill"><span class="dot accent"></span>2 条新消息 ↓</div>`,
+      bottom: composer()
+    });
+  }
+});
+
+/* ---------- 消息气泡 ---------- */
+STORIES.push({
+  id:'user', group:'消息气泡', badge:'now', title:'用户气泡',
+  toc:'用户气泡',
+  lead:'右对齐的蓝色渐变气泡。引用会显示在气泡顶部；图片和文件以胶囊形式内嵌在句子里。',
+  notes:[
+    ['good','引用条可点击跳回原消息；媒体胶囊不打断句子。'],
+    ['bad','长按菜单里的「重发」点一下就立刻再发一遍，没有确认或撤销，容易误触。'],
+    ['plain','气泡本身不显示发送中/失败标记；失败时靠 toast 加恢复草稿。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble(qstrip('Pieto：好的，我先看一下你下载目录里的发票。','user') + '按这个方案来吧，午饭就吃番茄牛腩面。')}
+      ${userBubble('把这张图和体检表一起发你 <span class="chip">🖼 体检报告</span> <span class="chip">📄 体检.xlsx</span>','anno bad" data-n="2')}
+      ${userBubble('明早 8 点提醒我带体检报告')}`;
+    return phone({chat, bottom: composer({text:'收到，我来整理', send:true})});
+  }
+});
+
+STORIES.push({
+  id:'ai-text', group:'消息气泡', badge:'now', title:'AI 文本气泡',
+  toc:'AI 文本气泡',
+  lead:'左对齐深灰气泡，支持标题、列表、表格、引用和行内代码。气泡下方有常驻的「复制 / 回复」行。',
+  notes:[
+    ['good','Markdown 结构完整，表格和引用都有专门样式，长文可读。'],
+    ['bad','快捷行每条 AI 气泡都有，既占地方又和长按菜单重复；用户气泡还没有。'],
+    ['plain','气泡没有单独的时间戳，只有间隔较大时出现时间分隔。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai rich">
+          <div class="md-h">周末周边游 · 3 个方案</div>
+          <p class="md-p">按车程和体力消耗排了三个，都不超过 1 小时：</p>
+          <ul class="md-ul">
+            <li><b>近郊古镇</b>：车程 40 分钟，适合带老人慢慢逛</li>
+            <li><b>湖边公园</b>：可野餐，停车方便，下午四点后人少</li>
+            <li><b>山脚茶园</b>：能采茶，但有一段台阶</li>
+          </ul>
+          <table class="mdtable">
+            <thead><tr><th>方案</th><th>车程</th><th>适合</th></tr></thead>
+            <tbody><tr><td>古镇</td><td>40 分钟</td><td>全家</td></tr><tr><td>湖边公园</td><td>35 分钟</td><td>野餐</td></tr></tbody>
+          </table>
+          <div class="md-quote">如果只去一个，我建议湖边公园，停车和吃饭都最省心。</div>
+          <p class="md-p">需要的话我可以把路线发到 <span class="icode">map_app</span> 里。</p>
+        </div></div>
+        <div class="anno bad" data-n="2" style="align-self:flex-start;border-radius:8px">${quickRow()}</div>
+      </div>`;
+    return phone({chat, bottom: composer()});
+  }
+});
+
+STORIES.push({
+  id:'task-now', group:'消息气泡', badge:'now', title:'AI 任务气泡（现状）',
+  toc:'任务气泡 · 现状',
+  lead:'派给后台任务后，AI 气泡顶部会显示任务徽标（待处理 / 已完成 / 未完成）加任务标题。截图里的卡片就是这一种。',
+  notes:[
+    ['bad','徽标挂在气泡顶部，和「后台处理中」胶囊各说各的，来源也不同。'],
+    ['bad','「可选方案 1. 2.」是引擎拼的普通文字，点不了；用户只能去输入框打字。'],
+    ['bad','状态不会随旁边的连接卡同步变化（见「连接卡 · 现状」）。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('帮我把这份报销单存到 Google Drive')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai rich">
+          ${qstrip('Configure Google Drive MCP')}
+          ${taskBadge('amber','!','待处理','Configure Google Drive MCP','anno bad','1')}
+          <p>我复查了一下，云端硬盘还是没连上，因为创建好的两串凭据还没到我这边。请把 Google Cloud 里刚创建的「客户端 ID」和「客户端密钥」直接粘贴发我。</p>
+          <p class="anno bad" data-n="2">可选方案：<br/>1. 我现在贴给你<br/>2. 我找不到客户端密钥了，帮我重新说下怎么找</p>
+          <p>（若暂不方便回复，默认按「用户直接粘贴客户端 ID 与客户端密钥」继续）</p>
+        </div></div>
+        ${quickRow()}
+      </div>`;
+    return phone({chat, bottom: composer()});
+  }
+});
+
+STORIES.push({
+  id:'task-proposed', group:'消息气泡', badge:'good', title:'AI 任务气泡（建议稿）',
+  toc:'任务气泡 · 建议',
+  lead:'任务状态统一收进气泡底部的一条状态条：同一位置、同一形状，把「进行中 → 完成 / 失败」走完，并留下结果。',
+  notes:[
+    ['good','进行中给出文字状态和「停止」，不再只有一个转圈。'],
+    ['good','完成后状态条留在原处变绿，写清完成了什么，不会凭空消失。'],
+    ['good','不再用两套外壳，顶部徽标和底部状态条只保留一套。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('帮我把下载目录里这周的报销单整理成一张汇总表')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai rich">
+          <p>好，我先读取下载目录里的发票，再汇总金额和抬头。</p>
+          <div class="statusline run anno good" data-n="✓"><span class="st-ic"><span class="spin"></span></span><span class="st-txt">正在处理 · 整理本周报销单</span><span class="st-act">停止</span></div>
+        </div></div>
+        ${quickRow()}
+      </div>
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai rich">
+          <p>整理好了：共 12 张发票，合计 ¥ 1,286。汇总表在下面。</p>
+          <div class="statusline done anno good" data-n="✓"><span class="st-ic">✓</span><span class="st-txt">已完成 · 整理本周报销单</span></div>
+          ${fileCard('XLS','xls','报销汇总_1112-1118.xlsx','128 KB · 表格文件')}
+        </div></div>
+        ${quickRow()}
+      </div>`;
+    return phone({chat, bottom: composer()});
+  }
+});
+
+STORIES.push({
+  id:'pending-now', group:'消息气泡', badge:'now', title:'等待回复气泡（现状）',
+  toc:'等待回复 · 现状',
+  lead:'发出消息后、回复到达前，左侧出现三点呼吸气泡。',
+  notes:[
+    ['bad','只有三个点：没有「正在查资料」之类的文字，长时间等待时分不清在工作还是卡住。'],
+    ['bad','没有停止按钮。发送中发送键是禁用的，不是「停止」。'],
+    ['plain','呼吸动画本身合理，克制、不展示思考过程。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('帮我查一下明天上海会不会下雨，要不要带伞')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai anno bad" data-n="1"><div class="dots"><i></i><i></i><i></i></div></div></div>
+      </div>`;
+    return phone({chat, bottom: composer()});
+  }
+});
+
+STORIES.push({
+  id:'pending-proposed', group:'消息气泡', badge:'good', title:'等待回复气泡（建议稿）',
+  toc:'等待回复 · 建议',
+  lead:'保留呼吸点，但补一行状态文字和两个动作：查看进度、停止。',
+  notes:[
+    ['good','用户知道现在在做什么，等待不再像卡死。'],
+    ['good','随时能停，停止后直接落成一条「已停止」的回执。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('帮我查一下明天上海会不会下雨，要不要带伞')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai rich anno good" data-n="✓">
+          <div style="display:flex;align-items:center;gap:10px"><div class="dots"><i></i><i></i><i></i></div><span style="font-size:13.5px;color:#C9D1DF">正在查询天气…</span></div>
+          <div class="st-acts"><span>查看进度</span><span>${ic('stop')}停止</span></div>
+        </div></div>
+      </div>
+      ${receipt({tone:'muted', icon:'■', q:'查明天上海天气', a:'你已停止本次回复', act:'重新发送'})}`;
+    return phone({chat, bottom: composer()});
+  }
+});
+
+STORIES.push({
+  id:'error', group:'消息气泡', badge:'now', title:'错误气泡',
+  toc:'错误气泡',
+  lead:'出错时使用单独气泡：黄色表示需要你去处理（配 Key、余额），红色表示回复失败。',
+  notes:[
+    ['good','颜色承担了不同含义，并且都有一个明确的下一步按钮。'],
+    ['good','「查看详情」可展开技术信息，长按还能复制错误。'],
+    ['plain','小问题：文案是中文硬编码，没走多语言；「重试上一条」没有说明是哪一条。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      <div class="msg-col">
+        <div class="row-left"><div class="err warn">
+          <div class="err-head"><span class="dot amber"></span>需要配置 API Key</div>
+          <div class="err-body">还没有配置 DeepSeek API Key，配置完成后才能继续对话。</div>
+          <div class="err-foot"><span class="err-cta">去配 Key</span><span class="err-more">查看详情</span></div>
+        </div></div>
+      </div>
+      <div class="msg-col">
+        <div class="row-left"><div class="err warn">
+          <div class="err-head"><span class="dot amber"></span>余额或额度不足</div>
+          <div class="err-body">当前账户余额不足，这条回复没有生成。</div>
+          <div class="err-foot"><span class="err-cta">查看余额</span></div>
+        </div></div>
+      </div>
+      <div class="msg-col">
+        <div class="row-left"><div class="err bad">
+          <div class="err-head"><span class="dot danger"></span>回复未能生成</div>
+          <div class="err-body">网络开小差了，这条回复没能生成。可以重试一次。</div>
+          <div class="err-foot"><span class="err-cta">重试上一条</span><span class="err-more">收起详情</span></div>
+          <div class="err-detail">upstream timeout after 30000ms (code: E_TIMEOUT)</div>
+        </div></div>
+      </div>`;
+    return phone({chat, bottom: composer()});
+  }
+});
+
+STORIES.push({
+  id:'rich', group:'消息气泡', badge:'now', title:'富内容卡（代码 / 图表 / 交互视图）',
+  toc:'富内容卡',
+  lead:'AI 气泡里可以嵌入代码块、Mermaid 图和可交互的 HTML 视图。每种卡都有统一顶栏。',
+  notes:[
+    ['good','顶栏统一：预览/源码切换、全屏、复制，复制后 1.5 秒「已复制」反馈。'],
+    ['good','图表解析失败自动降级成代码块，不会白屏。'],
+    ['plain','小问题：卡片固定深色，在浅色主题下与其它气泡不协调。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai rich">
+          <p>这是汇总脚本、流程图和一张可交互的小看板：</p>
+          ${codeCard()}
+          ${mermaidCard()}
+          ${htmlCard()}
+        </div></div>
+        ${quickRow()}
+      </div>`;
+    return phone({chat, bottom: composer()});
+  }
+});
+
+STORIES.push({
+  id:'files', group:'消息气泡', badge:'now', title:'文件与图片卡',
+  toc:'文件与图片',
+  lead:'AI 气泡里的产物文件以卡片展示，点击用外部应用打开，右侧有分享按钮；图片可点开全屏查看。',
+  notes:[
+    ['good','文件类型徽标、名称、大小一眼能看懂；分享是独立按钮。'],
+    ['plain','小问题：文件卡背景写死为深色 #17191E，浅色主题下与气泡不搭。'],
+    ['plain','点击会跳出 App 到外部应用，回来没有定位或已读标记。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai rich">
+          <p>整理好了，汇总表、明细 PDF 和一张现场照片都在下面：</p>
+          ${fileCard('XLS','xls','报销汇总_1112-1118.xlsx','128 KB · 表格文件')}
+          ${fileCard('PDF','pdf','报销明细_1112-1118.pdf','2.4 MB · PDF 文档')}
+          <div class="imgthumb">现场照片 · 点击全屏查看</div>
+        </div></div>
+        ${quickRow()}
+      </div>`;
+    return phone({chat, bottom: composer()});
+  }
+});
+
+/* ---------- 辅助 ---------- */
+STORIES.push({
+  id:'quote-menu', group:'引用与菜单', badge:'now', title:'引用条与长按菜单',
+  toc:'引用条与长按菜单',
+  lead:'气泡内的引用条可跳回原消息；输入区顶部有引用横幅；长按气泡弹出操作菜单。',
+  notes:[
+    ['bad','长按「查看任务」只设置了任务详情状态，没有切到待办页。任务详情只在待办页渲染，聊天页点它可能没有任何反应（代码推断，未真机验证）。'],
+    ['plain','长按「重发」直接发送无确认，与用户气泡故事里说的是同一处。'],
+    ['plain','输入区引用横幅的关闭按钮很小，可点区域不足。'],
+  ],
+  render(){
+    const menu = `<div class="ctxmenu">
+      <div>${ic('copy')}复制</div>
+      <div>${ic('select')}选择文字</div>
+      <div>${ic('share')}分享</div>
+      <div>${ic('reply')}引用</div>
+      <div class="sep danger">${ic('stop')}停止任务</div>
+      <div class="anno bad" data-n="1" style="display:flex">${ic('checklist')}查看任务</div>
+    </div>`;
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble(qstrip('明早 8 点的提醒记得带上体检报告','user') + '好，那体检报告放哪？')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai">
+          ${qstrip('好，那体检报告放哪？')}
+          <p>放你书桌左边第二个抽屉里，和身份证放在一起。</p>
+        </div></div>
+        ${quickRow()}
+      </div>`;
+    return phone({
+      chat,
+      overlay:menu,
+      bottom: composer({ quote: quoteBanner('引用', '「明早 8 点提醒我带体检报告」') })
+    });
+  }
+});
+
+STORIES.push({
+  id:'scroll', group:'引用与菜单', badge:'now', title:'时间分隔与回到底部',
+  toc:'时间分隔与回到底部',
+  lead:'消息间隔较大或跨天时出现居中的时间分隔；往上翻或下面有新消息时出现胶囊。',
+  notes:[
+    ['good','有新消息时显示数量并带小圆点，点击回到底部并清零，标准且清楚。'],
+    ['plain','时间分隔只在间隔超过阈值时出现，普通消息没有逐条时间戳。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('午饭吃什么')}
+      <div class="msg-col"><div class="row-left"><div class="bub-ai"><p>公司楼下新开了家面馆，要不要试试？</p></div></div>${quickRow()}</div>
+      ${tdiv('昨天 09:30')}
+      ${userBubble('明早 8 点提醒我带体检报告')}
+      <div class="msg-col"><div class="row-left"><div class="bub-ai"><p>好，已设好明天早上 8 点的提醒。</p></div></div>${quickRow()}</div>
+      ${tdiv('今天 16:12')}
+      ${userBubble('那家面馆几点关门？')}
+      <div class="msg-col"><div class="row-left"><div class="bub-ai"><p>晚上九点半，最后点单是九点。</p></div></div>${quickRow()}</div>`;
+    return phone({
+      chat,
+      overlay:`<div class="scrollpill"><span class="dot accent"></span>回到底部 ↓</div>`,
+      bottom: composer()
+    });
+  }
+});
+
+/* ---------- 输入区待处理 ---------- */
+STORIES.push({
+  id:'decision-expand', group:'输入区待处理', badge:'now', title:'决策卡 · 展开（已选一项）',
+  toc:'决策卡 · 展开',
+  lead:'等你拍板的选择挂在输入区顶部，而不是塞进聊天流。选项 A/B/C，可自填，需要再点「确认发送」。',
+  notes:[
+    ['good','位置对：用户准备行动的地方就在输入区。'],
+    ['good','选中态清楚；选项和自定义输入互斥；没选时确认键是灰的；提交中有防重。'],
+    ['good','「稍后」只是收起，不会丢掉这件事。'],
+    ['plain','小问题：单选也要两步（选 + 确认）。对结果重的问题合理，普通问题略重。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('周五晚上订个餐厅，人均 150 以内，有包间最好')}
+      <div class="msg-col"><div class="row-left"><div class="bub-ai"><p>我列了两个候选，车程都在 10 分钟内。你定一个，我就去订。</p></div></div>${quickRow()}</div>`;
+    return phone({
+      chat,
+      bottom: composer({
+        dock:`<div class="dock anno good" data-n="✓">${decisionCard({selected:'B'})}</div>`
+      })
+    });
+  }
+});
+
+STORIES.push({
+  id:'decision-collapsed', group:'输入区待处理', badge:'now', title:'决策卡 · 稍后收起',
+  toc:'决策卡 · 收起',
+  lead:'点「稍后」后，决策卡缩成输入区顶部的一行：保留「等你拍板」和任务标题，右侧「展开」。',
+  notes:[
+    ['good','收起后仍留在输入区，不丢主语，也还能点开。'],
+    ['plain','对比连接卡：它收起后只剩「已跳过这一步」，没有标题也没有展开。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('周五晚上订个餐厅，人均 150 以内，有包间最好')}
+      <div class="msg-col"><div class="row-left"><div class="bub-ai"><p>我列了两个候选，车程都在 10 分钟内。你定一个，我就去订。</p></div></div>${quickRow()}</div>`;
+    return phone({
+      chat,
+      bottom: composer({
+        dock:`<div class="dock"><div class="dcollapsed"><div class="l"><span class="dot accent"></span>等你拍板 · 订周五晚餐</div><span class="r">展开</span></div></div>`
+      })
+    });
+  }
+});
+
+STORIES.push({
+  id:'decision-custom', group:'输入区待处理', badge:'now', title:'决策卡 · 自定义输入',
+  toc:'决策卡 · 自定义输入',
+  lead:'用户可以直接写自己的想法。一旦输入文字，选项自动取消选中。',
+  notes:[
+    ['good','自定义输入优先于选项，选中态和文字不会同时生效。'],
+    ['good','输入有内容后出现清除按钮，确认键点亮。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('周五晚上订个餐厅，人均 150 以内，有包间最好')}
+      <div class="msg-col"><div class="row-left"><div class="bub-ai"><p>我列了两个候选，车程都在 10 分钟内。你定一个，我就去订。</p></div></div>${quickRow()}</div>`;
+    return phone({
+      chat,
+      bottom: composer({
+        dock:`<div class="dock">${decisionCard({selected:null, custom:'换一家清淡点的，人均 200 也可以'})}</div>`
+      })
+    });
+  }
+});
+
+STORIES.push({
+  id:'decision-receipt', group:'输入区待处理', badge:'good', title:'决策卡 · 处理后的记录（建议稿）',
+  toc:'决策卡 · 处理后回执',
+  lead:'决策卡提交后从输入区消失，同时在聊天记录里留下一行回执：上面是原问题，下面是你的选择。做法对齐 Claude 桌面端的问答记录。',
+  notes:[
+    ['good','第一行保留原问题，第二行保留用户选择，回看时能还原当时的决定。'],
+    ['good','跳过、未回答也各有明确文字（已跳过 / 未回答），不会只剩一个点。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('周五晚上订个餐厅，人均 150 以内，有包间最好')}
+      <div class="msg-col"><div class="row-left"><div class="bub-ai"><p>我列了两个候选，车程都在 10 分钟内。你定一个，我就去订。</p></div></div>${quickRow()}</div>
+      ${receipt({tone:'ok', icon:'✓', q:'这两家你更想订哪一家？', a:'B · 商场里的粤式茶点（可以订包间）', act:'查看任务'})}
+      ${userBubble('那家川菜馆呢？周五中午考虑一下')}
+      ${receipt({tone:'muted', icon:'⊘', q:'周五中午要不要一起订川菜馆？', a:'已跳过 · 你按原计划处理', act:'重新打开'})}
+      ${receipt({tone:'muted', icon:'—', q:'需要靠窗的位置吗？', a:'未回答 · 已按默认（不需要）继续'})}`;
+    return phone({chat, bottom: composer()});
+  }
+});
+
+STORIES.push({
+  id:'approval-now', group:'输入区待处理', badge:'now', title:'审批卡（现状）',
+  toc:'审批卡 · 现状',
+  lead:'Agent 要执行有副作用的操作时，输入区顶部出现琥珀色审批卡，带倒计时和允许 / 拒绝。',
+  notes:[
+    ['bad','看不到完整动作：详情只取描述、原因、参数预览里第一个非空的。前面有描述时，真正的命令和参数不会出现，用户是在盲批。'],
+    ['bad','写着「1/N」却不能翻页，也看不到后面的那一项。'],
+    ['bad','决定后卡片直接消失，聊天里没有回执，事后无法回看批准了什么。'],
+    ['good','倒计时可见、失败会回滚卡片并 toast 提示，这部分合理。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('帮我把这个测试偶尔失败的问题修一下')}
+      <div class="msg-col"><div class="row-left"><div class="bub-ai"><p>我改好了两处断言，需要运行测试命令确认一下。</p></div></div>${quickRow()}</div>`;
+    return phone({
+      chat,
+      bottom: composer({
+        dock:`<div class="dock anno bad" data-n="1">${approvalNowCard(true)}</div>`
+      })
+    });
+  }
+});
+
+STORIES.push({
+  id:'approval-proposed', group:'输入区待处理', badge:'good', title:'审批卡（建议稿）',
+  toc:'审批卡 · 建议',
+  lead:'审批卡直接展示将要执行的命令和影响，支持翻看队列里的每一项。处理完成后，在聊天记录里留下回执。',
+  notes:[
+    ['good','命令原文直接给出来，用户知道同意的是什么。'],
+    ['good','「第 1 / 2 个」可翻看，不再有一张看不见的队列。'],
+    ['good','按钮写清一次性操作（允许一次）。'],
+    ['good','下方聊天记录保留回执：已允许 · 运行 npm test。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('帮我把这个测试偶尔失败的问题修一下')}
+      <div class="msg-col"><div class="row-left"><div class="bub-ai"><p>我改好了两处断言，需要运行测试命令确认一下。</p></div></div>${quickRow()}</div>
+      ${receipt({tone:'ok', icon:'✓', q:'运行测试命令', a:'已允许 · npm test -- --runInBand', act:'查看输出'})}`;
+    return phone({
+      chat,
+      bottom: composer({
+        dock:`<div class="dock anno good" data-n="✓">${approvalProposedCard()}</div>`
+      })
+    });
+  }
+});
+
+STORIES.push({
+  id:'connect-now', group:'输入区待处理', badge:'now', title:'连接卡 · 待处理（现状）',
+  toc:'连接卡 · 待处理',
+  lead:'需要用户连接应用或手工完成一步时出现这张卡。现状是把它作为消息列表里独立的一项，固定在聊天最底部。',
+  notes:[
+    ['bad','位置错：它不在输入区顶部，而是和消息并列的列表项；不像消息也不像控件。'],
+    ['bad','正文里的「可选方案 1. 2.」只是 Markdown 文字，真正能点的按钮在下面卡片里。'],
+    ['bad','上方有连接卡时，输入区的决策卡会被代码整张隐藏，两边互相顶掉。'],
+    ['bad','要求用户在聊天里明文粘贴客户端 ID 和密钥，凭据不该走聊天明文。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('帮我把这份报销单存到 Google Drive，然后列一下里面的文件')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai rich">
+          ${taskBadge('amber','!','待处理','Configure Google Drive MCP')}
+          <p>要访问你的 Google Drive，需要先在 Google Cloud 创建一个 OAuth 客户端。请把「客户端 ID」和「客户端密钥」发我。</p>
+          <p class="anno bad" data-n="2">可选方案：<br/>1. 我现在贴给你<br/>2. 我找不到客户端密钥了，帮我重新说下怎么找</p>
+        </div></div>
+        <div class="row-left anno bad" data-n="1">${connectPendingCard()}</div>
+      </div>`;
+    return phone({chat, bottom: composer()});
+  }
+});
+
+STORIES.push({
+  id:'connect-collapsed', group:'输入区待处理', badge:'now', title:'连接卡 · 点了「先不用」之后（现状）',
+  toc:'连接卡 · 已跳过（截图）',
+  lead:'这一屏按你发的截图复刻：点「先不用」后，连接卡原地缩成「圆点 + 已跳过这一步」，而上面的任务气泡仍挂着「待处理」。',
+  notes:[
+    ['bad','卡片只剩圆点和一句话：看不出它是消息、提示还是按钮，也没有主语「配置 Google Drive」。'],
+    ['bad','没有恢复入口：无法重新打开或重试。'],
+    ['bad','上方气泡还写「待处理」，下面说「已跳过这一步」，同一件事两个状态。'],
+    ['bad','正文选项和卡片按钮混在一起，点完也没有「处理中」的过渡，直接缩小，像出了故障。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('帮我把这份报销单存到 Google Drive')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai rich">
+          ${qstrip('Configure Google Drive MCP')}
+          ${taskBadge('amber','!','待处理','Configure Google Drive MCP','anno bad','3')}
+          <p>我复查了一下，云端硬盘还是没连上，因为创建好的两串凭据还没到我这边。请把 Google Cloud 里刚创建的「客户端 ID」和「客户端密钥」直接粘贴发我。</p>
+          <p>可选方案：<br/>1. 我现在贴给你<br/>2. 我找不到客户端密钥了，帮我重新说下怎么找</p>
+          <p>（若暂不方便回复，默认按「用户直接粘贴客户端 ID 与客户端密钥」继续）</p>
+        </div></div>
+        <div class="row-left anno bad" data-n="1">${connectCancelledCard()}</div>
+      </div>`;
+    return phone({chat, bottom: composer()});
+  }
+});
+
+STORIES.push({
+  id:'connect-proposed', group:'输入区待处理', badge:'good', title:'连接卡 · 待处理（建议稿）',
+  toc:'连接卡 · 建议待处理',
+  lead:'把等待用户处理的连接任务挪到输入区顶部，和决策卡共用同一种外壳。写清要做什么、怎么完成、跳过会怎样。',
+  notes:[
+    ['good','挂在输入区顶部：有主按钮「去配置」，次按钮「先不用」，与决策卡一致。'],
+    ['good','告知用户「跳过会怎样、之后还能再打开」，降低犹豫。'],
+    ['good','凭据建议走配置页或受控表单，不再让用户往聊天里粘贴密钥。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('帮我把这份报销单存到 Google Drive')}
+      <div class="msg-col">
+        <div class="row-left"><div class="bub-ai rich">
+          <p>要访问你的 Google Drive，需要先完成一步配置。配置好我就能继续。</p>
+        </div></div>
+        ${quickRow()}
+      </div>`;
+    const dock = `<div class="dock anno good" data-n="✓"><div class="dcard">
+      <div class="dcard-head">
+        <div class="dcard-title"><span class="dot accent"></span>需要你帮忙 <span class="sub">· 配置 Google Drive</span></div>
+        <span class="dcard-later">稍后</span>
+      </div>
+      <div class="dcard-q">用来把报销单存进云端硬盘并列出文件。</div>
+      <div class="opt"><span class="obadge">1</span><span>点「去配置」打开配置页，填写客户端 ID 和密钥后自动回来。</span></div>
+      <div class="dinput ph"><span class="grow">跳过的话这一步不会完成，之后可以再点开。</span></div>
+      <div class="connect-btns"><div class="btn primary">去配置</div><div class="btn secondary">先不用</div></div>
+    </div></div>`;
+    return phone({chat, bottom: composer({dock})});
+  }
+});
+
+/* ---------- 处理后回执 ---------- */
+STORIES.push({
+  id:'receipts', group:'处理后的记录', badge:'good', title:'处理后的记录 · 全部类型（建议稿）',
+  toc:'处理后的回执 · 全部',
+  lead:'无论选择、跳过、超时还是失败，处理完都从输入区消失，并在聊天流里留下同样形状的一行回执：图标 + 原问题（灰）+ 结果（亮）+ 可选恢复动作。',
+  notes:[
+    ['good','每条回执都有主语和结果文字，不靠颜色和圆点猜。'],
+    ['good','跳过、超时、失败都带恢复动作，用户随时能继续。'],
+    ['good','回执留在聊天记录里，不占输入区；输入区只放「现在要你处理的事」。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${receipt({tone:'ok', icon:'✓', q:'配置 Google Drive', a:'已连上（mingrui@example.com）', act:'查看文件'})}
+      ${receipt({tone:'muted', icon:'⊘', q:'配置 Google Drive', a:'已跳过 · 这一步没有执行', act:'重新打开'})}
+      ${receipt({tone:'warn', icon:'!', q:'连上 Google Drive', a:'已超时，未完成', act:'重新发起'})}
+      ${receipt({tone:'bad', icon:'✕', q:'配置 Google Drive', a:'没办成：授权被拒绝', act:'重试'})}
+      ${receipt({tone:'ok', icon:'✓', q:'这两家你更想订哪一家？', a:'B · 商场里的粤式茶点（可以订包间）', act:'查看任务'})}
+      ${receipt({tone:'muted', icon:'—', q:'需要靠窗的位置吗？', a:'未回答 · 已按默认继续'})}`;
+    return phone({chat, bottom: composer()});
+  }
+});
+
+/* ---------- 输入区 ---------- */
+STORIES.push({
+  id:'composer', group:'输入区', badge:'now', title:'输入胶囊 · 文字与附件',
+  toc:'输入胶囊 · 文字/附件',
+  lead:'输入框左侧加号展开相机、相册、文件；已选附件以胶囊显示在输入框上方，可预览或移除；有内容时右侧出现发送键。',
+  notes:[
+    ['good','加号展开时旋转 45°，状态清楚。'],
+    ['good','附件胶囊可以预览也可以移除，不打断正文输入。'],
+    ['plain','发送中发送键变成半透明禁用，没有停止。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      <div class="msg-col"><div class="row-left"><div class="bub-ai"><p>餐补标准是多少？我按这个帮你算。</p></div></div>${quickRow()}</div>`;
+    const media = `<div class="cchips">
+      <span class="cchip"><span class="tag">图片</span><b>餐补标准.png</b>${ic('x')}</span>
+      <span class="cchip"><span class="tag pdf">文件</span><b>报销制度.pdf</b>${ic('x')}</span>
+    </div>`;
+    return phone({chat, bottom: composer({media, text:'按这个标准帮我算一下这周的餐补', send:true})});
+  }
+});
+
+STORIES.push({
+  id:'voice', group:'输入区', badge:'now', title:'输入胶囊 · 语音与加号抽屉',
+  toc:'输入胶囊 · 语音/抽屉',
+  lead:'点麦克风切到按住说话；按住后屏幕底部升起录音浮层，上滑可取消。加号抽屉提供拍照、相册、文件。',
+  notes:[
+    ['good','按住说话、上滑取消有即时浮层反馈，松手后显示「正在转写…」。'],
+    ['good','识别结果不会自动发送，先落到输入框，用户可修改。'],
+  ],
+  render(){
+    const chat = `
+      ${tdiv('今天 16:12')}
+      ${userBubble('帮我订周五晚上的餐厅')}
+      <div class="msg-col"><div class="row-left"><div class="bub-ai"><p>好，几个人？想吃什么口味？</p></div></div>${quickRow()}</div>`;
+    const drawer = `<div class="plus-drawer">
+      <div class="plus-tile">${ic('camera')}拍照</div>
+      <div class="plus-tile">${ic('image')}相册</div>
+      <div class="plus-tile">${ic('folder')}文件</div>
+    </div>`;
+    const voice = `<div class="composer">
+      <div class="cbtn">${ic('plus')}</div>
+      <div class="voice-pill">松开 发送 · 上滑 取消</div>
+      <div class="cbtn">${ic('keyboard')}</div>
+    </div>`;
+    return phone({chat, bottom: drawer + voice});
+  }
+});
+
+/* ============================================================
+   Renderer
+   ============================================================ */
+const navEl = document.getElementById('nav');
+const canvasEl = document.getElementById('canvas');
+const notesEl = document.getElementById('notes');
+const titleEl = document.getElementById('pageTitle');
+let currentId = 'all';
+
+const GROUPS = [];
+STORIES.forEach(s => {
+  let g = GROUPS.find(x => x.name === s.group);
+  if (!g) { g = {name:s.group, items:[]}; GROUPS.push(g); }
+  g.items.push(s);
+});
+
+function renderNav() {
+  navEl.innerHTML = GROUPS.map(g => `
+    <div class="nav-group">${g.name}</div>
+    ${g.items.map(s => `
+      <div class="nav-item ${s.id === currentId ? 'active' : ''}" data-id="${s.id}">
+        <span class="t">${s.toc || s.title}</span>
+        <span class="pill ${s.badge === 'good' ? 'good' : 'now'}">${s.badge === 'good' ? '建议' : '现状'}</span>
+      </div>`).join('')}
+  `).join('');
+  navEl.querySelectorAll('.nav-item').forEach(el => {
+    el.addEventListener('click', () => selectStory(el.dataset.id));
+  });
+}
+
+function renderNotes(s) {
+  const isGood = s.badge === 'good';
+  const badgeText = isGood ? '建议稿' : '现状';
+  const badgeCls = isGood ? 'good' : 'now';
+  const items = (s.notes || []).map(([tone, text], i) => {
+    let num, cls;
+    if (isGood || tone === 'good') { num = '✓'; cls = 'good'; }
+    else if (tone === 'bad') { num = String(i + 1); cls = 'bad'; }
+    else { num = '·'; cls = 'plain'; }
+    return `<li><span class="num ${cls}">${num}</span><span>${text}</span></li>`;
+  }).join('');
+  notesEl.innerHTML = `
+    <h2>${s.title} <span class="pill ${badgeCls}">${badgeText}</span></h2>
+    <p class="lead">${s.lead}</p>
+    <div class="sec">看点</div>
+    <ul class="note-list">${items}</ul>
+    <div class="meta">
+      <span class="meta-chip">390px 手机视口</span>
+      <span class="meta-chip">深色主题</span>
+      <span class="meta-chip">${isGood ? '未实现的建议' : '按现有代码还原'}</span>
+    </div>`;
+}
+
+function selectStory(id) {
+  const s = STORIES.find(x => x.id === id) || STORIES[0];
+  currentId = s.id;
+  canvasEl.innerHTML = s.render();
+  renderNotes(s);
+  titleEl.textContent = s.title;
+  renderNav();
+  try { history.replaceState(null, '', '#' + s.id); } catch (e) {}
+  window.scrollTo({top:0, behavior:'auto'});
+}
+
+document.getElementById('annoToggle').addEventListener('change', (e) => {
+  document.body.classList.toggle('show-anno', e.target.checked);
+});
+
+const initialId = (location.hash || '').replace(/^#/, '');
+selectStory(STORIES.some(x => x.id === initialId) ? initialId : 'all');
+window.addEventListener('hashchange', () => {
+  const id = (location.hash || '').replace(/^#/, '');
+  if (id && id !== currentId && STORIES.some(x => x.id === id)) selectStory(id);
+});
+</script>
+</body>
+</html>
