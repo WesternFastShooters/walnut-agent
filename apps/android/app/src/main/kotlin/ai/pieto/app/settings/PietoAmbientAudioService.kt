@@ -65,6 +65,8 @@ import java.net.URL
 class PietoAmbientAudioService : Service() {
     companion object {
         private const val TAG = "PietoAmbientAudio"
+        private const val INPUT_LEVEL_MIN_RMS = 0.0005f
+        private const val INPUT_LEVEL_MAX_RMS = 0.02f
         private const val NOTIFICATION_ID = 8789
         private const val CUE_NOTIFICATION_ID = 8790
         private const val RESUME_NOTIFICATION_ID = 8791
@@ -455,8 +457,16 @@ class PietoAmbientAudioService : Service() {
     }
 
     private fun updateInputLevel(frame: FloatArray) {
-        val target = (MicAudioCapture.computeRms(frame) * 8f).coerceIn(0f, 1f)
-        val decayed = maxOf(target, smoothedInputLevel * 0.82f)
+        val rms = MicAudioCapture.computeRms(frame)
+        // 环境录音的 RMS 很小（安静约 0.0003，正常说话约 0.001~0.03）。
+        // 用对数映射把这段范围拉伸到 0..1，方块才会随人声明显起伏。
+        val target = if (rms <= INPUT_LEVEL_MIN_RMS) {
+            0f
+        } else {
+            (kotlin.math.ln(rms / INPUT_LEVEL_MIN_RMS) / kotlin.math.ln(INPUT_LEVEL_MAX_RMS / INPUT_LEVEL_MIN_RMS))
+                .coerceIn(0f, 1f)
+        }
+        val decayed = maxOf(target, smoothedInputLevel * 0.80f)
         val next = if (decayed < 0.01f) 0f else decayed
         smoothedInputLevel = next
         if (kotlin.math.abs(next - _inputLevel.value) >= 0.01f || (next == 0f && _inputLevel.value != 0f)) {
