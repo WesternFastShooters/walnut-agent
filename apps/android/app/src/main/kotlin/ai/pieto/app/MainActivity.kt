@@ -25,6 +25,7 @@ import ai.pieto.app.ui.model.QuoteRef
 import ai.pieto.app.ui.model.previewText
 import ai.pieto.app.ui.model.resolveAiPlainTaskMenuEntry
 import ai.pieto.app.ui.model.rememberPietoUiState
+import ai.pieto.app.ui.settings.PhoneControlReauthOverlay
 import ai.pieto.app.ui.settings.QuickSetupOnboardingOverlay
 import ai.pieto.app.ui.settings.SubpageHost
 import ai.pieto.app.ui.theme.LocalPietoColors
@@ -153,6 +154,7 @@ fun PietoApp(
     onThemeDarkChanged: (Boolean) -> Unit = {},
 ) {
     val state = rememberPietoUiState()
+    var phoneControlPromptSkipped by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val focusManager = LocalFocusManager.current
@@ -455,6 +457,18 @@ fun PietoApp(
                 exit = fadeOut(tween(180)),
             ) {
                 QuickSetupOnboardingOverlay(state = state)
+            }
+
+            // 5.2 二次进入时的无障碍重新授权引导（应用更新后系统会关闭无障碍授权）
+            AnimatedVisibility(
+                visible = state.onboardingCompleted && state.crossAppEnabled && !phoneControlPromptSkipped,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(180)),
+            ) {
+                PhoneControlReauthOverlay(
+                    state = state,
+                    onSkip = { phoneControlPromptSkipped = true },
+                )
             }
 
             // 5.5 Usage & Balance Half-Screen Sheet

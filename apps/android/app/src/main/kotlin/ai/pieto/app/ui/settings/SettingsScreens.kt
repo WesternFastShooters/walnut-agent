@@ -1488,6 +1488,104 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
     }
 }
 
+/**
+ * 二次进入时的无障碍授权引导：
+ * 首次「快速启用」完成后，应用更新/重装会丢失系统无障碍授权。
+ * 只要「允许操作手机」处于开启状态且系统里未启用无障碍服务，就显示这一项授权提示。
+ * 授权后返回自动消失；本次也可跳过进入应用。
+ */
+@Composable
+fun PhoneControlReauthOverlay(state: PietoUiState, onSkip: () -> Unit) {
+    val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var granted by remember { mutableStateOf(PhoneA11yService.isEnabled(context)) }
+
+    fun refresh() {
+        granted = PhoneA11yService.isEnabled(context)
+        state.phoneControlReady = PhoneA11yService.isConnected()
+    }
+
+    LaunchedEffect(Unit) { refresh() }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refresh()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (granted) return
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = s.crossAppToggleTitle,
+                color = c.textPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = s.phoneReauthHint,
+                color = c.textSecondary,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+            )
+        }
+
+        OnboardingStepCard(
+            stepNum = "4",
+            title = s.onboardStep4Title,
+            desc = s.crossAppNeedAuthBody,
+            done = false,
+            enableLabel = s.onboardGoEnable,
+            enabledLabel = s.onboardEnabled,
+            autoHint = s.onboardAutoEffective,
+            onEnable = {
+                val opened = openSystemSettingsIntent(
+                    context,
+                    Settings.ACTION_ACCESSIBILITY_SETTINGS,
+                    Settings.ACTION_SETTINGS,
+                )
+                if (!opened) state.showToast(s.crossAppOpenA11yFailed)
+            },
+        )
+
+        Spacer(Modifier.height(6.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(c.surfaceCard)
+                .border(1.dp, c.hairlineStrong, RoundedCornerShape(18.dp))
+                .clickable { onSkip() }
+                .padding(vertical = 15.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = s.onboardSkipEnter,
+                color = c.textPrimary,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
 @Composable
 private fun OnboardingStepCard(
     stepNum: String,

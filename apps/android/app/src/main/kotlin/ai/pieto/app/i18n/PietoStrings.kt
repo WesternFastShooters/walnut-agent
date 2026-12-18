@@ -153,6 +153,7 @@ interface PietoStrings {
     val onboardAutoEffective: String
     val onboardFinishAllReady: String
     val onboardSkipEnter: String
+    val phoneReauthHint: String
     // Appearance
     val sectionLanguage: String
     val langFollowSystem: String
@@ -800,6 +801,7 @@ interface PietoStrings {
             override val onboardAutoEffective = "返回后自动生效"
             override val onboardFinishAllReady = "全部就绪，开始使用"
             override val onboardSkipEnter = "暂跳过，进入应用"
+            override val phoneReauthHint = "应用更新后系统会关闭无障碍授权，重新开启一次即可。"
             override val sectionLanguage = "语言"
             override val langFollowSystem = "跟随系统"
             override val langZhHans = "简体中文"
@@ -1384,6 +1386,7 @@ interface PietoStrings {
             override val onboardAutoEffective = "返回後自動生效"
             override val onboardFinishAllReady = "全部就緒，開始使用"
             override val onboardSkipEnter = "暫跳過，進入應用"
+            override val phoneReauthHint = "應用更新後系統會關閉無障礙授權，重新開啟一次即可。"
             override val sectionLanguage = "語言"
             override val langFollowSystem = "跟隨系統"
             override val langZhHans = "简体中文"
@@ -1968,6 +1971,7 @@ interface PietoStrings {
             override val onboardAutoEffective = "Auto-updates when you return"
             override val onboardFinishAllReady = "All Ready — Get Started"
             override val onboardSkipEnter = "Skip for Now"
+            override val phoneReauthHint = "System resets Accessibility access after app updates; enable it once to continue."
             override val sectionLanguage = "Language"
             override val langFollowSystem = "Follow System"
             override val langZhHans = "简体中文"
