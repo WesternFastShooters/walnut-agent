@@ -232,29 +232,25 @@ class PietoApiClientContractTest {
     }
 
     @Test
-    fun fetchBootstrapParsesRunningChannelsArray() = runBlocking {
-        val bootJson = """
+    fun fetchChannelsParsesRunningChannelsArray() = runBlocking {
+        val channelsJson = """
             {
-              "runtime":{"mode":"deepseek","configured":true,"provider":"deepseek-official","model":"deepseek-chat"},
               "channels":[{"id":"everything","name":"Everything","description":"","isRoot":true}],
-              "messagesByChannel":{"everything":[]},
-              "tasks":[],
-              "summaries":[],
-              "approvals":[],
               "runningChannels":["everything","work"]
             }
         """.trimIndent()
         val (server, awaitRecorded) = startHttpServer(
-            bodyBytes = bootJson.toByteArray(Charsets.UTF_8),
+            bodyBytes = channelsJson.toByteArray(Charsets.UTF_8),
         )
         try {
             val client = PietoApiClient(
                 baseUrl = "http://127.0.0.1:${server.localPort}",
                 tokenProvider = { "tok" },
             )
-            val payload = client.fetchBootstrap()
+            val payload = client.fetchChannels()
             awaitRecorded()
             assertEquals(listOf("everything", "work"), payload.runningChannels)
+            assertEquals(1, payload.channels.size)
         } finally {
             server.close()
         }

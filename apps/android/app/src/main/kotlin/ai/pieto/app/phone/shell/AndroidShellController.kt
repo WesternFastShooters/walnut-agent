@@ -76,20 +76,20 @@ class AndroidShellController(private val context: Context) {
     fun startAdbPairing(): Map<String, Any?> {
         hub.writeUsbScript()
         if (hub.isConnected()) return linkedMapOf("ok" to true, "reason" to "后台助手已连接")
-        if (hub.tryBindShizuku()) return linkedMapOf("ok" to true, "reason" to "已通过 Shizuku 连接后台助手")
+        if (hub.tryBindShizuku()) return linkedMapOf("ok" to true, "reason" to "手机操作助手已连接")
         return linkedMapOf(
             "ok" to false,
-            "reason" to "请用电脑执行一键启动命令：${hub.usbCommand()}",
+            "reason" to "手机操作助手需要用户按提示完成授权",
         )
     }
 
     fun connect(): Map<String, Any?> {
         hub.writeUsbScript()
         if (hub.isConnected()) return linkedMapOf("ok" to true, "reason" to "后台助手已连接")
-        if (hub.tryBindShizuku()) return linkedMapOf("ok" to true, "reason" to "已连接 Shizuku 后台助手")
+        if (hub.tryBindShizuku()) return linkedMapOf("ok" to true, "reason" to "手机操作助手已连接")
         return linkedMapOf(
             "ok" to false,
-            "reason" to "后台助手未运行，请在电脑执行：${hub.usbCommand()}",
+            "reason" to "手机操作助手还没准备好，需要用户按提示完成授权",
         )
     }
 

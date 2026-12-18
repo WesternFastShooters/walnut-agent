@@ -2,16 +2,22 @@ package ai.pieto.app.ui.model
 
 import ai.pieto.app.data.BalanceResult
 import ai.pieto.app.data.BalanceStatus
-import ai.pieto.app.data.BootstrapPayload
 import ai.pieto.app.data.DeepSeekBalance
 import ai.pieto.app.data.DeepSeekBalanceClient
+import ai.pieto.app.data.ChannelMessagesPage
+import ai.pieto.app.data.ChannelsPayload
 import ai.pieto.app.data.MessageSegmentDto
+import ai.pieto.app.data.RuntimeInfo
+import ai.pieto.app.data.SummariesPage
+import ai.pieto.app.data.TasksPage
 import ai.pieto.app.data.PietoApiClient
 import ai.pieto.app.data.PietoApiException
 import ai.pieto.app.data.ServerAmbientStatusDto
 import ai.pieto.app.data.ServerApprovalDto
 import ai.pieto.app.data.ServerChannelDto
+import ai.pieto.app.data.ServerConnectCardDto
 import ai.pieto.app.data.ServerMessageDto
+import ai.pieto.app.data.ServerScheduleDto
 import ai.pieto.app.data.ServerSummaryDto
 import ai.pieto.app.data.ServerTaskDto
 import ai.pieto.app.i18n.PietoStrings
@@ -35,6 +41,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.ConnectException
 import java.net.SocketTimeoutException
+
+data class BootstrapPayload(
+    val mode: String,
+    val configured: Boolean = true,
+    val provider: String,
+    val model: String,
+    val channels: List<ServerChannelDto>,
+    val messages: List<ServerMessageDto>,
+    val tasks: List<ServerTaskDto>,
+    val schedules: List<ServerScheduleDto> = emptyList(),
+    val summaries: List<ServerSummaryDto>,
+    val approvals: List<ServerApprovalDto> = emptyList(),
+    val pendingConnects: List<ServerConnectCardDto> = emptyList(),
+    val runningChannels: List<String> = emptyList(),
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PietoUiStateTest {
@@ -89,7 +110,53 @@ class PietoUiStateTest {
         var sseOnDisconnected: (() -> Unit)? = null
         var sseOnEvent: ((String, JSONObject) -> Unit)? = null
 
-        override suspend fun fetchBootstrap(): BootstrapPayload = bootstrapHandler()
+        override suspend fun fetchRuntime(): RuntimeInfo {
+            val b = bootstrapHandler()
+            return RuntimeInfo(b.mode, b.configured, b.provider, b.model)
+        }
+
+        override suspend fun fetchChannels(): ChannelsPayload {
+            val b = bootstrapHandler()
+            return ChannelsPayload(b.channels, b.runningChannels)
+        }
+
+        override suspend fun fetchChannelMessagesPage(
+            channelId: String,
+            beforeId: Long?,
+            limit: Int,
+        ): ChannelMessagesPage {
+            val b = bootstrapHandler()
+            val filtered = b.messages
+                .filter { it.channelId == channelId && (beforeId == null || it.id < beforeId) }
+                .sortedBy { it.id }
+                .takeLast(limit.coerceIn(1, 100))
+            return ChannelMessagesPage(filtered, false)
+        }
+
+        override suspend fun fetchTasks(
+            channelId: String?,
+            limit: Int,
+            cursor: String?,
+            statuses: List<String>,
+        ): TasksPage {
+            val b = bootstrapHandler()
+            return TasksPage(b.tasks, attentionCount = 0, nextCursor = null)
+        }
+
+        override suspend fun fetchSummaries(channelId: String?, limit: Int, cursor: String?): SummariesPage {
+            val b = bootstrapHandler()
+            return SummariesPage(b.summaries, nextCursor = null)
+        }
+
+        override suspend fun fetchSchedules(): List<ServerScheduleDto> {
+            val b = bootstrapHandler()
+            return b.schedules
+        }
+
+        override suspend fun fetchPendingConnects(): List<ServerConnectCardDto> {
+            val b = bootstrapHandler()
+            return b.pendingConnects
+        }
 
         override suspend fun fetchAmbientStatus(): ServerAmbientStatusDto = ambientStatusHandler()
 
@@ -188,7 +255,6 @@ class PietoUiStateTest {
             summaryDebounceMs = summaryDebounceMs,
             balanceClient = balanceClient,
             clockMs = clockMs,
-            cacheIoDispatcher = dispatcher,
         )
         state.currentStrings = PietoStrings.ZH_HANS
         return state to api
@@ -1199,102 +1265,90 @@ class PietoUiStateTest {
         assertEquals("Everything", state.channels[0].name)
     }
 
-    private fun sampleBootstrapJson(messageIds: List<Long>): JSONObject {
-        val messages = JSONArray()
-        for (id in messageIds) {
-            messages.put(
-                JSONObject()
-                    .put("id", id)
-                    .put("channelId", "everything")
-                    .put("role", "user")
-                    .put("content", "缓存消息$id")
-                    .put("createdAt", 1000L + id),
-            )
-        }
-        return JSONObject()
-            .put("runtime", JSONObject().put("mode", "deepseek").put("configured", true))
-            .put(
-                "channels",
-                JSONArray().put(
-                    JSONObject().put("id", "everything").put("name", "Everything").put("description", "").put("isRoot", true),
-                ),
-            )
-            .put("messagesByChannel", JSONObject().put("everything", messages))
-            .put("tasks", JSONArray())
-            .put("schedules", JSONArray())
-            .put("summaries", JSONArray())
-            .put("approvals", JSONArray())
-            .put("pendingConnects", JSONArray())
-            .put("runningChannels", JSONArray())
-    }
 
     @Test
-    fun cachedSnapshotShowsHistoryWhileEngineStillStarting() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val (state, api) = createState(this, dispatcher, retryCount = 3, retryDelayMs = 60_000L)
-        state.bootstrapCacheLoader = { sampleBootstrapJson(listOf(1L, 2L)) }
-        api.bootstrapHandler = { throw ConnectException("starting") }
+    fun userActionConnectCardParsesFieldsAndUpdatesAcrossBootstrapAndSseEvents() = runTest {
+        // DTO parsing: user-action fields are kept; missing kind defaults to oauth
+        val parsedLegacy = PietoApiClient.parseConnectCard(
+            JSONObject().put("id", "conn-legacy").put("appId", "canva").put("appName", "Canva").put("status", "pending"),
+        )
+        assertEquals("oauth", parsedLegacy.kind)
 
-        state.startBackendSync()
-        runCurrent()
+        val parsedUserAction = PietoApiClient.parseConnectCard(
+            JSONObject()
+                .put("id", "conn-1").put("kind", "user-action").put("appId", "google-drive").put("appName", "Google Drive")
+                .put("title", "需要你帮忙配一下 Google Drive")
+                .put("purpose", "用来查看你的云盘文件")
+                .put("instruction", "1. 打开 Google Cloud 控制台\n2. 创建 OAuth 客户端")
+                .put("actionLabel", "去配置")
+                .put("url", "https://console.cloud.google.com/apis/credentials")
+                .put("status", "pending"),
+        )
+        assertEquals("user-action", parsedUserAction.kind)
+        assertEquals("需要你帮忙配一下 Google Drive", parsedUserAction.title)
+        assertEquals("用来查看你的云盘文件", parsedUserAction.purpose)
+        assertEquals("1. 打开 Google Cloud 控制台\n2. 创建 OAuth 客户端", parsedUserAction.instruction)
+        assertEquals("去配置", parsedUserAction.actionLabel)
 
-        assertEquals(EngineState.Starting, state.engineState)
-        assertEquals(listOf(1L, 2L), state.messages.map { it.id })
-        assertEquals("缓存消息2", (state.messages.last() as ChatMessage.User).text)
-    }
-
-    @Test
-    fun freshBootstrapDropsStaleCachedMessagesAndSseUpdatesCache() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val (state, api) = createState(this, dispatcher)
-        state.bootstrapCacheLoader = { sampleBootstrapJson(listOf(1L, 2L)) }
-        val writes = mutableListOf<String>()
-        state.bootstrapCacheWriter = { writes.add(it) }
-        val bootstrapGate = CompletableDeferred<BootstrapPayload>()
-        api.bootstrapHandler = { bootstrapGate.await() }
-        state.startBackendSync()
-        runCurrent()
-        assertEquals(listOf(1L, 2L), state.messages.map { it.id })
-
-        api.lastBootstrapResponse = sampleBootstrapJson(listOf(2L, 3L))
-        bootstrapGate.complete(
+        api.bootstrapHandler = {
             BootstrapPayload(
                 mode = "deepseek",
                 configured = true,
                 provider = "deepseek-official",
                 model = "deepseek-chat",
                 channels = listOf(ServerChannelDto("everything", "Everything", "", isRoot = true)),
-                messages = listOf(
-                    ServerMessageDto(2L, "everything", "user", "服务器消息2", 1002L),
-                    ServerMessageDto(3L, "everything", "user", "服务器消息3", 1003L),
-                ),
+                messages = emptyList(),
                 tasks = emptyList(),
                 summaries = emptyList(),
-            ),
-        )
+                pendingConnects = listOf(
+                    ServerConnectCardDto(
+                        id = "conn-1",
+                        kind = "user-action",
+                        channelId = "everything",
+                        appId = "google-drive",
+                        appName = "Google Drive",
+                        title = "需要你帮忙配一下 Google Drive",
+                        purpose = "用来查看你的云盘文件",
+                        instruction = "1. 打开 Google Cloud 控制台\n2. 创建 OAuth 客户端",
+                        actionLabel = "去配置",
+                        url = "https://console.cloud.google.com/apis/credentials",
+                        status = "pending",
+                    ),
+                ),
+            )
+        }
+        state.startBackendSync()
         runCurrent()
-        assertEquals(listOf(2L, 3L), state.messages.map { it.id })
 
+        assertEquals(1, state.connectCards.size)
+        val bootCard = state.connectCards[0]
+        assertEquals("user-action", bootCard.kind)
+        assertEquals("需要你帮忙配一下 Google Drive", bootCard.title)
+        assertEquals("用来查看你的云盘文件", bootCard.purpose)
+        assertEquals("1. 打开 Google Cloud 控制台\n2. 创建 OAuth 客户端", bootCard.instruction)
+        assertEquals("去配置", bootCard.actionLabel)
+
+        // SSE resolved event keeps user-action fields and flips status to connected
         api.sseOnEvent?.invoke(
-            "message.created",
+            "connect.resolved",
             JSONObject().put(
-                "message",
+                "card",
                 JSONObject()
-                    .put("id", 4L)
-                    .put("channelId", "everything")
-                    .put("role", "user")
-                    .put("content", "新消息")
-                    .put("createdAt", 1004L),
+                    .put("id", "conn-1").put("kind", "user-action").put("appId", "google-drive").put("appName", "Google Drive")
+                    .put("title", "需要你帮忙配一下 Google Drive")
+                    .put("purpose", "用来查看你的云盘文件")
+                    .put("instruction", "1. 打开 Google Cloud 控制台\n2. 创建 OAuth 客户端")
+                    .put("actionLabel", "去配置")
+                    .put("url", "https://console.cloud.google.com/apis/credentials")
+                    .put("status", "connected"),
             ),
         )
         runCurrent()
-        advanceTimeBy(700L)
-        runCurrent()
-
-        assertTrue(writes.isNotEmpty())
-        val persisted = JSONObject(writes.last())
-        val arr = persisted.getJSONObject("messagesByChannel").getJSONArray("everything")
-        val ids = (0 until arr.length()).map { arr.getJSONObject(it).getLong("id") }
-        assertEquals(listOf(2L, 3L, 4L), ids)
+        assertEquals(1, state.connectCards.size)
+        assertEquals("connected", state.connectCards[0].status)
+        assertEquals("user-action", state.connectCards[0].kind)
+        assertEquals("1. 打开 Google Cloud 控制台\n2. 创建 OAuth 客户端", state.connectCards[0].instruction)
     }
 }

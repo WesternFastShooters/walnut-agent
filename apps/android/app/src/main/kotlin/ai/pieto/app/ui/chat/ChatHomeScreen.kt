@@ -120,11 +120,14 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -182,6 +185,9 @@ fun ChatHomeScreen(
     var isVoiceInputMode by rememberSaveable { mutableStateOf(false) }
     var isVoiceHoldPressed by remember { mutableStateOf(false) }
     var isVoiceCancelZone by remember { mutableStateOf(false) }
+    var voiceOverlayBounds by remember { mutableStateOf<Rect?>(null) }
+    var voiceHoldBoxCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
 
     DisposableEffect(voiceInput) {
         onDispose { voiceInput.release() }
@@ -484,8 +490,8 @@ fun ChatHomeScreen(
         state.expandedTask == null &&
         !isVoiceHoldPressed
 
-    val swipeOpenModifier = if (canSwipeOpenDrawer) {
-        Modifier.pointerInput(Unit) {
+    val canSwipeOpenDrawerState = androidx.compose.runtime.rememberUpdatedState(canSwipeOpenDrawer)
+    val swipeOpenModifier = Modifier.pointerInput(Unit) {
             val triggerDistancePx = with(density) { 48.dp.toPx() }
             val touchSlop = viewConfiguration.touchSlop
             awaitEachGesture {
@@ -493,6 +499,14 @@ fun ChatHomeScreen(
                     requireUnconsumed = false,
                     pass = PointerEventPass.Initial,
                 )
+                if (!canSwipeOpenDrawerState.value) {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                    }
+                    return@awaitEachGesture
+                }
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     if (event.changes.count { it.pressed } > 1) break
@@ -518,9 +532,6 @@ fun ChatHomeScreen(
                 }
             }
         }
-    } else {
-        Modifier
-    }
 
     // 选取文字模式下，点按气泡以外的任意位置都会退出选取状态，让气泡恢复成普通气泡和长按菜单
     val hasSelectText = state.selectTextMsg != null
@@ -550,8 +561,9 @@ fun ChatHomeScreen(
             when (tab) {
                 HomeTab.Chat -> {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        val activeCue = state.latestAmbientCue
-                        if (state.engineState != EngineState.Ready || activeCue != null) {
+                        val showStartupLoading =
+                            state.engineState == EngineState.Starting && visibleMsgs.isEmpty()
+                        if (state.engineState != EngineState.Ready && !showStartupLoading) {
                             Column(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
@@ -633,39 +645,13 @@ fun ChatHomeScreen(
                                     }
                                     EngineState.Ready -> Unit
                                 }
-                                if (activeCue != null) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(c.surfaceElevated)
-                                            .border(1.dp, c.accent.primary.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                                            .clickable { state.dismissAmbientCue() }
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Text(
-                                            text = activeCue.headline,
-                                            color = c.accent.primary,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (activeCue.detail != activeCue.headline) {
-                                            Text(
-                                                text = activeCue.detail,
-                                                color = c.textPrimary,
-                                                fontSize = 13.sp,
-                                                maxLines = 3,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
                             }
                         }
-                        if (visibleMsgs.isEmpty()) {
+                        if (showStartupLoading) {
+                            EngineStartupLoading(
+                                bottomPadding = if (state.plusDrawerOpen) 220.dp else 128.dp,
+                            )
+                        } else if (visibleMsgs.isEmpty()) {
                             ChatEmptyState(
                                 isRoot = state.currentChannel.isRoot,
                                 channelName = state.currentChannel.name,
@@ -688,7 +674,11 @@ fun ChatHomeScreen(
                                     start = 14.dp,
                                     end = 14.dp,
                                     top = 114.dp,
-                                    bottom = if (state.plusDrawerOpen) 220.dp else 120.dp,
+                                    bottom = if (state.plusDrawerOpen) {
+                                        220.dp
+                                    } else {
+                                        maxOf(120.dp, with(density) { bottomOverlayHeightPx.toDp() } + 12.dp)
+                                    },
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
                             ) {
@@ -1007,7 +997,7 @@ fun ChatHomeScreen(
                 todoRunning = state.runningTaskCount > 0,
                 onSelect = {
                     dismissKeyboard()
-                    state.activeHomeTab = it
+                    state.selectHomeTab(it)
                     state.plusDrawerOpen = false
                 },
             )
@@ -1019,6 +1009,7 @@ fun ChatHomeScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .onSizeChanged { bottomOverlayHeightPx = it.height }
                     .background(
                         Brush.verticalGradient(
                             0f to Color.Transparent,
@@ -1048,7 +1039,13 @@ fun ChatHomeScreen(
                 }
 
                 // Pending Decision Dock (A/B options + custom input + confirm above composer)
-                val needsInputTasks = state.visibleNeedsInputTasks
+                // Hide the decision dock for tasks that already show a pending action/connect card:
+                // the card carries the action, and the user can reply in the main composer.
+                val needsInputTasks = state.visibleNeedsInputTasks.filter { task ->
+                    state.visibleConnectCards.none { card ->
+                        card.status == "pending" && card.taskId == task.id
+                    }
+                }
                 AnimatedVisibility(
                     visible = topApproval == null && needsInputTasks.isNotEmpty(),
                     enter = fadeIn() + expandVertically(),
@@ -1173,7 +1170,10 @@ fun ChatHomeScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 34.dp)
+                                .onGloballyPositioned { voiceHoldBoxCoords = it }
                                 .pointerInput(state.activeChannelId, composer) {
+                                    android.util.Log.i("ChatVoiceGesture", "hold pointerInput scope STARTED channel=${state.activeChannelId} composer=${System.identityHashCode(composer)}")
+                                    try {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
                                         if (voiceInput.isBusy) return@awaitEachGesture
@@ -1182,6 +1182,7 @@ fun ChatHomeScreen(
                                             return@awaitEachGesture
                                         }
                                         down.consume()
+                                        android.util.Log.i("ChatVoiceGesture", "down consumed; starting voice capture")
                                         isVoiceHoldPressed = true
                                         isVoiceCancelZone = false
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1193,14 +1194,26 @@ fun ChatHomeScreen(
                                             val event = awaitPointerEvent()
                                             val change = event.changes.firstOrNull { it.id == down.id }
                                                 ?: event.changes.firstOrNull()
-                                            if (change == null) break
+                                            if (change == null) {
+                                                android.util.Log.i("ChatVoiceGesture", "pointer change disappeared; breaking")
+                                                break
+                                            }
                                             if (!change.pressed) {
+                                                android.util.Log.i("ChatVoiceGesture", "pointer released/cancelled: type=${event.type} consumed=${change.isConsumed} prevPressed=${change.previousPressed} downId=${down.id} ids=${event.changes.map { it.id }}")
                                                 releasedNormally = true
                                                 change.consume()
                                                 break
                                             }
                                             val dragUpPx = down.position.y - change.position.y
-                                            val nowCancelling = dragUpPx > cancelThresholdPx
+                                            val rootPos = voiceHoldBoxCoords?.let { coords ->
+                                                if (coords.isAttached) coords.localToRoot(change.position) else null
+                                            }
+                                            val overlayTop = voiceOverlayBounds?.top
+                                            val nowCancelling = if (rootPos != null && overlayTop != null) {
+                                                rootPos.y < overlayTop
+                                            } else {
+                                                dragUpPx > cancelThresholdPx
+                                            }
                                             if (nowCancelling != cancelling) {
                                                 cancelling = nowCancelling
                                                 isVoiceCancelZone = cancelling
@@ -1211,11 +1224,15 @@ fun ChatHomeScreen(
 
                                         isVoiceHoldPressed = false
                                         isVoiceCancelZone = false
+                                        android.util.Log.i("ChatVoiceGesture", "gesture end: cancelling=$cancelling releasedNormally=$releasedNormally voiceBusy=${voiceInput.isBusy}")
                                         if (cancelling || !releasedNormally) {
                                             voiceInput.cancel()
                                         } else {
                                             voiceInput.stopAndTranscribe()
                                         }
+                                    }
+                                    } finally {
+                                        android.util.Log.i("ChatVoiceGesture", "hold pointerInput scope ENDED channel=${state.activeChannelId} composer=${System.identityHashCode(composer)}")
                                     }
                                 },
                             contentAlignment = Alignment.Center,
@@ -1373,6 +1390,7 @@ fun ChatHomeScreen(
                 VoiceRecordingGlowOverlay(
                     voiceState = voiceInput.state,
                     isCancelling = isVoiceCancelZone,
+                    modifier = Modifier.onGloballyPositioned { voiceOverlayBounds = it.boundsInRoot() },
                 )
             }
         }
@@ -1453,6 +1471,74 @@ fun ChatHomeScreen(
                     )
                 },
                 onDismiss = { state.expandedSchedule = null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun EngineStartupLoading(
+    bottomPadding: androidx.compose.ui.unit.Dp,
+) {
+    val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
+    val transition = rememberInfiniteTransition(label = "engine_startup")
+    val pulse by transition.animateFloat(
+        initialValue = 0.82f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "engine_logo_pulse",
+    )
+    val dotAlpha by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "engine_dot_alpha",
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 24.dp, end = 24.dp, top = 120.dp, bottom = bottomPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = 320.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = pulse
+                    scaleY = pulse
+                    alpha = 0.7f + (pulse - 0.82f) / 0.24f * 0.3f
+                },
+            ) {
+                PietoLogoIcon(size = 56.dp, cornerRadius = 16.dp)
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                repeat(3) { index ->
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(c.accent.primary.copy(alpha = if (index == 1) dotAlpha else 1f - dotAlpha * 0.5f)),
+                    )
+                }
+            }
+            Text(
+                text = s.engineBootingMessage,
+                color = c.textSecondary,
+                fontSize = 13.5.sp,
+                textAlign = TextAlign.Center,
             )
         }
     }
@@ -3702,6 +3788,7 @@ private fun PendingBreathingBubble() {
 private fun VoiceRecordingGlowOverlay(
     voiceState: ChatVoiceInputState,
     isCancelling: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     val s = LocalPietoStrings.current
     val glowCoreColor by animateColorAsState(
@@ -3722,11 +3809,11 @@ private fun VoiceRecordingGlowOverlay(
 
     val rawLevel = when (voiceState) {
         is ChatVoiceInputState.Recording -> voiceState.level
-        else -> 0.12f
+        else -> 0.08f
     }
     val smoothLevel by animateFloatAsState(
         targetValue = rawLevel.coerceIn(0f, 1f),
-        animationSpec = tween(90),
+        animationSpec = tween(70),
         label = "voice_wave_level",
     )
 
@@ -3735,10 +3822,19 @@ private fun VoiceRecordingGlowOverlay(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400),
+            animation = tween(durationMillis = 620),
             repeatMode = RepeatMode.Restart,
         ),
         label = "voice_wave_phase_val",
+    )
+    val phaseFast by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 380),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "voice_wave_phase_fast_val",
     )
 
     val hintText = when {
@@ -3749,7 +3845,7 @@ private fun VoiceRecordingGlowOverlay(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(250.dp),
         contentAlignment = Alignment.BottomCenter,
@@ -3826,13 +3922,13 @@ private fun VoiceRecordingGlowOverlay(
                     val edgeFade = (1f - (distFromCenter * distFromCenter * 0.65f)).coerceIn(0.28f, 1f)
 
                     val wave = (
-                        sin(phase + i * 0.45f) * 0.55f +
-                            sin(phase * 1.7f - i * 0.28f) * 0.45f + 1f
+                        sin(phase + i * 0.55f) * 0.55f +
+                            sin(phaseFast + i * 0.31f) * 0.45f + 1f
                         ) * 0.5f // 0..1
                     val energy = if (isCancelling) {
                         0.10f * wave
                     } else {
-                        (0.14f + smoothLevel * 0.86f) * (0.35f + 0.65f * wave) * edgeFade
+                        (0.06f + smoothLevel * 1.05f) * (0.22f + 0.78f * wave) * edgeFade
                     }
                     val barH = (baseBarHeight + (maxBarHeight - baseBarHeight) * energy)
                         .coerceIn(baseBarHeight, maxBarHeight)
@@ -3861,6 +3957,7 @@ private fun ConnectBubbleCard(
     val c = LocalPietoColors.current
     val isPending = card.status == "pending"
     val isConnected = card.status == "connected"
+    val isUserAction = card.kind == "user-action"
     val appTitle = card.appName.ifBlank { card.appId }
 
     val borderColor = when {
@@ -3895,16 +3992,26 @@ private fun ConnectBubbleCard(
                     ),
             )
             Text(
-                text = when {
-                    isConnected -> if (!card.accountLabel.isNullOrBlank()) {
-                        "已连上 $appTitle（${card.accountLabel}）"
-                    } else {
-                        "已连上 $appTitle，继续帮你处理中…"
+                text = if (isUserAction) {
+                    when {
+                        isConnected -> "这一步已办好，继续帮你处理中…"
+                        isPending -> card.title.ifBlank { "需要你帮忙配一下 $appTitle" }
+                        card.status == "expired" -> "等待你处理已超时，需要时再叫我"
+                        card.status == "cancelled" -> "已跳过这一步"
+                        else -> "这一步没办成，请稍后再试"
                     }
-                    isPending -> "需要连上你的 $appTitle"
-                    card.status == "expired" -> "连接 $appTitle 已过期，需要时再叫我"
-                    card.status == "cancelled" -> "已跳过连接 $appTitle"
-                    else -> "没连上 $appTitle，请稍后再试"
+                } else {
+                    when {
+                        isConnected -> if (!card.accountLabel.isNullOrBlank()) {
+                            "已连上 $appTitle（${card.accountLabel}）"
+                        } else {
+                            "已连上 $appTitle，继续帮你处理中…"
+                        }
+                        isPending -> "需要连上你的 $appTitle"
+                        card.status == "expired" -> "连接 $appTitle 已过期，需要时再叫我"
+                        card.status == "cancelled" -> "已跳过连接 $appTitle"
+                        else -> "没连上 $appTitle，请稍后再试"
+                    }
                 },
                 color = c.textPrimary,
                 fontSize = 14.5.sp,
@@ -3916,6 +4023,15 @@ private fun ConnectBubbleCard(
             Text(
                 text = card.purpose,
                 color = c.textSecondary,
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+            )
+        }
+
+        if (isPending && isUserAction && card.instruction.isNotBlank()) {
+            Text(
+                text = card.instruction,
+                color = c.textPrimary,
                 fontSize = 13.5.sp,
                 lineHeight = 19.sp,
             )
@@ -3957,7 +4073,7 @@ private fun ConnectBubbleCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "去连接",
+                            text = if (isUserAction) card.actionLabel.ifBlank { "去配置" } else "去连接",
                             color = Color.White,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,

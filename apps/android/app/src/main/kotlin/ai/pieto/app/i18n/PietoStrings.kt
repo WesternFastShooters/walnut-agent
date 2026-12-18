@@ -1013,7 +1013,14 @@ interface PietoStrings {
             override val phoneSensitiveConfirmTitle = "敏感操作确认"
             override val phoneAllowOnce = "允许本次"
             override val phoneAllowThisTask = "允许本任务操作"
-            override val phoneHandoffNeeded: (String) -> String = { "需要你亲自处理：$it" }
+            override val phoneHandoffNeeded: (String) -> String = { raw ->
+                val t = raw.trim()
+                if (Regex("Shizuku|shizuku|虚拟屏|后台助手|ADB|adb|USB|Shell").containsMatchIn(t)) {
+                    "这一步需要你在手机上按提示完成授权，弄好后点「好了，继续」。"
+                } else {
+                    "需要你亲自处理：$t"
+                }
+            }
             override val phoneIWillHandle = "我去处理"
             override val phoneDoneContinue = "好了，继续"
             override val phoneLiveScreenTitle = "手机实时画面"
@@ -1598,7 +1605,14 @@ interface PietoStrings {
             override val phoneSensitiveConfirmTitle = "敏感操作確認"
             override val phoneAllowOnce = "允許本次"
             override val phoneAllowThisTask = "允許本任務操作"
-            override val phoneHandoffNeeded: (String) -> String = { "需要你親自處理：$it" }
+            override val phoneHandoffNeeded: (String) -> String = { raw ->
+                val t = raw.trim()
+                if (Regex("Shizuku|shizuku|虛擬屏|虚拟屏|後台助手|后台助手|ADB|adb|USB|Shell").containsMatchIn(t)) {
+                    "這一步需要你在手機上按提示完成授權，弄好後點「好了，繼續」。"
+                } else {
+                    "需要你親自處理：$t"
+                }
+            }
             override val phoneIWillHandle = "我去處理"
             override val phoneDoneContinue = "好了，繼續"
             override val phoneLiveScreenTitle = "手機即時畫面"
@@ -2183,7 +2197,14 @@ interface PietoStrings {
             override val phoneSensitiveConfirmTitle = "Sensitive Action"
             override val phoneAllowOnce = "Allow Once"
             override val phoneAllowThisTask = "Allow for Task"
-            override val phoneHandoffNeeded: (String) -> String = { "Needs your hand: $it" }
+            override val phoneHandoffNeeded: (String) -> String = { raw ->
+                val t = raw.trim()
+                if (Regex("Shizuku|shizuku|virtual display|ADB|adb|USB|Shell").containsMatchIn(t)) {
+                    "This step needs you to finish an authorization on your phone. Tap \"Done, Resume\" when finished."
+                } else {
+                    "Needs your hand: $t"
+                }
+            }
             override val phoneIWillHandle = "Take Over"
             override val phoneDoneContinue = "Done, Resume"
             override val phoneLiveScreenTitle = "Live Phone Screen"

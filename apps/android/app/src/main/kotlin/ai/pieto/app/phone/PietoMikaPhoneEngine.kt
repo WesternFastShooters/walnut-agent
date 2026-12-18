@@ -455,7 +455,7 @@ class PietoMikaPhoneEngine(
         if (shell == null || !helperHub.isConnected()) {
             return Result.failure(
                 IllegalStateException(
-                    "后台虚拟屏助手未启动。请在「设置 → 跨应用操作」授权 Shizuku，或在电脑运行 USB 启动命令后再试。",
+                    "手机操作还没准备好：当前手机还缺一步授权。请让用户打开 Pieto 的「手机操控」按提示完成授权后再试；如果用户已经授权过，就不要再重复尝试手机控制，改用浏览器或其他方式完成。给用户的说明里不要出现任何底层实现或系统权限术语，用普通话说明下一步。",
                 ),
             )
         }

@@ -275,11 +275,15 @@ data class ServerScheduleDto(
 
 data class ServerConnectCardDto(
     val id: String,
+    val kind: String = "oauth",
     val taskId: String? = null,
     val channelId: String? = null,
     val appId: String = "",
     val appName: String = "",
+    val title: String = "",
     val purpose: String = "",
+    val instruction: String = "",
+    val actionLabel: String = "",
     val url: String? = null,
     val code: String? = null,
     val status: String = "pending",
@@ -289,19 +293,37 @@ data class ServerConnectCardDto(
     val expiresAt: Long = 0L,
 )
 
-data class BootstrapPayload(
+data class RuntimeInfo(
     val mode: String,
-    val configured: Boolean = true,
+    val configured: Boolean,
     val provider: String,
     val model: String,
+)
+
+data class ChannelsPayload(
     val channels: List<ServerChannelDto>,
-    val messages: List<ServerMessageDto>,
-    val tasks: List<ServerTaskDto>,
-    val schedules: List<ServerScheduleDto> = emptyList(),
-    val summaries: List<ServerSummaryDto>,
-    val approvals: List<ServerApprovalDto> = emptyList(),
-    val pendingConnects: List<ServerConnectCardDto> = emptyList(),
     val runningChannels: List<String> = emptyList(),
+)
+
+data class ChannelMessagesPage(
+    val messages: List<ServerMessageDto>,
+    val hasMore: Boolean = false,
+)
+
+data class TasksPage(
+    val tasks: List<ServerTaskDto>,
+    val attentionCount: Int = 0,
+    val nextCursor: String? = null,
+)
+
+data class SummariesPage(
+    val summaries: List<ServerSummaryDto>,
+    val nextCursor: String? = null,
+)
+
+data class EngineInfo(
+    val skillsCount: Int = 0,
+    val mcpServers: List<String> = emptyList(),
 )
 
 class PietoApiException(
@@ -407,15 +429,72 @@ open class PietoApiClient(
         }
     }
 
-    /** 最近一次 `/api/bootstrap` 的原始响应，供本地快照缓存使用。 */
-    @Volatile
-    var lastBootstrapResponse: JSONObject? = null
-        internal set
+    open suspend fun fetchRuntime(): RuntimeInfo = withContext(ioDispatcher) {
+        val json = requestJson("GET", "/api/runtime")
+        val mode = json.optString("mode", "unconfigured")
+        RuntimeInfo(
+            mode = mode,
+            configured = json.optBoolean("configured", mode != "unconfigured"),
+            provider = json.optString("provider", ""),
+            model = json.optString("model", ""),
+        )
+    }
 
-    open suspend fun fetchBootstrap(): BootstrapPayload = withContext(ioDispatcher) {
-        val json = requestJson("GET", "/api/bootstrap")
-        lastBootstrapResponse = json
-        parseBootstrap(json)
+    open suspend fun fetchChannels(): ChannelsPayload = withContext(ioDispatcher) {
+        val json = requestJson("GET", "/api/channels")
+        ChannelsPayload(
+            channels = parseChannels(json.optJSONArray("channels")),
+            runningChannels = parseStringList(json.optJSONArray("runningChannels")),
+        )
+    }
+
+    open suspend fun fetchTasks(
+        channelId: String? = null,
+        limit: Int = 20,
+        cursor: String? = null,
+        statuses: List<String> = emptyList(),
+    ): TasksPage = withContext(ioDispatcher) {
+        val params = mutableListOf("limit=${limit.coerceIn(1, 100)}")
+        if (!channelId.isNullOrBlank()) params.add("channelId=${URLEncoder.encode(channelId, "UTF-8")}")
+        if (!cursor.isNullOrBlank()) params.add("cursor=${URLEncoder.encode(cursor, "UTF-8")}")
+        if (statuses.isNotEmpty()) params.add("status=${URLEncoder.encode(statuses.joinToString(","), "UTF-8")}")
+        val json = requestJson("GET", "/api/tasks?${params.joinToString("&")}")
+        TasksPage(
+            tasks = parseTasks(json.optJSONArray("tasks")),
+            attentionCount = json.optInt("attentionCount", 0),
+            nextCursor = json.optString("nextCursor", "").takeIf { it.isNotBlank() },
+        )
+    }
+
+    open suspend fun fetchSummaries(
+        channelId: String? = null,
+        limit: Int = 20,
+        cursor: String? = null,
+    ): SummariesPage = withContext(ioDispatcher) {
+        val params = mutableListOf("limit=${limit.coerceIn(1, 100)}")
+        if (!channelId.isNullOrBlank()) params.add("channelId=${URLEncoder.encode(channelId, "UTF-8")}")
+        if (!cursor.isNullOrBlank()) params.add("cursor=${URLEncoder.encode(cursor, "UTF-8")}")
+        val json = requestJson("GET", "/api/summaries?${params.joinToString("&")}")
+        SummariesPage(
+            summaries = parseSummaries(json.optJSONArray("summaries")),
+            nextCursor = json.optString("nextCursor", "").takeIf { it.isNotBlank() },
+        )
+    }
+
+    open suspend fun fetchEngineInfo(): EngineInfo = withContext(ioDispatcher) {
+        val json = requestJson("GET", "/api/settings/engine-info")
+        val servers = mutableListOf<String>()
+        val arr = json.optJSONArray("mcpServers")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val name = arr.optString(i, "").ifBlank { arr.optJSONObject(i)?.optString("name", "") ?: "" }
+                if (name.isNotBlank()) servers.add(name)
+            }
+        }
+        EngineInfo(
+            skillsCount = json.optInt("skillsCount", 0),
+            mcpServers = servers,
+        )
     }
 
     open suspend fun createChannel(name: String, description: String): Pair<ServerChannelDto, ServerMessageDto?> =
@@ -479,19 +558,28 @@ open class PietoApiClient(
         parseSearchMatches(res.optJSONArray("matches"))
     }
 
-    open suspend fun fetchChannelMessages(
+    open suspend fun fetchChannelMessagesPage(
         channelId: String,
         beforeId: Long? = null,
-        limit: Int = 100,
-    ): List<ServerMessageDto> = withContext(ioDispatcher) {
+        limit: Int = 50,
+    ): ChannelMessagesPage = withContext(ioDispatcher) {
         val encoded = URLEncoder.encode(channelId, "UTF-8")
-        val params = mutableListOf("limit=${limit.coerceIn(1, 200)}")
+        val params = mutableListOf("limit=${limit.coerceIn(1, 100)}")
         if (beforeId != null && beforeId > 0L) {
             params.add("beforeId=$beforeId")
         }
         val res = requestJson("GET", "/api/channels/$encoded/messages?${params.joinToString("&")}")
-        parseMessages(res.optJSONArray("messages"))
+        ChannelMessagesPage(
+            messages = parseMessages(res.optJSONArray("messages")),
+            hasMore = res.optBoolean("hasMore", false),
+        )
     }
+
+    open suspend fun fetchChannelMessages(
+        channelId: String,
+        beforeId: Long? = null,
+        limit: Int = 50,
+    ): List<ServerMessageDto> = fetchChannelMessagesPage(channelId, beforeId, limit).messages
 
     open suspend fun fetchAmbientStatus(): ServerAmbientStatusDto = withContext(ioDispatcher) {
         val res = requestJson("GET", "/api/ambient/status")
@@ -579,7 +667,7 @@ open class PietoApiClient(
     }
 
     open suspend fun fetchSchedules(): List<ServerScheduleDto> = withContext(ioDispatcher) {
-        val res = requestJson("GET", "/api/schedules")
+        val res = requestJson("GET", "/api/schedules?limit=100")
         parseSchedules(res.optJSONArray("schedules"))
     }
 
@@ -784,40 +872,14 @@ open class PietoApiClient(
             isRoot = obj.isNull("parentId") || obj.optString("id") == "everything",
         )
 
-        fun parseBootstrap(json: JSONObject): BootstrapPayload {
-            val runtime = json.optJSONObject("runtime") ?: JSONObject()
-            val channels = parseChannels(json.optJSONArray("channels"))
-            val messagesByChannel = json.optJSONObject("messagesByChannel") ?: JSONObject()
-            val allMsgs = mutableListOf<ServerMessageDto>()
-            for (ch in channels) {
-                allMsgs.addAll(parseMessages(messagesByChannel.optJSONArray(ch.id)))
-            }
-            allMsgs.sortBy { it.id }
-
-            val parsedMode = runtime.optString("mode", "unconfigured")
-            val runningArr = json.optJSONArray("runningChannels")
-            val runningChannels = buildList {
-                if (runningArr != null) {
-                    for (i in 0 until runningArr.length()) {
-                        val cid = runningArr.optString(i, "")
-                        if (cid.isNotEmpty()) add(cid)
-                    }
+        fun parseStringList(arr: JSONArray?): List<String> {
+            if (arr == null) return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i, "")
+                    if (v.isNotEmpty()) add(v)
                 }
             }
-            return BootstrapPayload(
-                mode = parsedMode,
-                configured = runtime.optBoolean("configured", parsedMode != "unconfigured"),
-                provider = runtime.optString("provider", ""),
-                model = runtime.optString("model", ""),
-                channels = channels,
-                messages = allMsgs,
-                tasks = parseTasks(json.optJSONArray("tasks")),
-                schedules = parseSchedules(json.optJSONArray("schedules")),
-                summaries = parseSummaries(json.optJSONArray("summaries")),
-                approvals = parseApprovals(json.optJSONArray("approvals")),
-                pendingConnects = parseConnectCards(json.optJSONArray("pendingConnects")),
-                runningChannels = runningChannels,
-            )
         }
 
         fun parseChannels(arr: JSONArray?): List<ServerChannelDto> {
@@ -1119,11 +1181,15 @@ open class PietoApiClient(
                 ?: optNullableString(obj, "accountLabel")
             return ServerConnectCardDto(
                 id = obj.optString("id", ""),
+                kind = obj.optString("kind", "").ifBlank { "oauth" },
                 taskId = optNullableString(obj, "taskId"),
                 channelId = optNullableString(obj, "channelId"),
                 appId = obj.optString("appId", ""),
                 appName = obj.optString("appName", ""),
+                title = obj.optString("title", ""),
                 purpose = obj.optString("purpose", ""),
+                instruction = obj.optString("instruction", ""),
+                actionLabel = obj.optString("actionLabel", ""),
                 url = optNullableString(obj, "url"),
                 code = optNullableString(obj, "code"),
                 status = obj.optString("status", "pending").ifBlank { "pending" },

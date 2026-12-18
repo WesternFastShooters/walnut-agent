@@ -3,14 +3,13 @@ package ai.pieto.app.ui.model
 import ai.pieto.app.data.BalanceResult
 import ai.pieto.app.data.BalanceStatus
 import ai.pieto.app.data.BalanceUiState
-import ai.pieto.app.data.BootstrapPayload
 import ai.pieto.app.data.DeepSeekBalanceClient
 import ai.pieto.app.data.MessageSegmentDto
 import ai.pieto.app.data.PhoneLiveStateDto
 import ai.pieto.app.data.PhonePendingPromptDto
 import ai.pieto.app.data.PhoneStepDto
 import ai.pieto.app.data.PietoApiClient
-import ai.pieto.app.data.PietoBootstrapCache
+import ai.pieto.app.data.ChannelsPayload
 import ai.pieto.app.data.PietoApiException
 import ai.pieto.app.data.ServerApprovalDto
 import ai.pieto.app.data.ServerConnectCardDto
@@ -56,6 +55,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,16 +70,6 @@ import java.time.YearMonth
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
-
-data class AmbientCueItem(
-    val channelId: String,
-    val mode: AmbientMode,
-    val triggerReason: String,
-    val priority: String,
-    val headline: String,
-    val detail: String,
-    val timestampMs: Long,
-)
 
 enum class HomeTab {
     Chat,
@@ -260,11 +251,15 @@ internal fun ServerScheduleDto.toUi(): ScheduledTaskItem = ScheduledTaskItem(
 
 data class ConnectCardItem(
     val id: String,
+    val kind: String = "oauth",
     val taskId: String? = null,
     val channelId: String? = null,
     val appId: String = "",
     val appName: String = "",
+    val title: String = "",
     val purpose: String = "",
+    val instruction: String = "",
+    val actionLabel: String = "",
     val url: String? = null,
     val code: String? = null,
     val status: String = "pending",
@@ -276,11 +271,15 @@ data class ConnectCardItem(
 
 private fun ServerConnectCardDto.toUi(): ConnectCardItem = ConnectCardItem(
     id = id,
+    kind = kind.ifBlank { "oauth" },
     taskId = taskId,
     channelId = channelId,
     appId = appId,
     appName = appName.ifBlank { appId },
+    title = title,
     purpose = purpose,
+    instruction = instruction,
+    actionLabel = actionLabel,
     url = url,
     code = code,
     status = status,
@@ -736,7 +735,6 @@ class PietoUiState(
     private val summaryDebounceMs: Long = 350L,
     val balanceClient: DeepSeekBalanceClient = DeepSeekBalanceClient(),
     private val clockMs: () -> Long = { System.currentTimeMillis() },
-    private val cacheIoDispatcher: CoroutineDispatcher = Dispatchers.IO,
     /** 手机操控确认/接管的进程内通道（不经 Node / HTTP，Agent 无法伪造）。 */
     private val phoneGate: () -> ai.pieto.app.phone.PietoBubbleGate? = {
         ai.pieto.app.phone.PietoPhoneEnv.peek()?.bubbleGate ?: ai.pieto.app.phone.PietoBubbleGate.shared
@@ -817,13 +815,9 @@ class PietoUiState(
     private var sseStarted = false
     private var bootstrapJob: Job? = null
 
-    // 本地快照：引擎冷启动期间先渲染上次会话，连上后再以服务端数据为准
-    internal var bootstrapCacheLoader: (() -> org.json.JSONObject?)? = null
-    internal var bootstrapCacheWriter: ((String) -> Unit)? = null
-    private var cachedBootstrapJson: org.json.JSONObject? = null
-    private var cachedSnapshotRestored = false
-    private var cachedSnapshotMessageIds: Set<Long> = emptySet()
-    private var cachePersistJob: Job? = null
+    // 当前已加载首屏消息的频道（切换频道时按需拉取）
+    private val loadedChannelIds = mutableSetOf<String>()
+    private val loadingChannelIds = mutableSetOf<String>()
     private val summarySaveJobs = mutableMapOf<String, Job>()
     private val summaryBaselineSnapshots = mutableMapOf<String, LivingSummaryItem>()
     private val summaryPinJobs = mutableMapOf<String, Job>()
@@ -913,17 +907,12 @@ class PietoUiState(
     var scheduledQuietHours by mutableStateOf(ScheduledQuietHours.DEFAULT)
     private var appContext: Context? = null
 
-    var latestAmbientCue by mutableStateOf<AmbientCueItem?>(null)
     // Locally deleted task ids (tombstones) so deleted tasks do not reappear on sync
     private val deletedTaskIds = mutableSetOf<String>()
 
     var ambientEnabled by mutableStateOf(false)
     var ambientMode by mutableStateOf(AmbientMode.Passive)
     var ambientBucketCount by mutableIntStateOf(0)
-
-    fun dismissAmbientCue() {
-        latestAmbientCue = null
-    }
 
     private fun persistAmbientMode(mode: AmbientMode) {
         val ctx = appContext ?: return
@@ -979,8 +968,6 @@ class PietoUiState(
         onboardingCompleted = PietoPreferences.isOnboardingCompleted(context)
         skipSummaryDeleteConfirm = PietoPreferences.getSkipSummaryDeleteConfirm(context)
         apiKeyProvider = { PietoRuntimeController.getApiKey(app) }
-        bootstrapCacheLoader = { PietoBootstrapCache.load(app) }
-        bootstrapCacheWriter = { text -> PietoBootstrapCache.save(app, text) }
         persistLowBalanceThreshold = { PietoPreferences.setLowBalanceThreshold(app, it) }
         balanceState = balanceState.copy(threshold = PietoPreferences.getLowBalanceThreshold(app))
         ambientEnabled = PietoAppLinkStore.loadConfig(app).ambientListeningEnabled
@@ -1220,8 +1207,6 @@ class PietoUiState(
                 }
             }
         }
-        restoreCachedBootstrap()
-
         // 1. 等待机内 Node/DSH 引擎冷启动完成并拉取初始快照（未连接或重启时允许触发重试）
         if (forceRestart || engineState == EngineState.Starting || engineState == EngineState.Offline) {
             engineState = EngineState.Starting
@@ -1229,7 +1214,7 @@ class PietoUiState(
             bootstrapJob = scope.launch(mainDispatcher) {
                 val attempts = bootstrapRetryCount.coerceAtLeast(1)
                 repeat(attempts) { attempt ->
-                    if (syncBootstrap(showConnectToast = true)) return@launch
+                    if (syncInitialState(showConnectToast = true)) return@launch
                     if (attempt < attempts - 1) {
                         delay(bootstrapRetryDelayMs)
                     }
@@ -1265,103 +1250,10 @@ class PietoUiState(
         }
     }
 
-    private fun restoreCachedBootstrap() {
-        if (cachedSnapshotRestored) return
-        val loader = bootstrapCacheLoader ?: return
-        cachedSnapshotRestored = true
-        scope.launch(mainDispatcher) {
-            val raw = withContext(cacheIoDispatcher) { runCatching { loader.invoke() }.getOrNull() } ?: return@launch
-            if (messages.isNotEmpty() || engineState != EngineState.Starting) return@launch
-            val boot = runCatching { PietoApiClient.parseBootstrap(raw) }.getOrNull() ?: return@launch
-            cachedBootstrapJson = raw
-            cachedSnapshotMessageIds = boot.messages.map { it.id }.toSet()
-            applyBootstrap(boot)
-        }
-    }
-
-    private fun adoptBootstrapCache(boot: BootstrapPayload, raw: org.json.JSONObject) {
-        if (cachedSnapshotMessageIds.isNotEmpty()) {
-            val freshIds = boot.messages.map { it.id }.toSet()
-            val staleIds = cachedSnapshotMessageIds - freshIds
-            if (staleIds.isNotEmpty()) {
-                messages.removeAll { it.id in staleIds }
-            }
-            cachedSnapshotMessageIds = emptySet()
-        }
-        cachedBootstrapJson = raw
-        scheduleCachePersist()
-    }
-
-    private fun scheduleCachePersist() {
-        if (bootstrapCacheWriter == null) return
-        cachePersistJob?.cancel()
-        cachePersistJob = scope.launch(mainDispatcher) {
-            delay(600L)
-            val raw = cachedBootstrapJson ?: return@launch
-            val text = raw.toString()
-            withContext(cacheIoDispatcher) {
-                runCatching { bootstrapCacheWriter?.invoke(text) }
-            }
-        }
-    }
-
-    private fun cacheRawMessage(raw: org.json.JSONObject) {
-        val cache = cachedBootstrapJson ?: return
-        val channelId = raw.optString("channelId", "")
-        val msgId = raw.optLong("id", 0L)
-        if (channelId.isBlank() || msgId <= 0L) return
-        val byChannel = cache.optJSONObject("messagesByChannel")
-            ?: org.json.JSONObject().also { cache.put("messagesByChannel", it) }
-        val existing = byChannel.optJSONArray(channelId) ?: org.json.JSONArray()
-        val merged = org.json.JSONArray()
-        var inserted = false
-        for (i in 0 until existing.length()) {
-            val item = existing.optJSONObject(i) ?: continue
-            val id = item.optLong("id", 0L)
-            when {
-                id == msgId -> {
-                    merged.put(raw)
-                    inserted = true
-                }
-                !inserted && id > msgId -> {
-                    merged.put(raw)
-                    merged.put(item)
-                    inserted = true
-                }
-                else -> merged.put(item)
-            }
-        }
-        if (!inserted) merged.put(raw)
-        // 与服务端 /api/bootstrap 保持一致：每个频道最多保留最近 100 条
-        val capped = org.json.JSONArray()
-        val start = (merged.length() - CACHED_CHANNEL_MESSAGES).coerceAtLeast(0)
-        for (i in start until merged.length()) capped.put(merged.opt(i))
-        byChannel.put(channelId, capped)
-        scheduleCachePersist()
-    }
-
-    private fun cacheRawChannel(rawChannel: org.json.JSONObject, welcome: org.json.JSONObject?) {
-        val cache = cachedBootstrapJson ?: return
-        val channelId = rawChannel.optString("id", "")
-        if (channelId.isNotBlank()) {
-            val channelsArr = cache.optJSONArray("channels") ?: org.json.JSONArray().also { cache.put("channels", it) }
-            var replaced = false
-            for (i in 0 until channelsArr.length()) {
-                if (channelsArr.optJSONObject(i)?.optString("id") == channelId) {
-                    channelsArr.put(i, rawChannel)
-                    replaced = true
-                    break
-                }
-            }
-            if (!replaced) channelsArr.put(rawChannel)
-        }
-        welcome?.let { cacheRawMessage(it) }
-    }
-
     internal suspend fun handleSseConnected() {
         if (engineState == EngineState.Starting || engineState == EngineState.Offline) {
             val showConnectToast = engineState == EngineState.Starting && bootstrapJob?.isActive == true
-            if (syncBootstrap(showConnectToast = showConnectToast)) {
+            if (syncInitialState(showConnectToast = showConnectToast)) {
                 bootstrapJob?.cancel()
             }
         }
@@ -1373,32 +1265,254 @@ class PietoUiState(
         }
     }
 
-    private suspend fun syncBootstrap(showConnectToast: Boolean): Boolean {
-        val result = runCatching { api.fetchBootstrap() }
+    private suspend fun syncInitialState(showConnectToast: Boolean): Boolean {
+        val runtime = try {
+            api.fetchRuntime()
+        } catch (e: CancellationException) {
+            if (e !is TimeoutCancellationException) throw e
+            null
+        } catch (_: Exception) {
+            null
+        } ?: return false
+
+        val channelsPayload = try {
+            api.fetchChannels()
+        } catch (e: CancellationException) {
+            if (e !is TimeoutCancellationException) throw e
+            null
+        } catch (_: Exception) {
+            null
+        } ?: return false
+
+        val targetChannel = withContext(mainDispatcher) {
+            applyChannels(channelsPayload)
+            activeChannelId
+        }
+
+        val firstPage = try {
+            api.fetchChannelMessagesPage(targetChannel, limit = FIRST_PAGE_MESSAGES)
+        } catch (e: CancellationException) {
+            if (e !is TimeoutCancellationException) throw e
+            null
+        } catch (_: Exception) {
+            null
+        } ?: return false
+
+        val (approvals, connects, tasksPage) = coroutineScope {
+            val approvalsDeferred = async {
+                try {
+                    api.fetchApprovals()
+                } catch (e: CancellationException) {
+                    if (e !is TimeoutCancellationException) throw e
+                    null
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            val connectsDeferred = async {
+                try {
+                    api.fetchPendingConnects()
+                } catch (e: CancellationException) {
+                    if (e !is TimeoutCancellationException) throw e
+                    null
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            val tasksDeferred = async {
+                try {
+                    api.fetchTasks(limit = FIRST_PAGE_TASKS)
+                } catch (e: CancellationException) {
+                    if (e !is TimeoutCancellationException) throw e
+                    null
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            Triple(approvalsDeferred.await(), connectsDeferred.await(), tasksDeferred.await())
+        }
+
         return withContext(mainDispatcher) {
-            result.fold(
-                onSuccess = { boot ->
-                    applyBootstrap(boot)
-                    api.lastBootstrapResponse?.let { raw -> adoptBootstrapCache(boot, raw) }
-                    PietoRuntimeController.clearRuntimeError()
-                    runtimeErrorMessage = null
-                    val nextState = resolveEngineStateFromBootstrap(boot.mode, boot.configured)
-                    engineState = nextState
-                    if (showConnectToast && nextState == EngineState.Ready) {
-                        showToast(currentStrings.engineReadyToast(currentStrings.engineLabelDeepSeek))
+            applyChannelMessages(targetChannel, firstPage.messages)
+            approvals?.let { applyApprovals(it) }
+            connects?.let { applyConnectCards(it) }
+            tasksPage?.let { applyTasksPage(it.tasks) }
+            PietoRuntimeController.clearRuntimeError()
+            runtimeErrorMessage = null
+            val nextState = resolveEngineStateFromBootstrap(runtime.mode, runtime.configured)
+            engineState = nextState
+            if (showConnectToast && nextState == EngineState.Ready) {
+                showToast(currentStrings.engineReadyToast(currentStrings.engineLabelDeepSeek))
+            }
+            syncAmbientStatusFromEngine()
+            refreshTodayUsage()
+            if (nextState == EngineState.Ready) {
+                refreshBalance()
+            }
+            true
+        }
+    }
+
+    private fun applyChannels(payload: ChannelsPayload) {
+        channels.clear()
+        channels.addAll(payload.channels.map { it.toUi(currentStrings) })
+        if (channels.none { it.id == activeChannelId } && channels.isNotEmpty()) {
+            activeChannelId = channels.first().id
+        }
+        val validChannelIds = channels.map { it.id }.toSet()
+        messages.removeAll { it.channelId !in validChannelIds }
+        loadedChannelIds.retainAll(validChannelIds)
+        applyRunningChannels(payload.runningChannels)
+    }
+
+    private fun applyRunningChannels(runningChannels: List<String>) {
+        val activeRunning = runningChannels.toSet()
+        for (cid in awaitingReplyChannels.keys.toList()) {
+            if (cid !in activeRunning) {
+                clearAwaitingReply(cid)
+            }
+        }
+        for (cid in activeRunning) {
+            markAwaitingReply(cid)
+        }
+    }
+
+    private fun applyChannelMessages(
+        channelId: String,
+        incoming: List<ServerMessageDto>,
+    ) {
+        for (dto in incoming) {
+            upsertMessage(dto.toUi(currentStrings))
+        }
+        loadedChannelIds.add(channelId)
+        val boundTaskIds = messages
+            .filter { it.channelId == channelId }
+            .mapNotNull { (it as? ChatMessage.AiPlain)?.phoneTaskId }
+            .distinct()
+        for (tid in boundTaskIds) {
+            if (!phoneLiveStates.containsKey(tid)) refreshPhoneState(tid)
+        }
+    }
+
+    private fun applyApprovals(incoming: List<ServerApprovalDto>) {
+        pendingApprovals.clear()
+        pendingApprovals.addAll(
+            incoming
+                .filter { it.status == "pending" || it.status.isBlank() }
+                .map { it.toUi() },
+        )
+    }
+
+    private fun applyConnectCards(incoming: List<ServerConnectCardDto>) {
+        connectCards.clear()
+        connectCards.addAll(
+            incoming
+                .filter { it.status == "pending" || it.status.isBlank() }
+                .map { it.toUi() },
+        )
+    }
+
+    private fun applyTasksPage(incoming: List<ServerTaskDto>) {
+        activeTasks.clear()
+        activeTasks.addAll(
+            incoming
+                .filter { it.id !in deletedTaskIds }
+                .map { it.toUi(currentStrings) },
+        )
+    }
+
+    private fun applySchedules(incoming: List<ServerScheduleDto>) {
+        scheduledTasks.clear()
+        scheduledTasks.addAll(incoming.map { it.toUi() })
+        expandedSchedule?.let { cur ->
+            expandedSchedule = scheduledTasks.firstOrNull { it.id == cur.id }
+        }
+    }
+
+    private fun applySummaries(incoming: List<ServerSummaryDto>) {
+        summarySaveJobs.values.forEach { it.cancel() }
+        summarySaveJobs.clear()
+        summaryBaselineSnapshots.clear()
+        summaryPinJobs.values.forEach { it.cancel() }
+        summaryPinJobs.clear()
+        summaryPinBaselines.clear()
+        summarySaveState = SummarySaveState.Saved
+        summaries.clear()
+        summaries.addAll(incoming.map { it.toUi(currentStrings) })
+    }
+
+    fun refreshTasks() {
+        scope.launch {
+            val page = try {
+                api.fetchTasks(limit = 50)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: return@launch
+            withContext(mainDispatcher) { applyTasksPage(page.tasks) }
+        }
+    }
+
+    fun refreshSchedules() {
+        scope.launch {
+            val list = try {
+                api.fetchSchedules()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: return@launch
+            withContext(mainDispatcher) { applySchedules(list) }
+        }
+    }
+
+    fun refreshSummaries() {
+        scope.launch {
+            val page = try {
+                api.fetchSummaries(limit = 20)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: return@launch
+            withContext(mainDispatcher) { applySummaries(page.summaries) }
+        }
+    }
+
+    fun selectHomeTab(tab: HomeTab) {
+        activeHomeTab = tab
+        if (engineState != EngineState.Ready) return
+        when (tab) {
+            HomeTab.Todo -> {
+                refreshTasks()
+                refreshSchedules()
+            }
+            HomeTab.Summary -> refreshSummaries()
+            HomeTab.Chat -> Unit
+        }
+    }
+
+    private fun ensureChannelMessagesLoaded(channelId: String) {
+        if (channelId in loadedChannelIds || channelId in loadingChannelIds) return
+        loadingChannelIds.add(channelId)
+        scope.launch {
+            try {
+                val page = try {
+                    api.fetchChannelMessagesPage(channelId, limit = FIRST_PAGE_MESSAGES)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                } ?: return@launch
+                withContext(mainDispatcher) {
+                    if (channels.any { it.id == channelId }) {
+                        applyChannelMessages(channelId, page.messages)
                     }
-                    syncAmbientStatusFromEngine()
-                    refreshTodayUsage()
-                    if (nextState == EngineState.Ready) {
-                        refreshBalance()
-                    }
-                    true
-                },
-                onFailure = { err ->
-                    if (err is CancellationException && err !is TimeoutCancellationException) throw err
-                    false
-                },
-            )
+                }
+            } finally {
+                loadingChannelIds.remove(channelId)
+            }
         }
     }
 
@@ -1496,72 +1610,6 @@ class PietoUiState(
         refreshBalance(force = true)
     }
 
-    private fun applyBootstrap(boot: BootstrapPayload) {
-        channels.clear()
-        channels.addAll(boot.channels.map { it.toUi(currentStrings) })
-        if (channels.none { it.id == activeChannelId } && channels.isNotEmpty()) {
-            activeChannelId = channels.first().id
-        }
-
-        val validChannelIds = channels.map { it.id }.toSet()
-        messages.removeAll { it.channelId !in validChannelIds }
-        for (incoming in boot.messages) {
-            upsertMessage(incoming.toUi(currentStrings))
-        }
-
-        val activeRunning = boot.runningChannels.toSet()
-        for (cid in awaitingReplyChannels.keys.toList()) {
-            if (cid !in activeRunning) {
-                clearAwaitingReply(cid)
-            }
-        }
-        for (cid in activeRunning) {
-            markAwaitingReply(cid)
-        }
-
-        activeTasks.clear()
-        activeTasks.addAll(
-            boot.tasks
-                .filter { it.id !in deletedTaskIds }
-                .map { it.toUi(currentStrings) },
-        )
-
-        scheduledTasks.clear()
-        scheduledTasks.addAll(boot.schedules.map { it.toUi() })
-        expandedSchedule?.let { cur ->
-            expandedSchedule = scheduledTasks.firstOrNull { it.id == cur.id }
-        }
-
-        summarySaveJobs.values.forEach { it.cancel() }
-        summarySaveJobs.clear()
-        summaryBaselineSnapshots.clear()
-        summaryPinJobs.values.forEach { it.cancel() }
-        summaryPinJobs.clear()
-        summaryPinBaselines.clear()
-        summarySaveState = SummarySaveState.Saved
-        summaries.clear()
-        summaries.addAll(boot.summaries.map { it.toUi(currentStrings) })
-
-        pendingApprovals.clear()
-        pendingApprovals.addAll(
-            boot.approvals
-                .filter { it.status == "pending" || it.status.isBlank() }
-                .map { it.toUi() },
-        )
-        connectCards.clear()
-        connectCards.addAll(
-            boot.pendingConnects
-                .filter { it.status == "pending" || it.status.isBlank() }
-                .map { it.toUi() },
-        )
-
-        // Warm up phone_live states for any messages already bound to a phone task
-        val boundTaskIds = messages.mapNotNull { (it as? ChatMessage.AiPlain)?.phoneTaskId }.distinct()
-        for (tid in boundTaskIds) {
-            refreshPhoneState(tid)
-        }
-    }
-
     private fun clearAwaitingReply(channelId: String) {
         awaitingReplyChannels.remove(channelId)
         pendingTimeoutJobs.remove(channelId)?.cancel()
@@ -1596,7 +1644,6 @@ class PietoUiState(
         when (eventType) {
             "message.created" -> {
                 val msgObj = payload.optJSONObject("message") ?: return
-                cacheRawMessage(msgObj)
                 val uiMsg = PietoApiClient.parseMessage(msgObj).toUi(currentStrings)
                 val existed = messages.any { it.id == uiMsg.id }
                 upsertMessage(uiMsg)
@@ -1613,7 +1660,6 @@ class PietoUiState(
             "channel.created" -> {
                 val chObj = payload.optJSONObject("channel") ?: return
                 val welcome = payload.optJSONObject("welcome")
-                cacheRawChannel(chObj, welcome)
                 val ch = PietoApiClient.parseChannel(chObj).toUi(currentStrings)
                 if (channels.none { it.id == ch.id }) {
                     channels.add(ch)
@@ -1718,22 +1764,6 @@ class PietoUiState(
                     } else {
                         upsertSummaryLocal(uiSum)
                     }
-                }
-            }
-            "ambient.cue" -> {
-                val cueObj = payload.optJSONObject("cue") ?: payload
-                val headline = cueObj.optString("headline", "").trim()
-                val detail = cueObj.optString("detail", "").trim()
-                if (headline.isNotEmpty() || detail.isNotEmpty()) {
-                    latestAmbientCue = AmbientCueItem(
-                        channelId = cueObj.optString("channelId", activeChannelId).ifBlank { activeChannelId },
-                        mode = AmbientMode.parse(cueObj.optString("mode", "passive")),
-                        triggerReason = cueObj.optString("triggerReason", ""),
-                        priority = cueObj.optString("priority", "normal"),
-                        headline = headline.ifEmpty { detail.take(36) },
-                        detail = detail.ifEmpty { headline },
-                        timestampMs = cueObj.optLong("timestampMs", System.currentTimeMillis()),
-                    )
                 }
             }
             "ambient.status" -> {
@@ -1923,6 +1953,9 @@ class PietoUiState(
             quoteRef = channelQuoteDrafts[channelId]
         }
         drawerOpen = false
+        if (engineState == EngineState.Ready) {
+            ensureChannelMessagesLoaded(channelId)
+        }
     }
 
     fun channelNameOf(channelId: String): String =
@@ -2755,6 +2788,8 @@ class PietoUiState(
         private const val KEY_AMBIENT_MODE = "ambient_mode"
         private const val KEY_DELETED_TASK_IDS = "deleted_task_ids"
         private const val OLDER_HISTORY_PAGE_SIZE = 50
+        private const val FIRST_PAGE_MESSAGES = 50
+        private const val FIRST_PAGE_TASKS = 50
     }
 }
 

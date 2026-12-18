@@ -209,7 +209,7 @@
   }
   ```
 - **Engine HTTP**：
-  - `GET /api/connect/pending` → `{ "connects": [ /* pending cards */ ] }`（同时挂入 `/api/bootstrap` 的 `pendingConnects` 字段）
+  - `GET /api/connect/pending` → `{ "connects": [ /* pending cards */ ] }`
   - `POST /api/connect/:id/respond` → 入参 `{ "action": "skip" | "retry" | "submit", "value"?: "..." }`；返回 `{ "ok": true, "card": { ... } }`
   - `GET /mcp/oauth/callback/*` 与 `GET /oauth/*` → **置于 `server.mjs` 的 `Origin` 403 校验与 `/api/*` Bearer 鉴权之前**，转发给 `webserver/request`；包装 `res` 将 `mcp-client` 原始 `"回到 DSH"` 200 HTML 替换为 `302 Location: pieto://oauth/done`（带无技术词中文回跳兜底页）。
 - **Android `PhoneBridgeServer` Vault 接口**（复用现有 `127.0.0.1` + Bearer 鉴权）：

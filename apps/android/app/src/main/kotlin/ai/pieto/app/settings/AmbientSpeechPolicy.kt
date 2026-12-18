@@ -8,7 +8,7 @@ import java.util.UUID
 
 /**
  * 「听你所听」工作模式：与机内引擎 `POST /api/ambient/config` 契约一致。
- * - Passive：日常旁听（低打扰，攒批静默汇总；用户回车/唤醒词时直通受理 Agent）
+ * - Passive：日常旁听（低打扰，攒批静默汇总）
  * - Tactical：高敏军师（面试/谈判/吵架，对方发难自动提词）
  */
 enum class AmbientMode(val wireValue: String) {
@@ -26,12 +26,10 @@ enum class AmbientMode(val wireValue: String) {
 }
 
 /**
- * 纯 JVM 可测的环境语音过滤、唤醒词识别、短窗去重与事件契约构造器。
+ * 纯 JVM 可测的环境语音过滤、短窗去重与事件契约构造器。
  * 规则与引擎侧 `pieto-engine/src/plugins/event-hub.mjs` 保持对齐。
  */
 object AmbientSpeechPolicy {
-    val DEFAULT_WAKE_WORDS: List<String> = listOf("pieto")
-
     private val FILLER_REGEX = Regex("^[\\s，。！？,.!?嗯啊哦额呃哈呵嘶哼]+$")
     private val PUNCT_REGEX = Regex("[\\s，。！？,.!?、；;：:\"\"''()（）]")
 
@@ -43,15 +41,6 @@ object AmbientSpeechPolicy {
         return effective.length < 2
     }
 
-    fun detectWakeWord(text: String?, wakeWords: List<String> = DEFAULT_WAKE_WORDS): Boolean {
-        val lower = text?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        if (lower.isEmpty()) return false
-        return wakeWords.any { kw ->
-            val clean = kw.trim().lowercase(Locale.ROOT)
-            clean.isNotEmpty() && lower.contains(clean)
-        }
-    }
-
     fun currentSessionId(nowMs: Long = System.currentTimeMillis()): String {
         val fmt = SimpleDateFormat("yyyyMMdd-HH", Locale.US)
         return "ambient-${fmt.format(Date(nowMs))}"
@@ -59,7 +48,7 @@ object AmbientSpeechPolicy {
 
     /**
      * 构造符合 `POST /api/events/ingest` 的 `ambient_speech` 事件 JSON；
-     * 若属于空文本或纯噪声（且未命中唤醒词），返回 null 表示直接丢弃。
+     * 若属于空文本或纯噪声，返回 null 表示直接丢弃。
      */
     fun buildPayload(
         text: String,
@@ -73,13 +62,10 @@ object AmbientSpeechPolicy {
         clientEventId: String? = null,
         source: String = "phone_mic",
         sessionId: String = currentSessionId(timestampMs),
-        isWakeWord: Boolean = false,
-        wakeWords: List<String> = DEFAULT_WAKE_WORDS,
     ): JSONObject? {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) return null
-        val wake = isWakeWord || detectWakeWord(cleanText, wakeWords)
-        if (!wake && isNoise(cleanText)) return null
+        if (isNoise(cleanText)) return null
 
         val safeSpeaker = when (speaker.trim().lowercase(Locale.ROOT)) {
             "user", "known", "other", "unknown" -> speaker.trim().lowercase(Locale.ROOT)
@@ -126,7 +112,6 @@ object AmbientSpeechPolicy {
                     put("sessionId", sessionId.trim())
                 }
             }
-            .put("isWakeWord", wake)
     }
 }
 

@@ -22,6 +22,7 @@ class ChatVoiceInputControllerTest {
         private val frameSize: Int = 480, // 30ms at 16kHz
         private val startResult: Boolean = true,
         private val frameDelayMs: Long = 0L,
+        private val amplitude: Float = 0.25f,
     ) : AudioFrameSource {
         override val sampleRate: Int = 16_000
         private var emitted = 0
@@ -33,7 +34,7 @@ class ChatVoiceInputControllerTest {
             if (stopped.get() || emitted >= framesToEmit) return null
             if (frameDelayMs > 0L) Thread.sleep(frameDelayMs)
             emitted++
-            return FloatArray(frameSize) { 0.25f }
+            return FloatArray(frameSize) { amplitude }
         }
 
         override fun stop() {
@@ -226,6 +227,112 @@ class ChatVoiceInputControllerTest {
 
         withTimeout(5_000L) { done.await() }
         assertEquals(ChatVoiceInputError.TOO_SHORT, error)
+        assertEquals(0, transcriber.transcribeCalls.get())
+        assertEquals(ChatVoiceInputState.Idle, controller.state)
+    }
+
+    @Test
+    fun silentRecordingDoesNotCallTranscriberOrSend() = runBlocking {
+        val source = FakeAudioSource(framesToEmit = 15, amplitude = 0f) // 450ms silence
+        val transcriber = FakeTranscriber(resultText = ".")
+        val controller = ChatVoiceInputController(
+            scope = this,
+            ensureModelReady = { true },
+            transcriber = transcriber,
+            audioSourceFactory = { source },
+            ioDispatcher = Dispatchers.IO,
+            decodeDispatcher = Dispatchers.Default,
+        )
+
+        val done = CompletableDeferred<Unit>()
+        var transcribed: String? = null
+        var error: ChatVoiceInputError? = null
+
+        controller.startRecording(
+            onTranscribed = {
+                transcribed = it
+                done.complete(Unit)
+            },
+            onError = {
+                error = it
+                done.complete(Unit)
+            },
+        )
+
+        withTimeout(5_000L) { done.await() }
+        assertNull(transcribed)
+        assertEquals(ChatVoiceInputError.NO_SPEECH_DETECTED, error)
+        assertEquals(0, transcriber.transcribeCalls.get())
+        assertEquals(ChatVoiceInputState.Idle, controller.state)
+    }
+
+    @Test
+    fun punctuationOnlyTranscriptIsRejectedWithoutSending() = runBlocking {
+        val source = FakeAudioSource(framesToEmit = 15)
+        val transcriber = FakeTranscriber(resultText = "。")
+        val controller = ChatVoiceInputController(
+            scope = this,
+            ensureModelReady = { true },
+            transcriber = transcriber,
+            audioSourceFactory = { source },
+            ioDispatcher = Dispatchers.IO,
+            decodeDispatcher = Dispatchers.Default,
+        )
+
+        val done = CompletableDeferred<Unit>()
+        var transcribed: String? = null
+        var error: ChatVoiceInputError? = null
+
+        controller.startRecording(
+            onTranscribed = {
+                transcribed = it
+                done.complete(Unit)
+            },
+            onError = {
+                error = it
+                done.complete(Unit)
+            },
+        )
+
+        withTimeout(5_000L) { done.await() }
+        assertNull(transcribed)
+        assertEquals(ChatVoiceInputError.NO_SPEECH_DETECTED, error)
+        assertEquals(1, transcriber.transcribeCalls.get())
+        assertEquals(ChatVoiceInputState.Idle, controller.state)
+    }
+
+    @Test
+    fun speechGateRejectingNoiseSkipsTranscriber() = runBlocking {
+        val source = FakeAudioSource(framesToEmit = 15, amplitude = 0.25f)
+        val transcriber = FakeTranscriber(resultText = "Good, good, good, good.")
+        val controller = ChatVoiceInputController(
+            scope = this,
+            ensureModelReady = { true },
+            transcriber = transcriber,
+            audioSourceFactory = { source },
+            ioDispatcher = Dispatchers.IO,
+            decodeDispatcher = Dispatchers.Default,
+            speechGate = { _, _ -> false },
+        )
+
+        val done = CompletableDeferred<Unit>()
+        var transcribed: String? = null
+        var error: ChatVoiceInputError? = null
+
+        controller.startRecording(
+            onTranscribed = {
+                transcribed = it
+                done.complete(Unit)
+            },
+            onError = {
+                error = it
+                done.complete(Unit)
+            },
+        )
+
+        withTimeout(5_000L) { done.await() }
+        assertNull(transcribed)
+        assertEquals(ChatVoiceInputError.NO_SPEECH_DETECTED, error)
         assertEquals(0, transcriber.transcribeCalls.get())
         assertEquals(ChatVoiceInputState.Idle, controller.state)
     }

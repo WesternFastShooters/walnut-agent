@@ -106,7 +106,6 @@ object PietoEventForwarder {
         clientEventId: String? = null,
         source: String = "phone_mic",
         sessionId: String = AmbientSpeechPolicy.currentSessionId(timestampMs),
-        isWakeWord: Boolean = false,
         onComplete: (() -> Unit)? = null,
     ): Boolean {
         val payload = AmbientSpeechPolicy.buildPayload(
@@ -121,7 +120,6 @@ object PietoEventForwarder {
             clientEventId = clientEventId,
             source = source,
             sessionId = sessionId,
-            isWakeWord = isWakeWord,
         ) ?: run {
             onComplete?.invoke()
             return false

@@ -135,9 +135,7 @@ class AmbientPipelineTest {
         assertEquals("B", payload.getString("speakerLabel"))
         assertEquals("cid-123", payload.getString("clientEventId"))
         assertEquals(0.28, payload.getDouble("speakerScore"), 0.001)
-        assertEquals(listOf("pieto"), AmbientSpeechPolicy.DEFAULT_WAKE_WORDS)
-        assertFalse(AmbientSpeechPolicy.detectWakeWord("撇脱，记住我现在的声音"))
-        assertTrue(AmbientSpeechPolicy.detectWakeWord("Hey Pieto 帮我查一下"))
+        assertFalse(payload.has("isWakeWord"))
     }
 
     @Test

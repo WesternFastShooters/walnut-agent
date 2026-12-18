@@ -4,8 +4,13 @@ import ai.pieto.app.ambient.AmbientModelManager
 import ai.pieto.app.ambient.AudioFrameSource
 import ai.pieto.app.ambient.MicAudioCapture
 import ai.pieto.app.ambient.SherpaSenseVoiceTranscriber
+import ai.pieto.app.ambient.SherpaSileroVadSegmenter
 import ai.pieto.app.ambient.SpeechTranscriber
+import ai.pieto.app.settings.AmbientSpeechPolicy
+import kotlin.math.ln
+import kotlin.math.min
 import android.content.Context
+import android.util.Log
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,11 +58,20 @@ class ChatVoiceInputController(
     private val decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val maxDurationMs: Long = MAX_RECORD_DURATION_MS,
     private val minDurationMs: Long = MIN_RECORD_DURATION_MS,
+    private val speechGate: ((FloatArray, Int) -> Boolean)? = null,
 ) {
     companion object {
+        private const val TAG = "ChatVoiceInput"
         const val SAMPLE_RATE = MicAudioCapture.DEFAULT_SAMPLE_RATE
         const val MAX_RECORD_DURATION_MS = 60_000L
         const val MIN_RECORD_DURATION_MS = 300L
+        private const val SPEECH_RMS_THRESHOLD = 0.006f
+        private const val MIN_VOICED_MS = 150L
+        private const val LEVEL_FLOOR_RMS = 0.0015f
+        private const val LEVEL_CEIL_RATIO = 40f
+
+        fun isMeaningfulTranscript(text: String): Boolean =
+            text.isNotBlank() && !AmbientSpeechPolicy.isNoise(text)
 
         fun create(
             context: Context,
@@ -65,6 +79,26 @@ class ChatVoiceInputController(
         ): ChatVoiceInputController {
             val modelManager = AmbientModelManager(context.applicationContext ?: context)
             val transcriber = SherpaSenseVoiceTranscriber(modelManager = modelManager, numThreads = 2)
+            var vad: SherpaSileroVadSegmenter? = null
+            fun speechGate(samples: FloatArray, sampleRate: Int): Boolean {
+                val segmenter = vad ?: SherpaSileroVadSegmenter(modelFile = modelManager.vadModelFile).also {
+                    vad = it
+                }
+                if (!segmenter.isAvailable()) return true
+                segmenter.reset()
+                var speechMs = 0L
+                val frameSize = 480
+                var cursor = 0
+                while (cursor < samples.size) {
+                    val end = min(cursor + frameSize, samples.size)
+                    val frame = samples.copyOfRange(cursor, end)
+                    speechMs += segmenter.acceptFrame(frame, sampleRate).sumOf { it.durationMs }
+                    cursor = end
+                }
+                speechMs += segmenter.flush(sampleRate).sumOf { it.durationMs }
+                segmenter.reset()
+                return speechMs >= 200L
+            }
             return ChatVoiceInputController(
                 scope = scope,
                 ensureModelReady = {
@@ -77,8 +111,17 @@ class ChatVoiceInputController(
                     }
                 },
                 transcriber = transcriber,
+                speechGate = ::speechGate,
             )
         }
+    }
+
+    private fun logInfo(msg: String) {
+        runCatching { Log.i(TAG, msg) }
+    }
+
+    private fun logWarn(msg: String, t: Throwable) {
+        runCatching { Log.w(TAG, msg, t) }
     }
 
     var state by mutableStateOf<ChatVoiceInputState>(ChatVoiceInputState.Idle)
@@ -99,7 +142,11 @@ class ChatVoiceInputController(
         onTranscribed: (String) -> Unit,
         onError: (ChatVoiceInputError) -> Unit,
     ) {
-        if (state !is ChatVoiceInputState.Idle) return
+        if (state !is ChatVoiceInputState.Idle) {
+            logInfo("startRecording ignored: busy state=$state")
+            return
+        }
+        logInfo("startRecording requested")
         stopRequested.set(false)
         cancelRequested.set(false)
 
@@ -137,6 +184,7 @@ class ChatVoiceInputController(
                 val source = audioSourceFactory()
                 activeSource = source
                 val started = withContext(ioDispatcher) { source.start() }
+                logInfo("mic start result=$started")
                 if (!started) {
                     activeSource = null
                     state = ChatVoiceInputState.Idle
@@ -161,21 +209,36 @@ class ChatVoiceInputController(
                 val maxSamples = ((sampleRate.toLong() * maxDurationMs) / 1_000L).toInt()
                 val chunks = ArrayList<FloatArray>(256)
                 var totalSamples = 0
+                var voicedMs = 0L
+                var peakRms = 0f
                 state = ChatVoiceInputState.Recording(elapsedMs = 0L, level = 0f)
 
                 try {
                     withContext(ioDispatcher) {
                         while (isActive && !stopRequested.get() && !cancelRequested.get() && totalSamples < maxSamples) {
-                            val frame = source.readFrame() ?: break
+                            val frame = source.readFrame()
+                            if (frame == null) {
+                                logInfo("readFrame returned null: samples=$totalSamples elapsedMs=${(totalSamples.toLong() * 1000L) / sampleRate} stop=${stopRequested.get()} cancel=${cancelRequested.get()}")
+                                break
+                            }
                             chunks.add(frame)
                             totalSamples += frame.size
+                            if (cancelRequested.get()) break
                             val elapsedMs = (totalSamples.toLong() * 1_000L) / sampleRate
                             val rms = MicAudioCapture.computeRms(frame)
-                            val normalizedLevel = (rms * 8f).coerceIn(0f, 1f)
-                            state = ChatVoiceInputState.Recording(
-                                elapsedMs = elapsedMs,
-                                level = normalizedLevel,
-                            )
+                            if (rms > peakRms) peakRms = rms
+                            if (rms >= SPEECH_RMS_THRESHOLD) {
+                                voicedMs += (frame.size.toLong() * 1_000L) / sampleRate
+                            }
+                            val normalizedLevel = (ln(
+                                (rms / LEVEL_FLOOR_RMS).coerceAtLeast(1f).toDouble(),
+                            ) / ln(LEVEL_CEIL_RATIO.toDouble())).toFloat().coerceIn(0f, 1f)
+                            if (!cancelRequested.get()) {
+                                state = ChatVoiceInputState.Recording(
+                                    elapsedMs = elapsedMs,
+                                    level = normalizedLevel,
+                                )
+                            }
                         }
                     }
                 } finally {
@@ -193,21 +256,42 @@ class ChatVoiceInputController(
                 }
 
                 val recordedMs = (totalSamples.toLong() * 1_000L) / sampleRate
+                logInfo("recording loop ended: samples=$totalSamples recordedMs=$recordedMs stop=${stopRequested.get()} cancel=${cancelRequested.get()}")
                 if (totalSamples == 0 || recordedMs < minDurationMs) {
                     state = ChatVoiceInputState.Idle
                     onError(ChatVoiceInputError.TOO_SHORT)
                     return@launch
                 }
+                if (voicedMs < MIN_VOICED_MS) {
+                    logInfo("skip transcribe: no meaningful voice voicedMs=$voicedMs peakRms=$peakRms recordedMs=$recordedMs")
+                    state = ChatVoiceInputState.Idle
+                    onError(ChatVoiceInputError.NO_SPEECH_DETECTED)
+                    return@launch
+                }
+
+                val merged = mergeChunks(chunks, totalSamples)
+                val gate = speechGate
+                if (gate != null) {
+                    val hasSpeech = withContext(decodeDispatcher) { gate(merged, sampleRate) }
+                    logInfo("speech gate result=$hasSpeech voicedMs=$voicedMs peakRms=$peakRms")
+                    if (!hasSpeech) {
+                        state = ChatVoiceInputState.Idle
+                        onError(ChatVoiceInputError.NO_SPEECH_DETECTED)
+                        return@launch
+                    }
+                }
 
                 state = ChatVoiceInputState.Transcribing
-                val merged = mergeChunks(chunks, totalSamples)
+                val transcribeStartMs = System.currentTimeMillis()
                 val result = withContext(decodeDispatcher) {
                     transcriber.transcribe(merged, sampleRate)
                 }
+                logInfo("transcribe done in ${System.currentTimeMillis() - transcribeStartMs}ms: textLen=${result?.text?.trim()?.length ?: 0}")
 
                 state = ChatVoiceInputState.Idle
                 val text = result?.text?.trim().orEmpty()
-                if (text.isEmpty()) {
+                logInfo("transcript check: textLen=${text.length} meaningful=${isMeaningfulTranscript(text)} voicedMs=$voicedMs peakRms=$peakRms")
+                if (!isMeaningfulTranscript(text)) {
                     onError(ChatVoiceInputError.NO_SPEECH_DETECTED)
                 } else {
                     onTranscribed(text)
@@ -215,7 +299,8 @@ class ChatVoiceInputController(
             } catch (ce: CancellationException) {
                 state = ChatVoiceInputState.Idle
                 throw ce
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                Log.w(TAG, "voice input failed: ${t.javaClass.simpleName}: ${t.message}", t)
                 state = ChatVoiceInputState.Idle
                 onError(ChatVoiceInputError.NO_SPEECH_DETECTED)
             } finally {
@@ -226,6 +311,7 @@ class ChatVoiceInputController(
 
     /** 结束当前录音并进入离线转写（若尚未进入录音态则安全结束）。 */
     fun stopAndTranscribe() {
+        logInfo("stopAndTranscribe called: state=$state active=${activeJob != null}")
         if (activeJob != null || state is ChatVoiceInputState.Recording || state is ChatVoiceInputState.PreparingModel) {
             stopRequested.set(true)
         }
@@ -233,6 +319,7 @@ class ChatVoiceInputController(
 
     /** 取消当前录音或准备过程，不触发转写。 */
     fun cancel() {
+        logInfo("cancel called: state=$state active=${activeJob != null}")
         cancelRequested.set(true)
         stopRequested.set(true)
         val source = activeSource

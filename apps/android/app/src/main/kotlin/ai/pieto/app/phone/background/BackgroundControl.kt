@@ -31,7 +31,7 @@ class BackgroundControl private constructor(context: Context) {
             mode == "off" -> "后台无感模式已关闭"
             connected -> null
             hub.lastHandoffRejection != null -> "后台助手交接被拒：${hub.lastHandoffRejection}"
-            else -> "后台虚拟屏助手未启动，请用电脑执行 USB 一键命令或授权 Shizuku"
+            else -> "手机操作助手还没准备好，需要用户按提示完成授权"
         }
         val priv = linkedMapOf<String, Any?>(
             "ready" to connected,
@@ -68,7 +68,7 @@ class BackgroundControl private constructor(context: Context) {
         }
         return linkedMapOf(
             "ok" to false,
-            "reason" to "后台虚拟屏助手未启动，请先连接电脑运行 USB 启动脚本或开启 Shizuku",
+            "reason" to "手机操作助手还没准备好，需要用户按提示完成授权",
         )
     }
 
@@ -96,10 +96,10 @@ class BackgroundControl private constructor(context: Context) {
     fun adbStartPairing(): Map<String, Any?> {
         hub.writeUsbScript()
         if (hub.isConnected()) return linkedMapOf("ok" to true, "reason" to "后台助手已就绪")
-        if (hub.tryBindShizuku()) return linkedMapOf("ok" to true, "reason" to "Shizuku 后台助手已连接")
+        if (hub.tryBindShizuku()) return linkedMapOf("ok" to true, "reason" to "手机操作助手已连接")
         return linkedMapOf(
             "ok" to false,
-            "reason" to "请点击下方「复制 USB 启动命令」在电脑终端执行：${hub.usbCommand()}",
+            "reason" to "手机操作助手需要用户按提示完成授权",
         )
     }
 
@@ -109,7 +109,7 @@ class BackgroundControl private constructor(context: Context) {
         if (hub.tryBindShizuku()) return linkedMapOf("ok" to true, "reason" to null)
         return linkedMapOf(
             "ok" to false,
-            "reason" to "尚未检测到后台助手连接，请先运行 USB 启动命令或授权 Shizuku",
+            "reason" to "手机操作助手还没准备好，需要用户按提示完成授权",
         )
     }
 
