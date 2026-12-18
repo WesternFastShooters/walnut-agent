@@ -1,16 +1,22 @@
 package ai.pieto.app.settings
 
+import ai.pieto.app.ambient.AmbientEventOutbox
 import ai.pieto.app.phone.SmsPolicyHelper
+import ai.pieto.app.runtime.PietoRuntimeController
+import android.content.Context
 import android.util.Log
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 统一事件上行转发器：将 Spec 第 0 章规定的仅有的 2 个底层事件源
- * （1. 收到新短信；2. 收到白名单应用通知）推送至机内 Node 引擎 `POST /api/events/ingest`。
+ * 统一事件上行转发器：将底层事件源
+ * （1. 收到新短信；2. 收到白名单应用通知；3. 听你所听环境语音）推送至机内 Node 引擎 `POST /api/events/ingest`。
  */
 object PietoEventForwarder {
     private const val TAG = "PietoEventForwarder"
@@ -19,9 +25,15 @@ object PietoEventForwarder {
     @Volatile
     var ingestUrl: String = DEFAULT_INGEST_URL
 
-    private val executor = Executors.newSingleThreadExecutor { r ->
+    private val ambientDedup = AmbientSpeechDedup(windowMs = 2_000L)
+
+    private val executor = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "pieto-event-forwarder").apply { isDaemon = true }
     }
+    private val ambientOutbox = AmbientEventOutbox()
+    private val outboxSeq = AtomicLong(0L)
+    @Volatile
+    private var retryFuture: ScheduledFuture<*>? = null
 
     /** 推送「收到新短信」事件；营销短信本地拦截，验证码标记绝不入长期记忆。 */
     fun pushSms(
@@ -29,6 +41,7 @@ object PietoEventForwarder {
         timestampMs: Long,
         body: String,
         onComplete: (() -> Unit)? = null,
+        context: Context? = null,
     ): Boolean {
         val cleanSender = sender.trim()
         val cleanBody = body.trim()
@@ -49,7 +62,7 @@ object PietoEventForwarder {
             .put("isVerificationCode", isOtp)
             .put("allowLongTermMemory", !isOtp)
 
-        enqueuePost(payload, onComplete)
+        enqueuePost(context = context, payload = payload, onComplete = onComplete)
         return true
     }
 
@@ -61,6 +74,7 @@ object PietoEventForwarder {
         title: String,
         text: String,
         key: String = "",
+        context: Context? = null,
     ): Boolean {
         val cleanPkg = packageName.trim()
         val cleanTitle = title.trim()
@@ -75,16 +89,175 @@ object PietoEventForwarder {
             .put("text", cleanText)
             .put("key", key)
 
-        enqueuePost(payload, null)
+        enqueuePost(context = context, payload = payload, onComplete = null)
         return true
     }
 
-    private fun enqueuePost(payload: JSONObject, onComplete: (() -> Unit)?) {
+    /** 推送「听你所听（环境语音转写）」事件；噪声与短窗重复在端侧先拦截，投递走可靠重试队列。 */
+    fun pushAmbientSpeech(
+        text: String,
+        timestampMs: Long = System.currentTimeMillis(),
+        durationMs: Long = 0L,
+        confidence: Float? = null,
+        speaker: String = "unknown",
+        speakerLabel: String? = null,
+        speakerNote: String? = null,
+        speakerScore: Float? = null,
+        clientEventId: String? = null,
+        source: String = "phone_mic",
+        sessionId: String = AmbientSpeechPolicy.currentSessionId(timestampMs),
+        isWakeWord: Boolean = false,
+        onComplete: (() -> Unit)? = null,
+    ): Boolean {
+        val payload = AmbientSpeechPolicy.buildPayload(
+            text = text,
+            timestampMs = timestampMs,
+            durationMs = durationMs,
+            confidence = confidence,
+            speaker = speaker,
+            speakerLabel = speakerLabel,
+            speakerNote = speakerNote,
+            speakerScore = speakerScore,
+            clientEventId = clientEventId,
+            source = source,
+            sessionId = sessionId,
+            isWakeWord = isWakeWord,
+        ) ?: run {
+            onComplete?.invoke()
+            return false
+        }
+        if (!ambientDedup.shouldAccept(payload.optString("text"), timestampMs)) {
+            onComplete?.invoke()
+            return false
+        }
+        val id = payload.optString("clientEventId").ifBlank { "amb-$timestampMs" }
+        ambientOutbox.enqueue(id = id, jsonBody = payload.toString(), createdAtMs = timestampMs)
+        scheduleOutboxFlush(delayMs = 0L, onComplete = onComplete)
+        return true
+    }
+
+    /** 引擎恢复就绪时立即触发一次积压事件（环境语音 / 短信 / 通知）补发。 */
+    fun flushPendingEvents(context: Context? = null) {
+        @Suppress("UNUSED_VARIABLE")
+        val appContext = context?.applicationContext
+        ambientOutbox.forceRetryNow()
+        scheduleOutboxFlush(delayMs = 0L, onComplete = null)
+    }
+
+    /** 引擎恢复就绪时立即触发一次积压语音事件补发（Spec 7.2 / 7.3）。 */
+    fun flushAmbientOutbox() {
+        flushPendingEvents(context = null)
+    }
+
+    fun pendingAmbientOutboxCount(): Int = ambientOutbox.size()
+
+    private fun scheduleOutboxFlush(delayMs: Long, onComplete: (() -> Unit)?) {
+        executor.schedule({
+            try {
+                drainOutboxNow()
+            } finally {
+                onComplete?.invoke()
+            }
+        }, delayMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+    }
+
+    private fun drainOutboxNow() {
+        try {
+            ambientOutbox.flush { item ->
+                val code = postJson(ingestUrl, item.jsonBody)
+                code in 200..299
+            }
+            if (ambientOutbox.size() > 0) {
+                scheduleOutboxRetry()
+            }
+        } catch (t: Throwable) {
+            runCatching { Log.d(TAG, "Event outbox flush deferred: ${t.message}") }
+        }
+    }
+
+    private fun scheduleOutboxRetry() {
+        val waitMs = ambientOutbox.nextRetryDelayMs()
+            .coerceAtLeast(AmbientEventOutbox.DEFAULT_BASE_BACKOFF_MS)
+        retryFuture?.cancel(false)
+        retryFuture = executor.schedule(
+            { scheduleOutboxFlush(delayMs = 0L, onComplete = null) },
+            waitMs,
+            TimeUnit.MILLISECONDS,
+        )
+    }
+
+    private fun buildOutboxEventId(kind: String, payload: JSONObject, timestampMs: Long): String {
+        val explicitId = payload.optString("clientEventId").ifBlank { payload.optString("key") }
+        val seq = outboxSeq.incrementAndGet()
+        return if (explicitId.isNotBlank()) "$kind-$explicitId-$seq" else "$kind-$timestampMs-$seq"
+    }
+
+    /** 将「日常旁听 / 高敏军师」模式热同步到机内引擎 `POST /api/ambient/config`。 */
+    fun syncAmbientMode(mode: AmbientMode, onComplete: (() -> Unit)? = null) {
+        val target = resolveEngineEndpoint("/api/ambient/config")
+        val body = JSONObject().put("mode", mode.wireValue).toString()
         executor.execute {
             try {
-                postJson(ingestUrl, payload.toString())
+                postJson(target, body)
             } catch (t: Throwable) {
-                runCatching { Log.d(TAG, "Event ingest skipped (engine not ready): ${t.message}") }
+                runCatching { Log.d(TAG, "Ambient mode sync skipped (engine not ready): ${t.message}") }
+            } finally {
+                onComplete?.invoke()
+            }
+        }
+    }
+
+    internal fun resetAmbientDedupForTest() {
+        ambientDedup.clear()
+        ambientOutbox.clear()
+    }
+
+    internal fun resolveEngineEndpoint(path: String): String {
+        val base = ingestUrl.substringBefore("/api/events/ingest").trimEnd('/')
+        return "$base$path"
+    }
+
+    private fun enqueuePost(payload: JSONObject, onComplete: (() -> Unit)?) {
+        enqueuePost(context = null, payload = payload, onComplete = onComplete)
+    }
+
+    private fun enqueuePost(
+        context: Context?,
+        payload: JSONObject,
+        onComplete: (() -> Unit)? = null,
+    ) {
+        val body = payload.toString()
+        val kind = payload.optString("kind", "event").ifBlank { "event" }
+        val allowOutbox = payload.optBoolean("allowLongTermMemory", true)
+        val timestampMs = payload.optLong("timestampMs", 0L).takeIf { it > 0L }
+            ?: System.currentTimeMillis()
+        @Suppress("UNUSED_VARIABLE")
+        val appContext = context?.applicationContext
+        executor.execute {
+            try {
+                var delivered = false
+                try {
+                    val code = postJson(ingestUrl, body)
+                    delivered = code in 200..299
+                    if (!delivered) {
+                        runCatching { Log.d(TAG, "Event ingest returned HTTP $code for kind=$kind") }
+                    }
+                } catch (t: Throwable) {
+                    runCatching { Log.d(TAG, "Event ingest failed (engine not ready): ${t.message}") }
+                }
+
+                if (delivered) {
+                    if (ambientOutbox.size() > 0) {
+                        ambientOutbox.forceRetryNow()
+                        drainOutboxNow()
+                    }
+                } else if (allowOutbox) {
+                    val id = buildOutboxEventId(kind, payload, timestampMs)
+                    ambientOutbox.enqueue(id = id, jsonBody = body, createdAtMs = timestampMs)
+                    scheduleOutboxRetry()
+                } else {
+                    runCatching { Log.d(TAG, "Skip outbox enqueue for sensitive event kind=$kind") }
+                }
             } finally {
                 onComplete?.invoke()
             }
@@ -98,6 +271,10 @@ object PietoEventForwarder {
             readTimeout = 2000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            val token = PietoRuntimeController.apiToken().trim()
+            if (token.isNotEmpty()) {
+                setRequestProperty("Authorization", "Bearer $token")
+            }
         }
         return try {
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }

@@ -50,6 +50,8 @@ object PietoPreferences {
     private const val KEY_CROSS_APP_ENABLED = "cross_app_enabled"
     private const val KEY_REMINDERS_ENABLED = "reminders_enabled"
     private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
+    private const val KEY_LOW_BALANCE_THRESHOLD = "low_balance_threshold"
+    private const val KEY_SKIP_SUMMARY_DELETE_CONFIRM = "skip_summary_delete_confirm"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -110,5 +112,23 @@ object PietoPreferences {
 
     fun setOnboardingCompleted(context: Context, completed: Boolean) {
         prefs(context).edit().putBoolean(KEY_ONBOARDING_COMPLETED, completed).apply()
+    }
+
+    fun getLowBalanceThreshold(context: Context): Double =
+        prefs(context).getString(KEY_LOW_BALANCE_THRESHOLD, null)
+            ?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it >= 0.0 }
+            ?: ai.pieto.app.data.DEFAULT_LOW_BALANCE_THRESHOLD
+
+    fun setLowBalanceThreshold(context: Context, threshold: Double) {
+        val safe = threshold.takeIf { it.isFinite() && it >= 0.0 } ?: ai.pieto.app.data.DEFAULT_LOW_BALANCE_THRESHOLD
+        prefs(context).edit().putString(KEY_LOW_BALANCE_THRESHOLD, safe.toString()).apply()
+    }
+
+    fun getSkipSummaryDeleteConfirm(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SKIP_SUMMARY_DELETE_CONFIRM, false)
+
+    fun setSkipSummaryDeleteConfirm(context: Context, skip: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SKIP_SUMMARY_DELETE_CONFIRM, skip).apply()
     }
 }

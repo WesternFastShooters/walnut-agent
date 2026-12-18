@@ -1,8 +1,14 @@
 package ai.pieto.app.settings
 
 import ai.pieto.app.BuildConfig
+import ai.pieto.app.ambient.AmbientModelManager
+import ai.pieto.app.ambient.VoiceprintStore
 import ai.pieto.app.i18n.AppLanguage
+import ai.pieto.app.runtime.PietoRuntimeController
+import ai.pieto.app.runtime.PietoRuntimeService
 import android.content.Context
+import android.content.Intent
+import android.os.Process
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -58,7 +64,7 @@ data class PietoBackupManifest(
             }
             val appId = obj.optString("appId", "")
             if (appId != EXPECTED_APP_ID) {
-                throw BackupException("该文件不是撇脱（Pieto）的备份包")
+                throw BackupException("该文件不是有效的备份包")
             }
             val entriesArr = obj.optJSONArray("entries")
                 ?: throw BackupException("备份清单缺少 entries 字段")
@@ -86,25 +92,34 @@ data class PietoBackupManifest(
 
 /**
  * 撇脱本地全量备份引擎（纯 JVM 实现，便于直接做单元测试；参考 Mika BackupEngine）：
- * - 导出 `dataDir`（`files/pieto-data/` 下的聊天、摘要、任务、附件等）与 `shared_prefs` 下的 XML（API Key、外观、通知免打扰、语言）；
+ * - 导出 `dataDir`（`files/pieto-data/` 下的聊天、摘要、任务、附件等）、`shared_prefs` 下的 XML（API Key、外观、通知免打扰、语言）
+ *   以及用户声纹文件 `files/ambient-models/user_voiceprint.bin`；
  * - 排除大型可重建目录（`pieto-runtime/`、`sandbox/`）；
+ * - 读写磁盘前通过 `beforeDataAccess` / `afterDataAccess` 暂停/恢复本地运行时，避免 SQLite WAL 热读写竞争；
  * - 导入时做清单校验、Zip-Slip 路径防穿越、大小上限防护，先全部解包校验成功再原子落盘替换。
  */
 class PietoBackupEngine(
     private val dataDir: File,
     private val sharedPrefsDir: File,
+    private val voiceprintFile: File? = null,
+    private val voiceprintsDir: File? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val appVersionName: String = "",
     private val appVersionCode: Long = 0L,
     private val readAppLanguage: () -> String? = { null },
     private val applyAppLanguage: (String?) -> Unit = {},
+    private val beforeDataAccess: () -> Unit = {},
+    private val afterDataAccess: () -> Unit = {},
     private val afterImport: () -> Unit = {},
 ) {
     companion object {
         const val MAX_BACKUP_BYTES: Long = 128L * 1024 * 1024
+        const val VOICEPRINT_ENTRY_PATH = "ambient/user_voiceprint.bin"
+        const val VOICEPRINTS_PREFIX = "ambient/voiceprints/"
         private const val MANIFEST_PATH = "manifest.json"
         private const val DATA_PREFIX = "data/"
         private const val PREFS_PREFIX = "shared_prefs/"
+        private const val RUNTIME_STOP_GRACE_MS = 600L
         private val EXCLUDED_LABELS = listOf(
             "pieto-runtime/ (re-extracted from app bundle)",
             "sandbox/ (re-extracted from app bundle)",
@@ -112,24 +127,58 @@ class PietoBackupEngine(
 
         fun create(
             context: Context,
+            beforeDataAccess: (() -> Unit)? = null,
+            afterDataAccess: (() -> Unit)? = null,
             afterImport: () -> Unit = {},
         ): PietoBackupEngine {
             val app = context.applicationContext ?: context
+            val defaultBefore: () -> Unit = {
+                runCatching { app.stopService(Intent(app, PietoRuntimeService::class.java)) }
+                runCatching { Thread.sleep(RUNTIME_STOP_GRACE_MS) }
+            }
+            val defaultAfter: () -> Unit = {
+                runCatching { PietoRuntimeController.start(app) }
+            }
             return PietoBackupEngine(
                 dataDir = File(app.filesDir, "pieto-data"),
                 sharedPrefsDir = File(app.applicationInfo.dataDir, "shared_prefs"),
+                voiceprintFile = VoiceprintStore.userVoiceprintFile(app),
+                voiceprintsDir = File(app.filesDir, VoiceprintStore.DIR_NAME),
                 appVersionName = BuildConfig.VERSION_NAME,
                 appVersionCode = BuildConfig.VERSION_CODE.toLong(),
                 readAppLanguage = { AppLanguage.current(app).tag },
                 applyAppLanguage = { tag -> AppLanguage.set(app, AppLanguage.fromTag(tag)) },
+                beforeDataAccess = beforeDataAccess ?: defaultBefore,
+                afterDataAccess = afterDataAccess ?: defaultAfter,
                 afterImport = afterImport,
             )
+        }
+
+        /**
+         * 彻底重启 App 进程，避免 Android `SharedPreferencesImpl` 内存旧缓存覆盖刚恢复的 `shared_prefs` XML 文件。
+         */
+        fun restartAppProcess(context: Context) {
+            val app = context.applicationContext ?: context
+            val launchIntent = app.packageManager.getLaunchIntentForPackage(app.packageName)
+            if (launchIntent != null) {
+                val restartIntent = launchIntent.component?.let { component ->
+                    Intent.makeRestartActivityTask(component)
+                } ?: launchIntent.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                }
+                restartIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                app.startActivity(restartIntent)
+            }
+            Process.killProcess(Process.myPid())
+            Runtime.getRuntime().exit(0)
         }
     }
 
     /** 当前安装是否已有数据（用于导入前提示是否覆盖）。 */
     fun hasExistingData(): Boolean {
         if (dataDir.isDirectory && collectDataFiles().isNotEmpty()) return true
+        if (voiceprintFile != null && voiceprintFile.isFile) return true
+        if (voiceprintsDir != null && collectDirFiles(voiceprintsDir).isNotEmpty()) return true
         val prefs = sharedPrefsDir.listFiles()?.filter { it.isFile && it.name.endsWith(".xml") }.orEmpty()
         return prefs.isNotEmpty()
     }
@@ -158,16 +207,36 @@ class PietoBackupEngine(
             entryPaths += zipPath
         }
 
-        collectDataFiles().forEach { (relPath, file) ->
-            addPayload("$DATA_PREFIX$relPath", file)
-        }
+        beforeDataAccess()
+        try {
+            collectDataFiles()
+                .filter { (relPath, _) ->
+                    relPath != "connectors/vault.enc.json"
+                        && !relPath.startsWith("connectors/vault.enc.json.")
+                }
+                .forEach { (relPath, file) ->
+                    addPayload("$DATA_PREFIX$relPath", file)
+                }
 
-        sharedPrefsDir.listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".xml") }
-            ?.sortedBy { it.name }
-            ?.forEach { file ->
-                addPayload("$PREFS_PREFIX${file.name}", file)
+            sharedPrefsDir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".xml") }
+                ?.sortedBy { it.name }
+                ?.forEach { file ->
+                    addPayload("$PREFS_PREFIX${file.name}", file)
+                }
+
+            if (voiceprintsDir != null && voiceprintsDir.isDirectory) {
+                collectDirFiles(voiceprintsDir)
+                    .filter { (rel, _) -> !rel.startsWith("pending_") }
+                    .forEach { (rel, file) ->
+                        addPayload("$VOICEPRINTS_PREFIX$rel", file)
+                    }
+            } else if (voiceprintFile != null && voiceprintFile.isFile) {
+                addPayload(VOICEPRINT_ENTRY_PATH, voiceprintFile)
             }
+        } finally {
+            runCatching { afterDataAccess() }
+        }
 
         val manifest = PietoBackupManifest(
             appVersionName = appVersionName,
@@ -216,24 +285,47 @@ class PietoBackupEngine(
         }
         val (manifest, filesByPath) = readAndValidateZip(input)
 
-        if (replace) {
-            if (dataDir.exists()) {
-                dataDir.deleteRecursively()
+        beforeDataAccess()
+        try {
+            if (replace) {
+                if (dataDir.exists()) {
+                    dataDir.deleteRecursively()
+                }
+                sharedPrefsDir.listFiles()
+                    ?.filter { it.isFile && it.name.endsWith(".xml") }
+                    ?.forEach { it.delete() }
+                voiceprintFile?.takeIf { it.exists() }?.delete()
+                if (voiceprintsDir != null && voiceprintsDir.exists()) {
+                    voiceprintsDir.deleteRecursively()
+                }
             }
-            sharedPrefsDir.listFiles()
-                ?.filter { it.isFile && it.name.endsWith(".xml") }
-                ?.forEach { it.delete() }
-        }
 
-        dataDir.mkdirs()
-        sharedPrefsDir.mkdirs()
+            dataDir.mkdirs()
+            sharedPrefsDir.mkdirs()
 
-        for (entryPath in manifest.entries) {
-            val bytes = filesByPath[entryPath]
-                ?: throw BackupException("备份包缺少清单声明的文件：$entryPath")
-            val target = resolveSafeTarget(entryPath)
-            target.parentFile?.mkdirs()
-            writeAtomically(target, bytes)
+            for (entryPath in manifest.entries) {
+                val bytes = filesByPath[entryPath]
+                    ?: throw BackupException("备份包缺少清单声明的文件：$entryPath")
+                if (entryPath == VOICEPRINT_ENTRY_PATH) {
+                    val vpTarget = voiceprintFile ?: continue
+                    vpTarget.parentFile?.mkdirs()
+                    writeAtomically(vpTarget, bytes)
+                    continue
+                }
+                if (entryPath.startsWith(VOICEPRINTS_PREFIX)) {
+                    val vpDir = voiceprintsDir ?: continue
+                    val rel = entryPath.removePrefix(VOICEPRINTS_PREFIX)
+                    val target = File(vpDir, rel)
+                    target.parentFile?.mkdirs()
+                    writeAtomically(target, bytes)
+                    continue
+                }
+                val target = resolveSafeTarget(entryPath)
+                target.parentFile?.mkdirs()
+                writeAtomically(target, bytes)
+            }
+        } finally {
+            runCatching { afterDataAccess() }
         }
 
         runCatching { applyAppLanguage(manifest.appLanguageTag) }
@@ -241,14 +333,16 @@ class PietoBackupEngine(
         return manifest
     }
 
-    private fun collectDataFiles(): List<Pair<String, File>> {
-        if (!dataDir.isDirectory) return emptyList()
+    private fun collectDataFiles(): List<Pair<String, File>> = collectDirFiles(dataDir)
+
+    private fun collectDirFiles(root: File): List<Pair<String, File>> {
+        if (!root.isDirectory) return emptyList()
         val result = mutableListOf<Pair<String, File>>()
-        val rootCanonical = dataDir.canonicalFile
+        val rootCanonical = root.canonicalFile
         fun walk(dir: File, prefix: String) {
             val children = dir.listFiles()?.sortedBy { it.name } ?: return
             for (child in children) {
-                // Skip symlinks or files escaping dataDir
+                // Skip symlinks or files escaping root
                 if (!child.canonicalPath.startsWith(rootCanonical.path)) continue
                 val rel = if (prefix.isEmpty()) child.name else "$prefix/${child.name}"
                 if (child.isDirectory) {
@@ -258,7 +352,7 @@ class PietoBackupEngine(
                 }
             }
         }
-        walk(dataDir, "")
+        walk(root, "")
         return result
     }
 
@@ -317,7 +411,9 @@ class PietoBackupEngine(
             throw BackupException("备份包包含不安全路径：$path")
         }
         val okPrefix = path.startsWith(DATA_PREFIX) ||
-            (path.startsWith(PREFS_PREFIX) && segments.size == 2 && path.endsWith(".xml"))
+            (path.startsWith(PREFS_PREFIX) && segments.size == 2 && path.endsWith(".xml")) ||
+            path == VOICEPRINT_ENTRY_PATH ||
+            path.startsWith(VOICEPRINTS_PREFIX)
         if (!okPrefix) {
             throw BackupException("备份包包含未授权条目：$path")
         }

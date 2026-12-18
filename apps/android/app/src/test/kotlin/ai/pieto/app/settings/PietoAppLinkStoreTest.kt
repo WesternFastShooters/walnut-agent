@@ -13,91 +13,6 @@ class PietoAppLinkStoreTest {
     val tmp = TemporaryFolder()
 
     @Test
-    fun journalRespectsEnabledDigestWhitelistSelfFilterAndDedup() {
-        val journal = AppLinkJournal(File(tmp.root, "applink-notices.jsonl"))
-        val ownPkg = "ai.pieto.app"
-        val now = 1_700_000_000_000L
-
-        val baseCfg = AppLinkConfig(
-            enabled = true,
-            dailyDigest = true,
-            allowedPackages = setOf("com.tencent.mm"),
-        )
-
-        // Disabled -> ignored
-        assertFalse(
-            journal.appendIfEligible(
-                baseCfg.copy(enabled = false),
-                ownPkg,
-                CapturedNotice(now, "com.tencent.mm", "Alice", "Hello"),
-                now,
-            ),
-        )
-        // Daily digest off -> ignored
-        assertFalse(
-            journal.appendIfEligible(
-                baseCfg.copy(dailyDigest = false),
-                ownPkg,
-                CapturedNotice(now, "com.tencent.mm", "Alice", "Hello"),
-                now,
-            ),
-        )
-        // Non-whitelisted package -> ignored
-        assertFalse(
-            journal.appendIfEligible(
-                baseCfg,
-                ownPkg,
-                CapturedNotice(now, "com.other.app", "Promo", "Sale"),
-                now,
-            ),
-        )
-        // Self package -> ignored even if accidentally added
-        assertFalse(
-            journal.appendIfEligible(
-                baseCfg.copy(allowedPackages = setOf(ownPkg)),
-                ownPkg,
-                CapturedNotice(now, ownPkg, "Pieto", "Self"),
-                now,
-            ),
-        )
-        // Whitelisted -> stored
-        assertTrue(
-            journal.appendIfEligible(
-                baseCfg,
-                ownPkg,
-                CapturedNotice(now, "com.tencent.mm", "Alice", "Lunch at 12?"),
-                now,
-            ),
-        )
-        // Immediate duplicate within 2s -> deduplicated
-        assertFalse(
-            journal.appendIfEligible(
-                baseCfg,
-                ownPkg,
-                CapturedNotice(now + 500L, "com.tencent.mm", "Alice", "Lunch at 12?"),
-                now + 500L,
-            ),
-        )
-        assertEquals(1, journal.countRecent(now + 1_000L))
-        assertEquals("Lunch at 12?", journal.listRecent(now + 1_000L).single().text)
-
-        // Clear wipes persisted file
-        journal.clear()
-        assertEquals(0, journal.countRecent(now + 1_000L))
-    }
-
-    @Test
-    fun journalPrunesEntriesOlderThan48Hours() {
-        val journal = AppLinkJournal(File(tmp.root, "applink-ttl.jsonl"))
-        val cfg = AppLinkConfig(enabled = true, dailyDigest = true, allowedPackages = setOf("com.app"))
-        val t0 = 1_700_000_000_000L
-        assertTrue(journal.appendIfEligible(cfg, "ai.pieto.app", CapturedNotice(t0, "com.app", "Old", "Expired"), t0))
-
-        val tLater = t0 + 49L * 60 * 60 * 1000
-        assertEquals(0, journal.countRecent(tLater))
-    }
-
-    @Test
     fun usageStoreAccumulatesAndResetsOnNewDay() {
         val store = AppLinkUsageStore(File(tmp.root, "usage.json"))
 
@@ -120,15 +35,6 @@ class PietoAppLinkStoreTest {
     }
 
     @Test
-    fun appLinkLevelCyclesCleanly() {
-        assertEquals(AppLinkLevel.Balanced, AppLinkLevel.Conservative.next())
-        assertEquals(AppLinkLevel.Proactive, AppLinkLevel.Balanced.next())
-        assertEquals(AppLinkLevel.Conservative, AppLinkLevel.Proactive.next())
-        assertEquals(AppLinkLevel.Balanced, AppLinkLevel.parse("适中"))
-        assertEquals(AppLinkLevel.Proactive, AppLinkLevel.parse("Proactive"))
-    }
-
-    @Test
     fun listenTargetsAutoSyncMasterFlagAndNoticeBinding() {
         val empty = AppLinkConfig()
         assertEquals(0, empty.activeListenCount)
@@ -147,11 +53,68 @@ class PietoAppLinkStoreTest {
         assertTrue(withWechat.shouldBindNoticeListener)
         assertEquals(2, withWechat.activeListenCount)
 
+        // Enabling ambient listening increments activeListenCount without affecting notice binding
+        val withAmbient = withWechat.withListenTargets(ambientListeningEnabled = true)
+        assertTrue(withAmbient.ambientListeningEnabled)
+        assertTrue(withAmbient.shouldBindNoticeListener)
+        assertEquals(3, withAmbient.activeListenCount)
+
         // Turning off all apps automatically unbinds NotificationListenerService
-        val allOff = withWechat.withListenTargets(smsEnabled = false, allowedPackages = emptySet())
+        val allOff = withAmbient.withListenTargets(
+            smsEnabled = false,
+            ambientListeningEnabled = false,
+            allowedPackages = emptySet(),
+        )
         assertFalse(allOff.smsEnabled)
+        assertFalse(allOff.ambientListeningEnabled)
         assertFalse(allOff.enabled)
         assertFalse(allOff.shouldBindNoticeListener)
         assertEquals(0, allOff.activeListenCount)
+
+        // Enabling ONLY ambient listening does not require third-party allowedPackages (config.enabled == false)
+        val ambientOnly = empty.withListenTargets(ambientListeningEnabled = true)
+        assertTrue(ambientOnly.ambientListeningEnabled)
+        assertFalse(ambientOnly.enabled)
+        assertFalse(ambientOnly.shouldBindNoticeListener)
+        assertEquals(1, ambientOnly.activeListenCount)
+        assertTrue(PietoAmbientAudioService.shouldRun(ambientOnly, hasAudioPermission = true))
+        assertFalse(PietoAmbientAudioService.shouldRun(ambientOnly, hasAudioPermission = false))
+        assertFalse(PietoAmbientAudioService.shouldRun(allOff, hasAudioPermission = true))
+    }
+
+    @Test
+    fun notificationCapabilityFilterExcludesCalculatorsAndIncludesMessagingApps() {
+        // Android 13+ app declaring POST_NOTIFICATIONS -> included
+        assertTrue(
+            PietoAppLinkStore.hasNotificationCapability(
+                targetSdkVersion = 34,
+                requestedPermissions = listOf("android.permission.POST_NOTIFICATIONS", "android.permission.INTERNET"),
+                packageName = "com.tencent.mm",
+            ),
+        )
+        // Android 13+ calculator without POST_NOTIFICATIONS -> excluded
+        assertFalse(
+            PietoAppLinkStore.hasNotificationCapability(
+                targetSdkVersion = 34,
+                requestedPermissions = listOf("android.permission.VIBRATE"),
+                packageName = "com.thirdparty.calculator",
+            ),
+        )
+        // Legacy (< API 33) calculator without POST_NOTIFICATIONS -> excluded
+        assertFalse(
+            PietoAppLinkStore.hasNotificationCapability(
+                targetSdkVersion = 31,
+                requestedPermissions = listOf("android.permission.VIBRATE"),
+                packageName = "com.thirdparty.calculator",
+            ),
+        )
+        // Legacy (< API 33) chat/delivery app with INTERNET -> included
+        assertTrue(
+            PietoAppLinkStore.hasNotificationCapability(
+                targetSdkVersion = 31,
+                requestedPermissions = listOf("android.permission.INTERNET"),
+                packageName = "com.sankuai.meituan",
+            ),
+        )
     }
 }

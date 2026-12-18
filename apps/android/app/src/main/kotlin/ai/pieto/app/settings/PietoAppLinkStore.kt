@@ -1,29 +1,17 @@
 package ai.pieto.app.settings
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
 import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
-
-enum class AppLinkLevel(val labelZh: String, val labelTw: String, val labelEn: String) {
-    Conservative("保守", "保守", "Conservative"),
-    Balanced("适中", "適中", "Balanced"),
-    Proactive("积极", "積極", "Proactive");
-
-    fun next(): AppLinkLevel = entries[(ordinal + 1) % entries.size]
-
-    companion object {
-        fun parse(raw: String?): AppLinkLevel = when (raw) {
-            "Balanced", "适中", "適中" -> Balanced
-            "Proactive", "积极", "積極" -> Proactive
-            else -> Conservative
-        }
-    }
-}
 
 data class InstalledAppEntry(
     val name: String,
@@ -34,156 +22,59 @@ data class InstalledAppEntry(
 data class AppLinkConfig(
     val enabled: Boolean = false,
     val smsEnabled: Boolean = false,
-    val level: AppLinkLevel = AppLinkLevel.Conservative,
-    val sensitiveInference: Boolean = false,
-    val dailyDigest: Boolean = false,
+    val ambientListeningEnabled: Boolean = false,
     val allowedPackages: Set<String> = emptySet(),
-    val dailyTokenLimit: Long = DEFAULT_DAILY_TOKEN_LIMIT,
-    val dailyCallLimit: Int = DEFAULT_DAILY_CALL_LIMIT,
 ) {
-    /** 已启用的监听目标总数（系统短信 + 白名单应用）。 */
+    /** 已启用的事件监听目标总数（系统短信 + 听你所听 + 第三方应用通知）。 */
     val activeListenCount: Int
+        get() = (if (smsEnabled) 1 else 0) +
+            (if (ambientListeningEnabled) 1 else 0) +
+            allowedPackages.size
+
+    /** 「事件监听」子页内已启用的目标总数（系统短信 + 第三方应用通知，不含具身板块的听你所听）。 */
+    val activeEventListenCount: Int
         get() = (if (smsEnabled) 1 else 0) + allowedPackages.size
 
     /** 是否应绑定系统通知监听服务：只要有任一应用在白名单内即绑定，全关即自动解绑省电。 */
     val shouldBindNoticeListener: Boolean
         get() = enabled && allowedPackages.isNotEmpty()
 
-    /** 统一更新短信/应用监听目标，并自动联动总开关与通知监听绑定状态。 */
+    /** 统一更新短信 / 听你所听 / 第三方应用通知监听目标，并自动联动总开关与通知监听绑定状态。 */
     fun withListenTargets(
         smsEnabled: Boolean = this.smsEnabled,
+        ambientListeningEnabled: Boolean = this.ambientListeningEnabled,
         allowedPackages: Set<String> = this.allowedPackages,
     ): AppLinkConfig = copy(
         enabled = allowedPackages.isNotEmpty(),
         smsEnabled = smsEnabled,
+        ambientListeningEnabled = ambientListeningEnabled,
         allowedPackages = allowedPackages,
     )
-
-    companion object {
-        const val DEFAULT_DAILY_TOKEN_LIMIT = 200_000L
-        const val DEFAULT_DAILY_CALL_LIMIT = 800
-    }
 }
 
 data class AppLinkUsage(
     val date: String,
     val tokensUsed: Long,
     val callsUsed: Int,
-    val tokenLimit: Long,
-    val callLimit: Int,
-)
-
-data class CapturedNotice(
-    val timestampMs: Long,
-    val pkg: String,
-    val title: String,
-    val text: String,
-    val key: String = "",
-)
-
-/**
- * 纯 JVM 可测的通知日志与用量核心逻辑（参考 Mika ProactivePrefs + NoticeJournalFile）。
- * - 通知原文最多保留 48 小时、上限 500 条；
- * - 关闭「当日消息归纳」或总开关时立即清空磁盘通知原文。
- */
-class AppLinkJournal(
-    private val journalFile: File,
-    private val maxEntries: Int = 500,
-    private val retentionMs: Long = 48L * 60 * 60 * 1000,
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cacheReadTokens: Long = 0L,
+    val cacheWriteTokens: Long = 0L,
+    val lastContextTokens: Long = 0L,
+    val contextWindow: Long = 0L,
 ) {
-    private val lock = Any()
+    val billedInputTokens: Long
+        get() = (inputTokens + cacheReadTokens + cacheWriteTokens).coerceAtLeast(0L)
 
-    fun appendIfEligible(
-        config: AppLinkConfig,
-        ownPackage: String,
-        notice: CapturedNotice,
-        nowMs: Long = System.currentTimeMillis(),
-    ): Boolean {
-        if (!config.enabled || !config.dailyDigest) return false
-        if (notice.pkg.isBlank() || notice.pkg == ownPackage) return false
-        if (notice.pkg !in config.allowedPackages) return false
-        val cleanTitle = notice.title.trim()
-        val cleanText = notice.text.trim()
-        if (cleanTitle.isEmpty() && cleanText.isEmpty()) return false
+    val cacheHitRate: Float?
+        get() = if (billedInputTokens <= 0L) null else (cacheReadTokens.toFloat() / billedInputTokens.toFloat()).coerceIn(0f, 1f)
 
-        synchronized(lock) {
-            val cutoff = nowMs - retentionMs
-            val existing = readLocked().filter { it.timestampMs >= cutoff }
-            val duplicate = existing.any {
-                it.pkg == notice.pkg &&
-                    it.title == cleanTitle &&
-                    it.text == cleanText &&
-                    kotlin.math.abs(it.timestampMs - notice.timestampMs) <= 2_000L
-            }
-            if (duplicate) return false
-
-            val next = (existing + notice.copy(title = cleanTitle, text = cleanText)).takeLast(maxEntries)
-            writeLocked(next)
-            return true
+    val contextFraction: Float?
+        get() = if (contextWindow <= 0L || lastContextTokens <= 0L) {
+            null
+        } else {
+            (lastContextTokens.toFloat() / contextWindow.toFloat()).coerceIn(0f, 1f)
         }
-    }
-
-    fun listRecent(nowMs: Long = System.currentTimeMillis(), limit: Int = 100): List<CapturedNotice> {
-        synchronized(lock) {
-            val cutoff = nowMs - retentionMs
-            return readLocked()
-                .filter { it.timestampMs >= cutoff }
-                .takeLast(limit)
-        }
-    }
-
-    fun countRecent(nowMs: Long = System.currentTimeMillis()): Int = listRecent(nowMs, maxEntries).size
-
-    fun clear() {
-        synchronized(lock) {
-            if (journalFile.exists()) {
-                journalFile.delete()
-            }
-        }
-    }
-
-    private fun readLocked(): List<CapturedNotice> {
-        if (!journalFile.isFile) return emptyList()
-        val out = mutableListOf<CapturedNotice>()
-        runCatching {
-            journalFile.forEachLine(Charsets.UTF_8) { line ->
-                val trimmed = line.trim()
-                if (trimmed.isEmpty()) return@forEachLine
-                runCatching {
-                    val obj = JSONObject(trimmed)
-                    out += CapturedNotice(
-                        timestampMs = obj.optLong("ts", 0L),
-                        pkg = obj.optString("pkg", ""),
-                        title = obj.optString("title", ""),
-                        text = obj.optString("text", ""),
-                        key = obj.optString("key", ""),
-                    )
-                }
-            }
-        }
-        return out
-    }
-
-    private fun writeLocked(items: List<CapturedNotice>) {
-        journalFile.parentFile?.mkdirs()
-        val tmp = File(journalFile.parentFile, ".${journalFile.name}.tmp")
-        tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
-            for (item in items) {
-                val obj = JSONObject()
-                obj.put("ts", item.timestampMs)
-                obj.put("pkg", item.pkg)
-                obj.put("title", item.title)
-                obj.put("text", item.text)
-                if (item.key.isNotEmpty()) obj.put("key", item.key)
-                writer.write(obj.toString())
-                writer.newLine()
-            }
-        }
-        if (!tmp.renameTo(journalFile)) {
-            journalFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-            tmp.delete()
-        }
-    }
 }
 
 /** 纯 JVM 可测的每日 Token / 请求次数账本（按自然日自动清零）。 */
@@ -194,8 +85,6 @@ class AppLinkUsageStore(
 
     fun read(
         today: String = LocalDate.now().toString(),
-        tokenLimit: Long = AppLinkConfig.DEFAULT_DAILY_TOKEN_LIMIT,
-        callLimit: Int = AppLinkConfig.DEFAULT_DAILY_CALL_LIMIT,
     ): AppLinkUsage {
         synchronized(lock) {
             val obj = readJsonLocked()
@@ -205,11 +94,15 @@ class AppLinkUsageStore(
                     date = today,
                     tokensUsed = obj.optLong("tokens", 0L).coerceAtLeast(0L),
                     callsUsed = obj.optInt("calls", 0).coerceAtLeast(0),
-                    tokenLimit = tokenLimit,
-                    callLimit = callLimit,
+                    inputTokens = obj.optLong("inputTokens", 0L).coerceAtLeast(0L),
+                    outputTokens = obj.optLong("outputTokens", 0L).coerceAtLeast(0L),
+                    cacheReadTokens = obj.optLong("cacheReadTokens", 0L).coerceAtLeast(0L),
+                    cacheWriteTokens = obj.optLong("cacheWriteTokens", 0L).coerceAtLeast(0L),
+                    lastContextTokens = obj.optLong("lastContextTokens", 0L).coerceAtLeast(0L),
+                    contextWindow = obj.optLong("contextWindow", 0L).coerceAtLeast(0L),
                 )
             } else {
-                AppLinkUsage(today, 0L, 0, tokenLimit, callLimit)
+                AppLinkUsage(today, 0L, 0)
             }
         }
     }
@@ -218,22 +111,47 @@ class AppLinkUsageStore(
         tokensDelta: Long,
         callsDelta: Int = 1,
         today: String = LocalDate.now().toString(),
-        tokenLimit: Long = AppLinkConfig.DEFAULT_DAILY_TOKEN_LIMIT,
-        callLimit: Int = AppLinkConfig.DEFAULT_DAILY_CALL_LIMIT,
+        inputDelta: Long = 0L,
+        outputDelta: Long = 0L,
+        cacheReadDelta: Long = 0L,
+        cacheWriteDelta: Long = 0L,
+        contextTokens: Long = 0L,
+        contextWindow: Long = 0L,
     ): AppLinkUsage {
         synchronized(lock) {
-            val current = read(today, tokenLimit, callLimit)
+            val current = read(today)
             val updated = current.copy(
                 tokensUsed = (current.tokensUsed + tokensDelta.coerceAtLeast(0L)).coerceAtLeast(0L),
                 callsUsed = (current.callsUsed + callsDelta.coerceAtLeast(0)).coerceAtLeast(0),
+                inputTokens = (current.inputTokens + inputDelta.coerceAtLeast(0L)).coerceAtLeast(0L),
+                outputTokens = (current.outputTokens + outputDelta.coerceAtLeast(0L)).coerceAtLeast(0L),
+                cacheReadTokens = (current.cacheReadTokens + cacheReadDelta.coerceAtLeast(0L)).coerceAtLeast(0L),
+                cacheWriteTokens = (current.cacheWriteTokens + cacheWriteDelta.coerceAtLeast(0L)).coerceAtLeast(0L),
+                lastContextTokens = if (contextTokens > 0L) contextTokens else current.lastContextTokens,
+                contextWindow = if (contextWindow > 0L) contextWindow else current.contextWindow,
             )
-            usageFile.parentFile?.mkdirs()
             val obj = JSONObject()
                 .put("date", updated.date)
                 .put("tokens", updated.tokensUsed)
                 .put("calls", updated.callsUsed)
-            usageFile.writeText(obj.toString(), Charsets.UTF_8)
+                .put("inputTokens", updated.inputTokens)
+                .put("outputTokens", updated.outputTokens)
+                .put("cacheReadTokens", updated.cacheReadTokens)
+                .put("cacheWriteTokens", updated.cacheWriteTokens)
+                .put("lastContextTokens", updated.lastContextTokens)
+                .put("contextWindow", updated.contextWindow)
+            writeJsonAtomically(obj)
             return updated
+        }
+    }
+
+    private fun writeJsonAtomically(obj: JSONObject) {
+        usageFile.parentFile?.mkdirs()
+        val tmp = File(usageFile.parentFile, ".${usageFile.name}.tmp")
+        tmp.writeText(obj.toString(), Charsets.UTF_8)
+        if (!tmp.renameTo(usageFile)) {
+            usageFile.writeText(obj.toString(), Charsets.UTF_8)
+            tmp.delete()
         }
     }
 
@@ -248,20 +166,11 @@ object PietoAppLinkStore {
     private const val PREFS = "pieto_applink_prefs"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_SMS_ENABLED = "sms_enabled"
-    private const val KEY_LEVEL = "level"
-    private const val KEY_SENSITIVE = "sensitive_inference"
-    private const val KEY_DAILY_DIGEST = "daily_digest"
+    private const val KEY_AMBIENT_ENABLED = "ambient_listening_enabled"
     private const val KEY_ALLOWED_PKGS = "allowed_packages"
-    private const val KEY_TOKEN_LIMIT = "daily_token_limit"
-    private const val KEY_CALL_LIMIT = "daily_call_limit"
 
     private fun prefs(context: Context): SharedPreferences =
         (context.applicationContext ?: context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
-    fun journal(context: Context): AppLinkJournal {
-        val app = context.applicationContext ?: context
-        return AppLinkJournal(File(File(app.filesDir, "pieto-data"), "applink-notices.jsonl"))
-    }
 
     fun usageStore(context: Context): AppLinkUsageStore {
         val app = context.applicationContext ?: context
@@ -275,12 +184,8 @@ object PietoAppLinkStore {
         return AppLinkConfig(
             enabled = storedEnabled && allowed.isNotEmpty(),
             smsEnabled = p.getBoolean(KEY_SMS_ENABLED, false),
-            level = AppLinkLevel.parse(p.getString(KEY_LEVEL, AppLinkLevel.Conservative.name)),
-            sensitiveInference = p.getBoolean(KEY_SENSITIVE, false),
-            dailyDigest = p.getBoolean(KEY_DAILY_DIGEST, false),
+            ambientListeningEnabled = p.getBoolean(KEY_AMBIENT_ENABLED, false),
             allowedPackages = allowed,
-            dailyTokenLimit = p.getLong(KEY_TOKEN_LIMIT, AppLinkConfig.DEFAULT_DAILY_TOKEN_LIMIT),
-            dailyCallLimit = p.getInt(KEY_CALL_LIMIT, AppLinkConfig.DEFAULT_DAILY_CALL_LIMIT),
         )
     }
 
@@ -289,17 +194,10 @@ object PietoAppLinkStore {
         prefs(context).edit()
             .putBoolean(KEY_ENABLED, normalized.enabled)
             .putBoolean(KEY_SMS_ENABLED, normalized.smsEnabled)
-            .putString(KEY_LEVEL, normalized.level.name)
-            .putBoolean(KEY_SENSITIVE, normalized.sensitiveInference)
-            .putBoolean(KEY_DAILY_DIGEST, normalized.dailyDigest)
+            .putBoolean(KEY_AMBIENT_ENABLED, normalized.ambientListeningEnabled)
             .putStringSet(KEY_ALLOWED_PKGS, HashSet(normalized.allowedPackages))
-            .putLong(KEY_TOKEN_LIMIT, normalized.dailyTokenLimit)
-            .putInt(KEY_CALL_LIMIT, normalized.dailyCallLimit)
             .apply()
 
-        if (!normalized.enabled || !normalized.dailyDigest) {
-            journal(context).clear()
-        }
         PietoNoticeListenerService.syncBinding(context, normalized.shouldBindNoticeListener)
     }
 
@@ -311,12 +209,15 @@ object PietoAppLinkStore {
             app.checkSelfPermission(android.Manifest.permission.READ_SMS) == pm
     }
 
+    /** 检查是否已授予麦克风录音权限（听你所听）。 */
+    fun hasAudioPermission(context: Context): Boolean {
+        val app = context.applicationContext ?: context
+        val pm = android.content.pm.PackageManager.PERMISSION_GRANTED
+        return app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == pm
+    }
+
     fun readTodayUsage(context: Context): AppLinkUsage {
-        val cfg = loadConfig(context)
-        return usageStore(context).read(
-            tokenLimit = cfg.dailyTokenLimit,
-            callLimit = cfg.dailyCallLimit,
-        )
+        return usageStore(context).read()
     }
 
     /** 检查系统是否已授予本应用「通知使用权」。 */
@@ -343,8 +244,52 @@ object PietoAppLinkStore {
         return false
     }
 
-    /** 扫描本机真实已安装的可启动应用（参考 Mika launchableApps），已勾选应用优先排前。 */
-    fun loadInstalledApps(context: Context, allowedPackages: Set<String>): List<InstalledAppEntry> {
+    private val NON_NOTIFICATION_UTILITY_KEYWORDS = listOf(
+        "calculator",
+        "flashlight",
+        "compass",
+        "ruler",
+        "torch",
+    )
+
+    private val LEGACY_NOTIFICATION_SIGNALS = setOf(
+        Manifest.permission.POST_NOTIFICATIONS,
+        Manifest.permission.INTERNET,
+        Manifest.permission.VIBRATE,
+        Manifest.permission.WAKE_LOCK,
+        Manifest.permission.RECEIVE_BOOT_COMPLETED,
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.USE_EXACT_ALARM",
+    )
+
+    /**
+     * 判断第三方应用是否具备通知能力（排除计算器等纯工具应用）：
+     * - targetSdk >= 33 (Android 13+)：必须显式声明 POST_NOTIFICATIONS；
+     * - targetSdk < 33：排除明显无通知工具并要求具备网络/提醒/后台唤醒等相关权限。
+     */
+    internal fun hasNotificationCapability(
+        targetSdkVersion: Int,
+        requestedPermissions: Collection<String>?,
+        packageName: String,
+    ): Boolean {
+        val perms = requestedPermissions.orEmpty()
+        if (Manifest.permission.POST_NOTIFICATIONS in perms) return true
+        if (targetSdkVersion >= Build.VERSION_CODES.TIRAMISU) return false
+        val lowerPkg = packageName.lowercase()
+        if (NON_NOTIFICATION_UTILITY_KEYWORDS.any { lowerPkg.contains(it) }) return false
+        return perms.any { it in LEGACY_NOTIFICATION_SIGNALS }
+    }
+
+    /**
+     * 扫描本机已安装的可启动应用；默认仅保留具备通知能力的第三方（非系统原生）应用，
+     * 已勾选应用优先排前。
+     */
+    fun loadInstalledApps(
+        context: Context,
+        allowedPackages: Set<String>,
+        thirdPartyOnly: Boolean = true,
+        notificationCapableOnly: Boolean = true,
+    ): List<InstalledAppEntry> {
         val app = context.applicationContext ?: context
         val pm = app.packageManager
         val ownPkg = app.packageName
@@ -352,8 +297,25 @@ object PietoAppLinkStore {
         val queried = runCatching { pm.queryIntentActivities(launcher, 0) }.getOrDefault(emptyList())
         return queried
             .mapNotNull { info ->
-                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                val activityInfo = info.activityInfo ?: return@mapNotNull null
+                val pkg = activityInfo.packageName ?: return@mapNotNull null
                 if (pkg == ownPkg) return@mapNotNull null
+                val appInfo = activityInfo.applicationInfo
+                    ?: runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
+                if (thirdPartyOnly) {
+                    val appFlags = appInfo?.flags ?: 0
+                    val isSystemApp = (appFlags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    if (isSystemApp) return@mapNotNull null
+                }
+                if (notificationCapableOnly && pkg !in allowedPackages) {
+                    val pkgInfo = runCatching {
+                        @Suppress("DEPRECATION")
+                        pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS)
+                    }.getOrNull()
+                    val targetSdk = appInfo?.targetSdkVersion ?: 0
+                    val perms = pkgInfo?.requestedPermissions?.toList()
+                    if (!hasNotificationCapability(targetSdk, perms, pkg)) return@mapNotNull null
+                }
                 val label = runCatching { info.loadLabel(pm).toString().trim() }.getOrNull().orEmpty()
                 InstalledAppEntry(
                     name = label.ifEmpty { pkg },

@@ -7,16 +7,14 @@ import android.provider.Telephony
 
 /**
  * Spec 第 0 章底层事件源 #1：收到新短信（携带发信人 + 时间 + 正文）。
- * - 严格遵循「监听能力」中的系统短信开关，未开启直接忽略；
+ * - 遵循「事件监听 -> 系统短信」开关；
  * - 营销短信在本地直接拦截，验证码标记为绝不写入长期记忆；
  * - 通过 [PietoEventForwarder] 推送给机内引擎 `event-hub.mjs`。
  */
 class PietoSmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
-        val app = context.applicationContext ?: context
-        val config = PietoAppLinkStore.loadConfig(app)
-        if (!config.smsEnabled) return
+        if (!PietoAppLinkStore.loadConfig(context).smsEnabled) return
 
         val parts = runCatching { Telephony.Sms.Intents.getMessagesFromIntent(intent) }
             .getOrNull()

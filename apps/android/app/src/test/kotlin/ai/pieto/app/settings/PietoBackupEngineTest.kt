@@ -172,4 +172,62 @@ class PietoBackupEngineTest {
             // expected
         }
     }
+
+    @Test
+    fun roundTripExportsAndRestoresUserVoiceprintAndInvokesDataAccessHooks() {
+        val srcData = tmp.newFolder("src-vp-data")
+        val srcPrefs = tmp.newFolder("src-vp-prefs")
+        val srcVoiceprint = File(tmp.newFolder("src-vp-ambient"), "user_voiceprint.bin")
+        val vpBytes = byteArrayOf(0x01, 0x02, 0x7F, 0x10, 0x55)
+        srcVoiceprint.writeBytes(vpBytes)
+
+        val exportEvents = mutableListOf<String>()
+        val srcEngine = PietoBackupEngine(
+            dataDir = srcData,
+            sharedPrefsDir = srcPrefs,
+            voiceprintFile = srcVoiceprint,
+            appVersionName = "0.1.0",
+            appVersionCode = 1L,
+            beforeDataAccess = { exportEvents += "beforeExport" },
+            afterDataAccess = { exportEvents += "afterExport" },
+        )
+
+        assertTrue(srcEngine.hasExistingData())
+        val out = ByteArrayOutputStream()
+        val exported = srcEngine.export(out)
+        val zipBytes = out.toByteArray()
+
+        assertEquals(listOf("beforeExport", "afterExport"), exportEvents)
+        assertTrue(exported.entries.contains(PietoBackupEngine.VOICEPRINT_ENTRY_PATH))
+
+        val dstData = tmp.newFolder("dst-vp-data")
+        val dstPrefs = tmp.newFolder("dst-vp-prefs")
+        val dstVoiceprint = File(File(tmp.root, "dst-vp-ambient-new"), "user_voiceprint.bin")
+        val importEvents = mutableListOf<String>()
+
+        val dstEngine = PietoBackupEngine(
+            dataDir = dstData,
+            sharedPrefsDir = dstPrefs,
+            voiceprintFile = dstVoiceprint,
+            beforeDataAccess = { importEvents += "beforeImport" },
+            afterDataAccess = { importEvents += "afterImport" },
+            afterImport = { importEvents += "afterImportCallback" },
+        )
+
+        assertFalse(dstEngine.hasExistingData())
+        dstEngine.import(ByteArrayInputStream(zipBytes), replace = false)
+
+        assertEquals(listOf("beforeImport", "afterImport", "afterImportCallback"), importEvents)
+        assertTrue(dstVoiceprint.isFile)
+        assertArrayEquals(vpBytes, dstVoiceprint.readBytes())
+
+        // Restoring a backup without voiceprint with replace=true should remove stale voiceprint
+        val emptySrcData = tmp.newFolder("src-empty-vp-data")
+        val emptySrcPrefs = tmp.newFolder("src-empty-vp-prefs")
+        val emptyOut = ByteArrayOutputStream()
+        PietoBackupEngine(emptySrcData, emptySrcPrefs).export(emptyOut)
+
+        dstEngine.import(ByteArrayInputStream(emptyOut.toByteArray()), replace = true)
+        assertFalse(dstVoiceprint.exists())
+    }
 }

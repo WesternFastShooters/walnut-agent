@@ -10,6 +10,17 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import java.time.LocalTime
+
+/** 通知发送前的统一守卫判定结果（总开关 + 夜间免打扰）。 */
+enum class DeliveryDecision {
+    /** 允许立即发送通知。 */
+    Allowed,
+    /** 用户在应用内关闭了消息提醒总开关。 */
+    DisabledByUser,
+    /** 当前处于夜间免打扰时段。 */
+    QuietHours,
+}
 
 /** 一个通知频道当前在系统里的展示级别（参考 Mika NotificationOverview）。 */
 enum class ChannelLevel {
@@ -148,6 +159,27 @@ object PietoNotifications {
         val app = context.applicationContext ?: context
         return app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
     }
+
+    /** 统一判定当前是否允许发送提醒通知（总开关优先于免打扰）。 */
+    fun evaluateDelivery(
+        remindersEnabled: Boolean,
+        quietHours: ScheduledQuietHours,
+        now: LocalTime = LocalTime.now(),
+    ): DeliveryDecision = when {
+        !remindersEnabled -> DeliveryDecision.DisabledByUser
+        quietHours.isQuietAt(now) -> DeliveryDecision.QuietHours
+        else -> DeliveryDecision.Allowed
+    }
+
+    /** 读取本地偏好，判定当前是否允许发送提醒通知。 */
+    fun checkDelivery(
+        context: Context,
+        now: LocalTime = LocalTime.now(),
+    ): DeliveryDecision = evaluateDelivery(
+        remindersEnabled = PietoPreferences.getRemindersEnabled(context),
+        quietHours = PietoPreferences.getScheduledQuietHours(context),
+        now = now,
+    )
 
     private fun levelOf(importance: Int): ChannelLevel = when {
         importance == NotificationManager.IMPORTANCE_NONE -> ChannelLevel.Off
