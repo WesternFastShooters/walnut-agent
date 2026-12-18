@@ -2,6 +2,7 @@ package ai.pieto.app.ui.chat
 
 import ai.pieto.app.data.PietoApiClient
 import ai.pieto.app.i18n.LocalPietoStrings
+import ai.pieto.app.ambient.AmbientModelManager
 import ai.pieto.app.runtime.PietoRuntimeController
 import ai.pieto.app.settings.AmbientMode
 import ai.pieto.app.settings.PietoAmbientAudioService
@@ -96,8 +97,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -124,6 +127,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -147,6 +154,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -260,23 +268,89 @@ fun ChatHomeScreen(
         }
     }
 
+    val ambientModels = remember(context) { AmbientModelManager(context) }
+    var pendingAmbientMode by remember { mutableStateOf(AmbientMode.Passive) }
+    var showAmbientConsentDialog by remember { mutableStateOf(false) }
+    var showAmbientModePicker by remember { mutableStateOf(false) }
+    var onAmbientMicGranted by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun ambientErrorText(code: String, msg: String): String = when (code) {
+        "CONSENT_REQUIRED" -> s.ambientTacticalNeedsConsent
+        "QWEN_KEY_MISSING", "QWEN_WORKSPACE_ID_MISSING", "QWEN_NOT_CONFIGURED", "QWEN_DISABLED" -> s.ambientTacticalNeedsQwen
+        "LOCAL_MODEL_NOT_READY" -> s.ambientTacticalNeedsModel
+        else -> s.ambientEnableFailed(msg.ifBlank { code })
+    }
+
     fun applyAmbientState(enabled: Boolean, mode: AmbientMode) {
-        val nextConfig = PietoAppLinkStore.loadConfig(context)
-            .withListenTargets(ambientListeningEnabled = enabled)
-        PietoAppLinkStore.saveConfig(context, nextConfig)
-        state.ambientEnabled = enabled
-        state.updateAmbientMode(mode)
-        PietoAmbientAudioService.syncWithConfig(context, nextConfig)
+        state.applyAmbientMode(context, enabled, mode) { code, msg ->
+            state.showToast(ambientErrorText(code, msg))
+            if (code.startsWith("QWEN")) state.openSubpage(ai.pieto.app.ui.model.Subpage.QwenModel)
+        }
+    }
+
+    fun enterTacticalAfterChecks() {
+        if (!state.ambientConsentGranted) {
+            showAmbientConsentDialog = true
+            return
+        }
+        if (!PietoRuntimeController.hasQwenConfig(context) && !state.ambientQwenConfigured) {
+            state.showToast(s.ambientTacticalNeedsQwen)
+            state.openSubpage(ai.pieto.app.ui.model.Subpage.QwenModel)
+            return
+        }
+        val modelsReady = runCatching {
+            ambientModels.isVadModelReady() && ambientModels.isSpeakerModelReady() && ambientModels.isAsrModelReady()
+        }.getOrDefault(false)
+        if (!modelsReady) {
+            coroutineScope.launch { runCatching { ambientModels.ensureBundledModelsReady() } }
+            state.showToast(s.ambientTacticalNeedsModel)
+            return
+        }
+        applyAmbientState(true, AmbientMode.Tactical)
     }
 
     val ambientPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted: Boolean ->
         if (granted) {
-            applyAmbientState(enabled = true, mode = AmbientMode.Passive)
-            state.showToast(s.ambientModeSwitched(s.ambientModePassive))
+            val cb = onAmbientMicGranted
+            onAmbientMicGranted = null
+            cb?.invoke()
         } else {
+            onAmbientMicGranted = null
             state.showToast(s.listenToastMicDenied)
+        }
+    }
+
+    fun requestAmbientMode(mode: AmbientMode) {
+        showAmbientModePicker = false
+        when (mode) {
+            AmbientMode.Off -> {
+                if (state.ambientEnabled) {
+                    applyAmbientState(false, AmbientMode.Passive)
+                    state.showToast(s.ambientModeSwitched(s.ambientModeOff))
+                }
+            }
+            AmbientMode.Passive -> {
+                if (!PietoAppLinkStore.hasAudioPermission(context)) {
+                    onAmbientMicGranted = {
+                        applyAmbientState(true, AmbientMode.Passive)
+                        state.showToast(s.ambientModeSwitched(s.ambientModePassive))
+                    }
+                    ambientPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    applyAmbientState(true, AmbientMode.Passive)
+                    state.showToast(s.ambientModeSwitched(s.ambientModePassive))
+                }
+            }
+            AmbientMode.Tactical -> {
+                if (!PietoAppLinkStore.hasAudioPermission(context)) {
+                    onAmbientMicGranted = { enterTacticalAfterChecks() }
+                    ambientPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    return
+                }
+                enterTacticalAfterChecks()
+            }
         }
     }
 
@@ -916,9 +990,16 @@ fun ChatHomeScreen(
                 if (state.activeHomeTab == HomeTab.Chat) {
                     val ambientOn = state.ambientEnabled
                     val isActive = ambientOn && state.ambientMode == AmbientMode.Tactical
+                    val tacticalStatus = when (state.ambientQwenConnection) {
+                        "ready" -> ""
+                        "connecting" -> s.socialConnecting
+                        "reconnecting" -> s.socialReconnecting
+                        "error" -> s.socialDegraded
+                        else -> ""
+                    }
                     val modeLabel = when {
                         !ambientOn -> s.ambientModeOff
-                        isActive -> s.ambientModeActive
+                        isActive -> if (tacticalStatus.isNotBlank()) "${s.ambientModeActive} · $tacticalStatus" else s.ambientModeActive
                         else -> s.ambientModePassive
                     }
                     val chipText = if (ambientOn && state.ambientBucketCount > 0) {
@@ -949,24 +1030,8 @@ fun ChatHomeScreen(
                                     CircleShape,
                                 )
                                 .clickable {
-                                    when {
-                                        !ambientOn -> {
-                                            if (PietoAppLinkStore.hasAudioPermission(context)) {
-                                                applyAmbientState(enabled = true, mode = AmbientMode.Passive)
-                                                state.showToast(s.ambientModeSwitched(s.ambientModePassive))
-                                            } else {
-                                                ambientPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                            }
-                                        }
-                                        state.ambientMode == AmbientMode.Passive -> {
-                                            applyAmbientState(enabled = true, mode = AmbientMode.Tactical)
-                                            state.showToast(s.ambientModeSwitched(s.ambientModeActive))
-                                        }
-                                        else -> {
-                                            applyAmbientState(enabled = false, mode = state.ambientMode)
-                                            state.showToast(s.ambientModeSwitched(s.ambientModeOff))
-                                        }
-                                    }
+                                    dismissKeyboard()
+                                    showAmbientModePicker = true
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -996,6 +1061,66 @@ fun ChatHomeScreen(
                                 color = if (isActive) c.accent.primary else c.emerald,
                             )
                         }
+                    }
+                    if (showAmbientModePicker) {
+                        val currentChoice = when {
+                            !ambientOn -> AmbientMode.Off
+                            state.ambientMode == AmbientMode.Tactical -> AmbientMode.Tactical
+                            else -> AmbientMode.Passive
+                        }
+                        AlertDialog(
+                            onDismissRequest = { showAmbientModePicker = false },
+                            title = { Text(text = s.ambientModePickerTitle) },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    listOf(
+                                        AmbientMode.Off to s.ambientModeOff,
+                                        AmbientMode.Passive to s.ambientModePassive,
+                                        AmbientMode.Tactical to s.ambientModeActive,
+                                    ).forEach { (mode, label) ->
+                                        val selected = mode == currentChoice
+                                        Text(
+                                            text = if (selected) "✓ $label" else label,
+                                            color = if (selected) c.accent.primary else c.textPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { requestAmbientMode(mode) }
+                                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                                        )
+                                    }
+                                }
+                            },
+                            confirmButton = {},
+                            dismissButton = {
+                                TextButton(onClick = { showAmbientModePicker = false }) {
+                                    Text(text = s.cancel)
+                                }
+                            },
+                        )
+                    }
+                    if (showAmbientConsentDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showAmbientConsentDialog = false },
+                            title = { Text(text = s.consentTitle) },
+                            text = { Text(text = s.consentBody) },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    showAmbientConsentDialog = false
+                                    state.recordQwenAudioConsent(context, true)
+                                    enterTacticalAfterChecks()
+                                }) {
+                                    Text(text = s.consentAgree)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showAmbientConsentDialog = false }) {
+                                    Text(text = s.consentDecline)
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -3355,6 +3480,15 @@ private fun MessageRow(
 
                     }
 
+                    if (msg.isAmbientCue) {
+                        Text(
+                            text = s.ambientTitle,
+                            color = c.textSecondary,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
+                    }
+
                     if (msg.text.isNotBlank()) {
                         BubbleQuickActionsRow(
                             copyText = msg.text,
@@ -4415,15 +4549,14 @@ private fun TaskStatusLine(
                     .background(tone.copy(alpha = 0.2f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = when (kind) {
+                GlyphIcon(
+                    glyph = when (kind) {
                         TaskStatusKind.Done -> "✓"
                         TaskStatusKind.Failed -> "✕"
-                        else -> "⊘"
+                        else -> "—"
                     },
-                    color = tone,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
+                    tint = tone,
+                    size = 10.dp,
                 )
             }
         }
@@ -4458,6 +4591,56 @@ private fun TaskStatusLine(
                     .clickable { onOpen() }
                     .padding(horizontal = 6.dp, vertical = 3.dp),
             )
+        }
+    }
+}
+
+/**
+ * 用画布绘制状态图标（✓ ✕ ⊘ ! ■ —），避免字体基线导致图标在圆形里偏心。
+ */
+@Composable
+private fun GlyphIcon(
+    glyph: String,
+    tint: Color,
+    size: Dp,
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokeWidth = (w * 0.14f).coerceAtLeast(1.2f)
+        val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (glyph) {
+            "✓" -> {
+                val path = Path().apply {
+                    moveTo(w * 0.14f, h * 0.52f)
+                    lineTo(w * 0.40f, h * 0.78f)
+                    lineTo(w * 0.86f, h * 0.22f)
+                }
+                drawPath(path, tint, style = stroke)
+            }
+            "✕" -> {
+                drawLine(tint, Offset(w * 0.20f, h * 0.20f), Offset(w * 0.80f, h * 0.80f), strokeWidth, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.80f, h * 0.20f), Offset(w * 0.20f, h * 0.80f), strokeWidth, StrokeCap.Round)
+            }
+            "⊘" -> {
+                drawCircle(tint, radius = w * 0.34f, center = Offset(w / 2f, h / 2f), style = stroke)
+                drawLine(tint, Offset(w * 0.26f, h * 0.74f), Offset(w * 0.74f, h * 0.26f), strokeWidth, StrokeCap.Round)
+            }
+            "!" -> {
+                drawLine(tint, Offset(w * 0.5f, h * 0.16f), Offset(w * 0.5f, h * 0.56f), strokeWidth, StrokeCap.Round)
+                drawCircle(tint, radius = strokeWidth * 0.65f, center = Offset(w * 0.5f, h * 0.84f))
+            }
+            "■" -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.20f, h * 0.20f),
+                    size = Size(w * 0.60f, h * 0.60f),
+                    cornerRadius = CornerRadius(w * 0.12f),
+                )
+            }
+            else -> {
+                drawLine(tint, Offset(w * 0.16f, h * 0.5f), Offset(w * 0.84f, h * 0.5f), strokeWidth, StrokeCap.Round)
+            }
         }
     }
 }
@@ -4502,11 +4685,10 @@ private fun ReceiptRow(
                     .border(1.dp, iconBorder, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = receipt.icon,
-                    color = toneColor,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                GlyphIcon(
+                    glyph = receipt.icon,
+                    tint = toneColor,
+                    size = 11.dp,
                 )
             }
             Column(
