@@ -61,6 +61,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -373,6 +374,7 @@ fun PietoTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     onFocused: (() -> Unit)? = null,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     val c = LocalPietoColors.current
     val resolvedTextColor = if (textColor == Color.Unspecified) c.textPrimary else textColor
@@ -391,6 +393,7 @@ fun PietoTextField(
         onValueChange = onValueChange,
         singleLine = singleLine,
         textStyle = style,
+        visualTransformation = visualTransformation,
         cursorBrush = SolidColor(c.accent.light),
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,

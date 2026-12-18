@@ -88,6 +88,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -121,6 +122,7 @@ fun SubpageHost(
             Subpage.UsageBalance -> UsageBalancePage(state)
             Subpage.EventListening -> EventListeningPage(state)
             Subpage.AmbientListening -> AmbientListeningPage(state)
+            Subpage.QwenModel -> QwenModelPage(state)
             Subpage.VoiceprintManagement -> VoiceprintManagementPage(state)
             Subpage.CrossApp -> CrossAppPage(state)
             Subpage.Reminders -> RemindersPage(state)
@@ -364,6 +366,15 @@ private fun SettingsCenterPage(state: PietoUiState) {
                                 withContext(Dispatchers.IO) { PietoAppLinkStore.readTodayUsage(context) }
                             }
                         },
+                    )
+                    HairlineDivider()
+                    val qwenConfigured = state.ambientQwenConfigured || PietoRuntimeController.hasQwenConfig(context)
+                    NavRow(
+                        icon = IconKind.Mic,
+                        title = s.qwenTitle,
+                        value = if (qwenConfigured) s.qwenStatusConfigured else s.qwenStatusNotConfigured,
+                        valueColor = if (qwenConfigured) c.textSecondary else c.amber,
+                        onClick = { state.openSubpage(Subpage.QwenModel) },
                     )
                 }
             }
@@ -669,6 +680,233 @@ private fun EventListeningPage(state: PietoUiState) {
     }
 }
 
+private sealed interface QwenTestUiState {
+    data object Idle : QwenTestUiState
+    data object Testing : QwenTestUiState
+    data object Success : QwenTestUiState
+    data class Failure(val message: String) : QwenTestUiState
+}
+
+@Composable
+private fun QwenModelPage(state: PietoUiState) {
+    val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var saved by remember { mutableStateOf(PietoRuntimeController.getQwenConfig(context)) }
+    var apiKeyDraft by remember { mutableStateOf("") }
+    var region by remember { mutableStateOf(saved.region.ifBlank { "beijing" }) }
+    var workspaceId by remember { mutableStateOf(saved.workspaceId) }
+    var model by remember { mutableStateOf(saved.model.ifBlank { PietoRuntimeController.QWEN_DEFAULT_MODEL }) }
+    var testUi by remember { mutableStateOf<QwenTestUiState>(QwenTestUiState.Idle) }
+    var savedToast by remember { mutableStateOf<String?>(null) }
+
+    fun effectiveKey(): String = apiKeyDraft.trim().ifBlank { saved.apiKey }
+    fun defaultModel(): String = model.trim().ifBlank { PietoRuntimeController.QWEN_DEFAULT_MODEL }
+    fun normalizedWorkspace(): String = PietoRuntimeController.normalizeWorkspaceId(workspaceId)
+
+    val fieldModifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(10.dp))
+        .background(c.inputPill)
+        .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
+        .padding(horizontal = 12.dp, vertical = 10.dp)
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SubpageTopBar(title = s.qwenTitle, onBack = { state.popSubpage() })
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TonalGroupCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = s.qwenApiKeyLabel, color = c.textSecondary, fontSize = 12.sp)
+                    if (saved.apiKey.isNotBlank()) {
+                        Text(text = s.qwenApiKeySaved, color = c.emerald, fontSize = 12.sp)
+                    }
+                    PietoTextField(
+                        value = apiKeyDraft,
+                        onValueChange = { apiKeyDraft = it; savedToast = null },
+                        placeholder = s.qwenApiKeyPlaceholder,
+                        modifier = fieldModifier,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    if (saved.apiKey.isNotBlank()) {
+                        Text(text = s.qwenApiKeyKeepHint, color = c.textMuted, fontSize = 11.5.sp)
+                    }
+                }
+            }
+            TonalGroupCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = s.qwenRegionLabel, color = c.textSecondary, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "beijing" to s.qwenRegionBeijing,
+                            "singapore" to s.qwenRegionSingapore,
+                        ).forEach { (id, label) ->
+                            val selected = region == id
+                            Text(
+                                text = label,
+                                color = if (selected) Color.White else c.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) c.accent.primary else c.background)
+                                    .clickable { region = id; savedToast = null }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            TonalGroupCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = s.qwenWorkspaceLabel, color = c.textSecondary, fontSize = 12.sp)
+                    PietoTextField(
+                        value = workspaceId,
+                        onValueChange = { workspaceId = it; savedToast = null },
+                        placeholder = s.qwenWorkspacePlaceholder,
+                        modifier = fieldModifier,
+                    )
+                    Text(
+                        text = s.qwenWorkspaceHint,
+                        color = c.textMuted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
+            TonalGroupCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = s.qwenModelLabel, color = c.textSecondary, fontSize = 12.sp)
+                    PietoTextField(
+                        value = model,
+                        onValueChange = { model = it; savedToast = null },
+                        placeholder = PietoRuntimeController.QWEN_DEFAULT_MODEL,
+                        modifier = fieldModifier,
+                    )
+                    Text(text = s.qwenModelHint, color = c.textMuted, fontSize = 11.5.sp)
+                }
+            }
+            Text(
+                text = s.qwenIntroNote,
+                color = c.textSecondary,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = s.saveAndRestartEngine,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.accent.primary)
+                        .clickable {
+                            val key = effectiveKey()
+                            val ws = normalizedWorkspace()
+                            if (key.isBlank()) {
+                                state.showToast(s.qwenNeedKey)
+                            } else if (ws.isBlank()) {
+                                state.showToast(s.qwenNeedWorkspace)
+                            } else {
+                                val next = PietoRuntimeController.QwenConfig(
+                                    apiKey = key,
+                                    region = region,
+                                    workspaceId = ws,
+                                    model = defaultModel(),
+                                )
+                                PietoRuntimeController.saveQwenConfig(context, next)
+                                saved = next
+                                apiKeyDraft = ""
+                                state.ambientQwenConfigured = true
+                                state.restartBackendSync()
+                                savedToast = s.qwenSaved
+                                state.showToast(s.qwenSaved)
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                )
+                Text(
+                    text = s.qwenTestConnection,
+                    color = c.accent.primary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.accent.primary.copy(alpha = 0.14f))
+                        .clickable {
+                            if (testUi is QwenTestUiState.Testing) return@clickable
+                            val key = effectiveKey()
+                            val ws = normalizedWorkspace()
+                            if (key.isBlank()) {
+                                state.showToast(s.qwenNeedKey)
+                            } else if (ws.isBlank()) {
+                                state.showToast(s.qwenNeedWorkspace)
+                            } else {
+                                testUi = QwenTestUiState.Testing
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        state.api.testQwenConnection(key, region, ws, defaultModel())
+                                    }
+                                    testUi = if (result.ok) {
+                                        QwenTestUiState.Success
+                                    } else {
+                                        QwenTestUiState.Failure(result.error ?: result.code ?: "unknown")
+                                    }
+                                }
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                )
+            }
+            when (val ui = testUi) {
+                QwenTestUiState.Idle -> Unit
+                QwenTestUiState.Testing -> Text(text = s.qwenTesting, color = c.textSecondary, fontSize = 12.5.sp)
+                QwenTestUiState.Success -> Text(text = s.qwenTestSuccess, color = c.emerald, fontSize = 12.5.sp)
+                is QwenTestUiState.Failure -> Text(
+                    text = s.qwenTestFailed(ui.message),
+                    color = c.amber,
+                    fontSize = 12.5.sp,
+                )
+            }
+            savedToast?.let {
+                Text(text = it, color = c.emerald, fontSize = 12.5.sp)
+            }
+        }
+    }
+}
+
 @Composable
 private fun AmbientListeningPage(state: PietoUiState) {
     val c = LocalPietoColors.current
@@ -687,16 +925,50 @@ private fun AmbientListeningPage(state: PietoUiState) {
     var knownCount by remember { mutableStateOf(0) }
     var pendingCount by remember { mutableStateOf(0) }
     var showVoiceEnrollDialog by remember { mutableStateOf(false) }
+    var showConsentDialog by remember { mutableStateOf(false) }
     var batteryUnrestricted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+
+    fun applyMode(targetEnabled: Boolean, targetMode: AmbientMode) {
+        state.applyAmbientMode(context, targetEnabled, targetMode) { code, msg ->
+            config = PietoAppLinkStore.loadConfig(context)
+            val text = when (code) {
+                "CONSENT_REQUIRED" -> s.ambientTacticalNeedsConsent
+                "QWEN_KEY_MISSING", "QWEN_WORKSPACE_ID_MISSING", "QWEN_NOT_CONFIGURED", "QWEN_DISABLED" -> s.ambientTacticalNeedsQwen
+                "LOCAL_MODEL_NOT_READY" -> s.ambientTacticalNeedsModel
+                else -> s.ambientEnableFailed(msg.ifBlank { code })
+            }
+            state.showToast(text)
+            if (code.startsWith("QWEN")) state.openSubpage(Subpage.QwenModel)
+        }
+    }
+
+    fun requestTactical() {
+        if (!state.ambientConsentGranted) {
+            showConsentDialog = true
+            return
+        }
+        if (!PietoRuntimeController.hasQwenConfig(context) && !state.ambientQwenConfigured) {
+            state.showToast(s.ambientTacticalNeedsQwen)
+            state.openSubpage(Subpage.QwenModel)
+            return
+        }
+        val modelReady = runCatching {
+            modelManager.isVadModelReady() && modelManager.isSpeakerModelReady() && modelManager.isAsrModelReady()
+        }.getOrDefault(false)
+        if (!modelReady) {
+            state.showToast(s.ambientTacticalNeedsModel)
+            return
+        }
+        applyMode(true, AmbientMode.Tactical)
+    }
 
     fun saveAndApply(next: AppLinkConfig) {
         config = next
-        state.ambientEnabled = next.ambientListeningEnabled
-        PietoAppLinkStore.saveConfig(context, next)
         if (next.ambientListeningEnabled) {
-            state.updateAmbientMode(state.ambientMode)
+            if (state.ambientMode == AmbientMode.Tactical) requestTactical() else applyMode(true, AmbientMode.Passive)
+        } else {
+            applyMode(false, AmbientMode.Passive)
         }
-        PietoAmbientAudioService.syncWithConfig(context, next)
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(
@@ -813,14 +1085,32 @@ private fun AmbientListeningPage(state: PietoUiState) {
                                             .background(if (selected) c.accent.primary else Color.Transparent)
                                             .clickable {
                                                 if (!selected) {
-                                                    state.updateAmbientMode(mode)
-                                                    state.showToast(s.ambientModeSwitched(label))
+                                                    if (mode == AmbientMode.Tactical) {
+                                                        requestTactical()
+                                                    } else {
+                                                        applyMode(true, mode)
+                                                        state.showToast(s.ambientModeSwitched(label))
+                                                    }
                                                 }
                                             }
                                             .padding(horizontal = 10.dp, vertical = 4.dp),
                                     )
                                 }
                             }
+                        }
+                        if (state.ambientEnabled && state.ambientMode == AmbientMode.Tactical) {
+                            val statusText = when (state.ambientQwenConnection) {
+                                "ready" -> s.socialConnected
+                                "connecting" -> s.socialConnecting
+                                "reconnecting" -> s.socialReconnecting
+                                "error" -> s.socialDegraded
+                                else -> s.socialConnecting
+                            }
+                            Text(
+                                text = if (state.ambientDegradedReason.isNotBlank()) "$statusText · ${state.ambientDegradedReason}" else statusText,
+                                color = if (state.ambientQwenConnection == "ready") c.emerald else c.amber,
+                                fontSize = 12.sp,
+                            )
                         }
                         when (val dl = modelDownloadState) {
                             is ModelDownloadState.Downloading -> {
@@ -904,6 +1194,48 @@ private fun AmbientListeningPage(state: PietoUiState) {
                         },
                         onDismiss = { showVoiceEnrollDialog = false },
                     )
+                }
+            }
+
+            // 云端音频授权管理
+            TonalGroupCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = s.ambientConsentManage, color = c.textPrimary, fontSize = 14.sp)
+                            Text(
+                                text = if (state.ambientConsentGranted) s.ambientConsentGranted else s.ambientConsentNotGranted,
+                                color = if (state.ambientConsentGranted) c.textSecondary else c.amber,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Text(
+                            text = if (state.ambientConsentGranted) s.ambientConsentRevoke else s.ambientGoGrant,
+                            color = if (state.ambientConsentGranted) c.accent.primary else c.amber,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (state.ambientConsentGranted) {
+                                        state.recordQwenAudioConsent(context, false)
+                                        config = PietoAppLinkStore.loadConfig(context)
+                                        state.showToast(s.consentRevoked)
+                                    } else {
+                                        showConsentDialog = true
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
 
@@ -995,6 +1327,28 @@ private fun AmbientListeningPage(state: PietoUiState) {
                 sharedModelManager = modelManager,
             )
         }
+    }
+
+    if (showConsentDialog) {
+        AlertDialog(
+            onDismissRequest = { showConsentDialog = false },
+            title = { Text(text = s.consentTitle) },
+            text = { Text(text = s.consentBody) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showConsentDialog = false
+                    state.recordQwenAudioConsent(context, true)
+                    requestTactical()
+                }) {
+                    Text(text = s.consentAgree)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConsentDialog = false }) {
+                    Text(text = s.consentDecline)
+                }
+            },
+        )
     }
 }
 

@@ -190,10 +190,37 @@ object PietoEventForwarder {
         return if (explicitId.isNotBlank()) "$kind-$explicitId-$seq" else "$kind-$timestampMs-$seq"
     }
 
-    /** 将「日常旁听 / 高敏军师」模式热同步到机内引擎 `POST /api/ambient/config`。 */
-    fun syncAmbientMode(mode: AmbientMode, onComplete: (() -> Unit)? = null) {
-        val target = resolveEngineEndpoint("/api/ambient/config")
-        val body = JSONObject().put("mode", mode.wireValue).toString()
+    /** 推送本人本地转写文字（只插入社交前台文本上下文，不上传音频）。 */
+    fun pushSelfSpeech(
+        text: String,
+        startedMs: Long,
+        endedMs: Long,
+        durationMs: Long = (endedMs - startedMs).coerceAtLeast(0L),
+        confidence: Float? = null,
+        clientEventId: String? = null,
+        onComplete: (() -> Unit)? = null,
+    ): Boolean {
+        val payload = AmbientSpeechPolicy.buildSelfSpeechPayload(
+            text = text,
+            startedMs = startedMs,
+            endedMs = endedMs,
+            durationMs = durationMs,
+            confidence = confidence,
+            clientEventId = clientEventId,
+        ) ?: run {
+            onComplete?.invoke()
+            return false
+        }
+        // 不上传音频，也不进入长期记忆；直接投递，失败不落 outbox
+        enqueuePost(context = null, payload = payload.put("allowLongTermMemory", false), onComplete = onComplete)
+        return true
+    }
+
+    /** 将三态模式「关闭 / 被动监听 / 主动响应」同步到机内引擎 `POST /api/ambient/mode`。 */
+    fun syncAmbientMode(mode: AmbientMode, onComplete: (() -> Unit)? = null, enabled: Boolean = true) {
+        val target = resolveEngineEndpoint("/api/ambient/mode")
+        val wire = if (!enabled) "off" else mode.wireValue
+        val body = JSONObject().put("mode", wire).toString()
         executor.execute {
             try {
                 postJson(target, body)

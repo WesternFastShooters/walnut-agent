@@ -191,6 +191,22 @@ class PietoAmbientAudioService : Service() {
     @Volatile
     private var cachedPowerSignals: AmbientPowerGovernor.Signals? = null
 
+    private val audioStreamer: AmbientAudioStreamer by lazy {
+        val statusUrl = { PietoEventForwarder.resolveEngineEndpoint("/api/ambient/status") }
+        AmbientAudioStreamer(
+            tokenProvider = { PietoRuntimeController.apiToken() },
+            statusUrlProvider = statusUrl,
+            hostProvider = {
+                val (host, _) = AmbientAudioStreamer.parseHostPort(statusUrl())
+                host
+            },
+            portProvider = {
+                val (_, port) = AmbientAudioStreamer.parseHostPort(statusUrl())
+                port
+            },
+        )
+    }
+
     private var replayHook: AutoCloseable? = null
 
     override fun onCreate() {
@@ -261,13 +277,14 @@ class PietoAmbientAudioService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_MODE -> {
-                val next = _currentMode.value.toggled()
-                _currentMode.value = next
-                PietoEventForwarder.syncAmbientMode(next)
+                // 模式切换必须经过界面授权与配置校验，通知栏不再直接切换。
                 updateForegroundNotification()
                 return START_NOT_STICKY
             }
             ACTION_MODE_UPDATED -> {
+                if (_currentMode.value != AmbientMode.Tactical) {
+                    runCatching { audioStreamer.close() }
+                }
                 PietoEventForwarder.syncAmbientMode(_currentMode.value)
                 updateForegroundNotification()
                 return START_NOT_STICKY
@@ -334,6 +351,7 @@ class PietoAmbientAudioService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { audioStreamer.close() }
         runCatching { replayHook?.close() }
         replayHook = null
         conflictMonitor?.stop()
@@ -538,18 +556,44 @@ class PietoAmbientAudioService : Service() {
                             )
                         }
                     }
+                    val currentMode = _currentMode.value
+                    if (currentMode != AmbientMode.Tactical && audioStreamer.isConnected()) {
+                        runCatching { audioStreamer.close() }
+                    }
                     if (asr != null && asr.text.isNotBlank()) {
-                        PietoEventForwarder.pushAmbientSpeech(
-                            text = asr.text,
-                            timestampMs = seg.endedAtMs,
-                            durationMs = seg.durationMs,
-                            confidence = asr.confidence,
-                            speaker = who.speaker,
-                            speakerLabel = who.speakerLabel,
-                            speakerNote = who.speakerNote,
-                            speakerScore = who.speakerScore,
-                            source = "phone_mic",
-                        )
+                        if (currentMode == AmbientMode.Tactical && who.speaker == "user") {
+                            if (useful) {
+                                // 本人声音不上传：只把本地转写文字交给社交前台当上下文
+                                PietoEventForwarder.pushSelfSpeech(
+                                    text = asr.text,
+                                    startedMs = seg.endedAtMs - seg.durationMs,
+                                    endedMs = seg.endedAtMs,
+                                    durationMs = seg.durationMs,
+                                    confidence = asr.confidence,
+                                )
+                            }
+                        } else {
+                            PietoEventForwarder.pushAmbientSpeech(
+                                text = asr.text,
+                                timestampMs = seg.endedAtMs,
+                                durationMs = seg.durationMs,
+                                confidence = asr.confidence,
+                                speaker = who.speaker,
+                                speakerLabel = who.speakerLabel,
+                                speakerNote = who.speakerNote,
+                                speakerScore = who.speakerScore,
+                                source = "phone_mic",
+                            )
+                            // 只在主动响应下，且本地声纹确认是旁人（other/known）才上行音频；
+                            // unknown（不确定）与本人一律不上传。
+                            if (currentMode == AmbientMode.Tactical &&
+                                useful &&
+                                (who.speaker == "other" || who.speaker == "known")
+                            ) {
+                                runCatching { audioStreamer.sendPcm(seg.samples, seg.sampleRate) }
+                                    .onFailure { Log.d(TAG, "ambient audio upload skipped: ${it.message}") }
+                            }
+                        }
                     }
                 } catch (t: Throwable) {
                     Log.w(TAG, "Inference step failed: ${t.message}")
@@ -770,9 +814,15 @@ class PietoAmbientAudioService : Service() {
 
     private fun buildForegroundNotification(): Notification {
         val st = _runtimeState.value
-        val modeLabel = if (_currentMode.value == AmbientMode.Tactical) "高敏军师" else "日常旁听"
+        val modeLabel = if (_currentMode.value == AmbientMode.Tactical) "主动响应" else "被动监听"
         val title = "${st.labelZh} · $modeLabel"
-        val text = if (userPaused) "已手动暂停，点击恢复" else "仅本地处理人声，不上传原始音频"
+        val text = if (userPaused) {
+            "已手动暂停，点击恢复"
+        } else if (_currentMode.value == AmbientMode.Tactical) {
+            "主动响应中：手机周围的声音会实时上传云端"
+        } else {
+            "仅本地处理人声，不上传原始音频"
+        }
 
         val openPi = PendingIntent.getActivity(
             this,
@@ -784,12 +834,6 @@ class PietoAmbientAudioService : Service() {
             this,
             101,
             Intent(this, PietoAmbientAudioService::class.java).setAction(ACTION_TOGGLE_PAUSE),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val modePi = PendingIntent.getService(
-            this,
-            102,
-            Intent(this, PietoAmbientAudioService::class.java).setAction(ACTION_TOGGLE_MODE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -804,13 +848,6 @@ class PietoAmbientAudioService : Service() {
                     null,
                     if (userPaused) "恢复" else "暂停",
                     pausePi,
-                ).build(),
-            )
-            .addAction(
-                Notification.Action.Builder(
-                    null,
-                    if (_currentMode.value == AmbientMode.Tactical) "切回日常" else "切高敏",
-                    modePi,
                 ).build(),
             )
             .build()

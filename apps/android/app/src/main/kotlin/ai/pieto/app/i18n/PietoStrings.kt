@@ -521,6 +521,52 @@ interface PietoStrings {
     val ambientModeActive: String
     val ambientModeSwitched: (String) -> String
     val ambientBucketHint: (Int) -> String
+    // Qwen ("Hear What You Hear") and cloud audio consent
+    val qwenTitle: String
+    val qwenStatusNotConfigured: String
+    val qwenStatusConfigured: String
+    val qwenIntroNote: String
+    val qwenApiKeyLabel: String
+    val qwenApiKeyPlaceholder: String
+    val qwenApiKeySaved: String
+    val qwenApiKeyKeepHint: String
+    val qwenRegionLabel: String
+    val qwenRegionBeijing: String
+    val qwenRegionSingapore: String
+    val qwenWorkspaceLabel: String
+    val qwenWorkspacePlaceholder: String
+    val qwenWorkspaceHint: String
+    val qwenModelLabel: String
+    val qwenModelHint: String
+    val qwenTestConnection: String
+    val qwenTesting: String
+    val qwenTestSuccess: String
+    val qwenTestFailed: (String) -> String
+    val qwenSaved: String
+    val qwenNeedKey: String
+    val qwenNeedWorkspace: String
+    val consentTitle: String
+    val consentBody: String
+    val consentAgree: String
+    val consentDecline: String
+    val consentRevoked: String
+    val ambientConsentManage: String
+    val ambientConsentGranted: String
+    val ambientConsentNotGranted: String
+    val ambientConsentRevoke: String
+    val ambientTacticalNeedsConsent: String
+    val ambientTacticalNeedsQwen: String
+    val ambientTacticalNeedsModel: String
+    val ambientGoConfigure: String
+    val ambientGoGrant: String
+    val socialConnecting: String
+    val socialConnected: String
+    val socialReconnecting: String
+    val socialDegraded: String
+    val ambientModePickerTitle: String
+    val ambientEnableFailed: (String) -> String
+    val ambientNotifPassiveText: String
+    val ambientNotifTacticalText: String
     // Voiceprint Enrollment Dialog
     val voiceEnrollPrompts: List<String>
     val voiceEnrollTitle: (Int, Int) -> String
@@ -734,7 +780,7 @@ interface PietoStrings {
             override val drawerSearchPlaceholder = "搜索聊天记录…"
             override val drawerSettings = "设置"
             override val settingsTitle = "设置"
-            override val sectionEngine = "模型与服务"
+            override val sectionEngine = "模型与引擎"
             override val engineApiKey = "API Key"
             override val engineStatusLive = "正常"
             override val engineStatusUnconfigured = "未配置 API Key"
@@ -1250,6 +1296,51 @@ interface PietoStrings {
             override val ambientModeActive = "主动响应"
             override val ambientModeSwitched: (String) -> String = { "环境监听已切换为「$it」" }
             override val ambientBucketHint: (Int) -> String = { "已暂存 $it 段" }
+            override val qwenTitle = "通义千问（听你所听）"
+            override val qwenStatusNotConfigured = "未配置"
+            override val qwenStatusConfigured = "已配置"
+            override val qwenIntroNote = "只在主动响应时调用；被动监听只用手机本地识别。"
+            override val qwenApiKeyLabel = "API Key"
+            override val qwenApiKeyPlaceholder = "粘贴阿里云百炼 API Key"
+            override val qwenApiKeySaved = "已保存（出于安全不显示明文）"
+            override val qwenApiKeyKeepHint = "留空表示保留当前已保存的 Key"
+            override val qwenRegionLabel = "服务区域"
+            override val qwenRegionBeijing = "北京"
+            override val qwenRegionSingapore = "新加坡"
+            override val qwenWorkspaceLabel = "业务空间 ID"
+            override val qwenWorkspacePlaceholder = "例如 ws-xxxxxxxxxxxxxxxx"
+            override val qwenWorkspaceHint = "在阿里云百炼控制台「业务空间信息」中可以找到业务空间 ID。"
+            override val qwenModelLabel = "使用模型"
+            override val qwenModelHint = "一般保持默认即可。"
+            override val qwenTestConnection = "测试连接"
+            override val qwenTesting = "正在测试连接…"
+            override val qwenTestSuccess = "连接成功"
+            override val qwenTestFailed: (String) -> String = { "连接失败：$it" }
+            override val qwenSaved = "已保存，正在重新连接引擎"
+            override val qwenNeedKey = "请填写 API Key"
+            override val qwenNeedWorkspace = "请填写业务空间 ID"
+            override val consentTitle = "开启主动响应前，请确认"
+            override val consentBody = "开启「主动响应」后，手机周围的声音会实时发送到阿里云（通义千问），用来生成提醒。\n「被动监听」只在手机本地转写，不上传声音。\n你可以随时切换到关闭或被动监听。"
+            override val consentAgree = "同意并开启"
+            override val consentDecline = "先不开启"
+            override val consentRevoked = "已撤回授权，主动响应已转为被动监听"
+            override val ambientConsentManage = "云端音频授权"
+            override val ambientConsentGranted = "已同意上传旁人声音到阿里云"
+            override val ambientConsentNotGranted = "未同意上传声音，主动响应不可用"
+            override val ambientConsentRevoke = "撤回授权"
+            override val ambientTacticalNeedsConsent = "开启主动响应前，需要先同意云端音频授权"
+            override val ambientTacticalNeedsQwen = "开启主动响应前，请先配置通义千问"
+            override val ambientTacticalNeedsModel = "本地识别模型尚未就绪，无法开启主动响应"
+            override val ambientGoConfigure = "去配置"
+            override val ambientGoGrant = "查看授权"
+            override val socialConnecting = "正在连接..."
+            override val socialConnected = "主动响应中"
+            override val socialReconnecting = "连接中断，正在重连..."
+            override val socialDegraded = "已降级为被动监听"
+            override val ambientModePickerTitle = "响应模式"
+            override val ambientEnableFailed: (String) -> String = { "开启失败：$it" }
+            override val ambientNotifPassiveText = "仅本地处理人声，不上传原始音频"
+            override val ambientNotifTacticalText = "主动响应中：手机周围的声音会实时上传云端"
             override val voiceEnrollPrompts = listOf(
                 "今天天气不错，帮我留意一下周围的对话。",
                 "如果开会或者面试有人提问，随时给我提个醒。",
@@ -1389,7 +1480,7 @@ interface PietoStrings {
             override val drawerSearchPlaceholder = "搜尋聊天紀錄…"
             override val drawerSettings = "設定"
             override val settingsTitle = "設定"
-            override val sectionEngine = "模型與服務"
+            override val sectionEngine = "模型與引擎"
             override val engineApiKey = "API Key"
             override val engineStatusLive = "正常"
             override val engineStatusUnconfigured = "未配置 API Key"
@@ -1905,6 +1996,51 @@ interface PietoStrings {
             override val ambientModeActive = "主動回應"
             override val ambientModeSwitched: (String) -> String = { "環境監聽已切換為「$it」" }
             override val ambientBucketHint: (Int) -> String = { "已暫存 $it 段" }
+            override val qwenTitle = "通義千問（聽你所聽）"
+            override val qwenStatusNotConfigured = "未設定"
+            override val qwenStatusConfigured = "已設定"
+            override val qwenIntroNote = "只在主動回應時呼叫；被動監聽只用手機本機辨識。"
+            override val qwenApiKeyLabel = "API Key"
+            override val qwenApiKeyPlaceholder = "貼上阿里雲百煉 API Key"
+            override val qwenApiKeySaved = "已儲存（基於安全不顯示明文）"
+            override val qwenApiKeyKeepHint = "留空表示保留目前已儲存的 Key"
+            override val qwenRegionLabel = "服務區域"
+            override val qwenRegionBeijing = "北京"
+            override val qwenRegionSingapore = "新加坡"
+            override val qwenWorkspaceLabel = "業務空間 ID"
+            override val qwenWorkspacePlaceholder = "例如 ws-xxxxxxxxxxxxxxxx"
+            override val qwenWorkspaceHint = "在阿里雲百煉控制台「業務空間資訊」中可以找到業務空間 ID。"
+            override val qwenModelLabel = "使用模型"
+            override val qwenModelHint = "一般保持預設即可。"
+            override val qwenTestConnection = "測試連線"
+            override val qwenTesting = "正在測試連線…"
+            override val qwenTestSuccess = "連線成功"
+            override val qwenTestFailed: (String) -> String = { "連線失敗：$it" }
+            override val qwenSaved = "已儲存，正在重新連線引擎"
+            override val qwenNeedKey = "請填寫 API Key"
+            override val qwenNeedWorkspace = "請填寫業務空間 ID"
+            override val consentTitle = "開啟主動回應前，請確認"
+            override val consentBody = "開啟「主動回應」後，手機周圍的聲音會即時傳送到阿里雲（通義千問），用來產生提醒。\n「被動監聽」只在手機本機轉寫，不上傳聲音。\n你可以隨時切換到關閉或被動監聽。"
+            override val consentAgree = "同意並開啟"
+            override val consentDecline = "先不開啟"
+            override val consentRevoked = "已撤回授權，主動回應已轉為被動監聽"
+            override val ambientConsentManage = "雲端音訊授權"
+            override val ambientConsentGranted = "已同意上傳旁人聲音到阿里雲"
+            override val ambientConsentNotGranted = "未同意上傳聲音，主動回應不可用"
+            override val ambientConsentRevoke = "撤回授權"
+            override val ambientTacticalNeedsConsent = "開啟主動回應前，需要先同意雲端音訊授權"
+            override val ambientTacticalNeedsQwen = "開啟主動回應前，請先設定通義千問"
+            override val ambientTacticalNeedsModel = "本機辨識模型尚未就緒，無法開啟主動回應"
+            override val ambientGoConfigure = "去設定"
+            override val ambientGoGrant = "查看授權"
+            override val socialConnecting = "正在連線..."
+            override val socialConnected = "主動回應中"
+            override val socialReconnecting = "連線中斷，正在重連..."
+            override val socialDegraded = "已降級為被動監聽"
+            override val ambientModePickerTitle = "回應模式"
+            override val ambientEnableFailed: (String) -> String = { "開啟失敗：$it" }
+            override val ambientNotifPassiveText = "僅本機處理人聲，不上傳原始音訊"
+            override val ambientNotifTacticalText = "主動回應中：手機周圍的聲音會即時上傳雲端"
             override val voiceEnrollPrompts = listOf(
                 "今天天氣不錯，幫我留意一下周圍的對話。",
                 "如果開會或者面試有人提問，隨時給我提個醒。",
@@ -2044,7 +2180,7 @@ interface PietoStrings {
             override val drawerSearchPlaceholder = "Search chat history…"
             override val drawerSettings = "Settings"
             override val settingsTitle = "Settings"
-            override val sectionEngine = "Model & Service"
+            override val sectionEngine = "Model & Engine"
             override val engineApiKey = "API Key"
             override val engineStatusLive = "Ready"
             override val engineStatusUnconfigured = "API Key required"
@@ -2560,6 +2696,51 @@ interface PietoStrings {
             override val ambientModeActive = "Active"
             override val ambientModeSwitched: (String) -> String = { "Ambient mode switched to $it" }
             override val ambientBucketHint: (Int) -> String = { "$it buffered" }
+            override val qwenTitle = "Qwen (Hear What You Hear)"
+            override val qwenStatusNotConfigured = "Not configured"
+            override val qwenStatusConfigured = "Configured"
+            override val qwenIntroNote = "Used only in Active mode; Passive listening uses on-device recognition only."
+            override val qwenApiKeyLabel = "API Key"
+            override val qwenApiKeyPlaceholder = "Paste Alibaba Cloud Bailian API Key"
+            override val qwenApiKeySaved = "Saved (hidden for security)"
+            override val qwenApiKeyKeepHint = "Leave blank to keep the saved key"
+            override val qwenRegionLabel = "Region"
+            override val qwenRegionBeijing = "Beijing"
+            override val qwenRegionSingapore = "Singapore"
+            override val qwenWorkspaceLabel = "Workspace ID"
+            override val qwenWorkspacePlaceholder = "e.g. ws-xxxxxxxxxxxxxxxx"
+            override val qwenWorkspaceHint = "Find the workspace ID in the Alibaba Cloud Bailian console under workspace information."
+            override val qwenModelLabel = "Model"
+            override val qwenModelHint = "Usually keep the default."
+            override val qwenTestConnection = "Test connection"
+            override val qwenTesting = "Testing connection…"
+            override val qwenTestSuccess = "Connection succeeded"
+            override val qwenTestFailed: (String) -> String = { "Connection failed: $it" }
+            override val qwenSaved = "Saved, reconnecting engine"
+            override val qwenNeedKey = "Enter an API Key"
+            override val qwenNeedWorkspace = "Enter a Workspace ID"
+            override val consentTitle = "Before turning on Active mode"
+            override val consentBody = "After enabling Active mode, sounds around the phone are sent in real time to Alibaba Cloud (Qwen) to generate reminders.\nPassive listening transcribes on-device only and uploads no audio.\nYou can switch to Off or Passive listening at any time."
+            override val consentAgree = "Agree and enable"
+            override val consentDecline = "Not now"
+            override val consentRevoked = "Consent revoked; Active mode switched to Passive listening"
+            override val ambientConsentManage = "Cloud audio consent"
+            override val ambientConsentGranted = "Consent granted to upload nearby voices to Alibaba Cloud"
+            override val ambientConsentNotGranted = "Consent not granted; Active mode unavailable"
+            override val ambientConsentRevoke = "Revoke consent"
+            override val ambientTacticalNeedsConsent = "Agree to cloud audio consent before enabling Active mode"
+            override val ambientTacticalNeedsQwen = "Configure Qwen before enabling Active mode"
+            override val ambientTacticalNeedsModel = "On-device recognition models are not ready yet"
+            override val ambientGoConfigure = "Configure"
+            override val ambientGoGrant = "Review consent"
+            override val socialConnecting = "Connecting…"
+            override val socialConnected = "Active"
+            override val socialReconnecting = "Reconnecting…"
+            override val socialDegraded = "Fell back to Passive listening"
+            override val ambientModePickerTitle = "Response Mode"
+            override val ambientEnableFailed: (String) -> String = { "Failed to enable: $it" }
+            override val ambientNotifPassiveText = "On-device voice processing only; no raw audio uploaded"
+            override val ambientNotifTacticalText = "Active: sounds around the phone are uploaded to the cloud in real time"
             override val voiceEnrollPrompts = listOf(
                 "The weather is nice today, keep an ear on nearby conversations.",
                 "If someone asks a question in a meeting or interview, give me a cue.",

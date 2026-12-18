@@ -41,6 +41,11 @@ object PietoRuntimeController {
     private const val PREFS = "pieto_runtime_config"
     private const val KEY_API_KEY = "deepseek_api_key"
     private const val KEY_MODEL = "pieto_model"
+    private const val KEY_QWEN_API_KEY = "qwen_api_key"
+    private const val KEY_QWEN_REGION = "qwen_region"
+    private const val KEY_QWEN_WORKSPACE_ID = "qwen_workspace_id"
+    private const val KEY_QWEN_MODEL = "qwen_realtime_model"
+    const val QWEN_DEFAULT_MODEL = "qwen3.8-omni-flash-realtime"
 
     const val ACTION_START = "ai.pieto.app.runtime.START"
     const val ACTION_RESTART = "ai.pieto.app.runtime.RESTART"
@@ -111,6 +116,47 @@ object PietoRuntimeController {
         return prefs.getString(KEY_MODEL, "deepseek-chat") ?: "deepseek-chat"
     }
 
+    data class QwenConfig(
+        val apiKey: String = "",
+        val region: String = "beijing",
+        val workspaceId: String = "",
+        val model: String = QWEN_DEFAULT_MODEL,
+    ) {
+        val configured: Boolean
+            get() = apiKey.isNotBlank() && workspaceId.isNotBlank()
+    }
+
+    /** 业务空间 ID 去掉空白和零宽字符，并把输入法产生的各种横线统一成 ASCII 连字符。 */
+    fun normalizeWorkspaceId(raw: String): String = raw.trim()
+        .replace(Regex("[\u2010-\u2015\u2212\uFF0D]"), "-")
+        .filterNot { it.isWhitespace() || it == '\u200B' || it == '\uFEFF' }
+
+    fun getQwenConfig(context: Context): QwenConfig {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val region = prefs.getString(KEY_QWEN_REGION, "beijing")?.trim()?.lowercase()?.ifEmpty { "beijing" } ?: "beijing"
+        val model = prefs.getString(KEY_QWEN_MODEL, QWEN_DEFAULT_MODEL)?.trim()?.ifEmpty { QWEN_DEFAULT_MODEL } ?: QWEN_DEFAULT_MODEL
+        return QwenConfig(
+            apiKey = prefs.getString(KEY_QWEN_API_KEY, "") ?: "",
+            region = if (region == "singapore") "singapore" else "beijing",
+            workspaceId = normalizeWorkspaceId(prefs.getString(KEY_QWEN_WORKSPACE_ID, "") ?: ""),
+            model = model,
+        )
+    }
+
+    fun hasQwenConfig(context: Context): Boolean = getQwenConfig(context).configured
+
+    /** 保存通义千问（听你所听）配置；重启引擎使环境变量生效。 */
+    fun saveQwenConfig(context: Context, config: QwenConfig, restartNow: Boolean = true) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_QWEN_API_KEY, config.apiKey.trim())
+            .putString(KEY_QWEN_REGION, if (config.region.trim().lowercase() == "singapore") "singapore" else "beijing")
+            .putString(KEY_QWEN_WORKSPACE_ID, normalizeWorkspaceId(config.workspaceId))
+            .putString(KEY_QWEN_MODEL, config.model.trim().ifEmpty { QWEN_DEFAULT_MODEL })
+            .apply()
+        if (restartNow) restart(context)
+    }
+
     private fun startServiceCompat(context: Context, intent: Intent) {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -140,6 +186,7 @@ class PietoRuntimeService : Service() {
             "openrouter.ai",
             "api.moonshot.cn",
             "dashscope.aliyuncs.com",
+            "*.maas.aliyuncs.com",
             "ark.cn-beijing.volces.com",
             "api.minimax.chat",
             "api.siliconflow.cn",
@@ -474,6 +521,15 @@ class PietoRuntimeService : Service() {
         if (savedKey.isNotBlank()) {
             env["DEEPSEEK_API_KEY"] = savedKey
         }
+        val qwen = PietoRuntimeController.getQwenConfig(this)
+        if (qwen.apiKey.isNotBlank()) {
+            env["QWEN_API_KEY"] = qwen.apiKey.trim()
+        }
+        env["PIETO_QWEN_REGION"] = qwen.region
+        if (qwen.workspaceId.isNotBlank()) {
+            env["PIETO_QWEN_WORKSPACE_ID"] = qwen.workspaceId.trim()
+        }
+        env["PIETO_QWEN_MODEL"] = qwen.model.ifBlank { PietoRuntimeController.QWEN_DEFAULT_MODEL }
         val bridge = ensurePhoneBridgeStarted()
         if (bridge != null && bridge.baseUrl.isNotBlank()) {
             env["PIETO_PHONE_BRIDGE_URL"] = bridge.baseUrl

@@ -23,7 +23,9 @@ import ai.pieto.app.data.ServerTaskDto
 import ai.pieto.app.i18n.AppLanguage
 import ai.pieto.app.i18n.PietoStrings
 import ai.pieto.app.runtime.PietoRuntimeController
+import ai.pieto.app.settings.AmbientConsentPolicy
 import ai.pieto.app.settings.AmbientMode
+import ai.pieto.app.settings.PietoConsentStore
 import ai.pieto.app.settings.AppLinkUsage
 import ai.pieto.app.settings.PietoAmbientAudioService
 import ai.pieto.app.settings.PietoAppLinkStore
@@ -50,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -446,6 +449,7 @@ sealed class ChatMessage(
         val errorDetail: String? = null,
         val retryable: Boolean = false,
         val actionHint: String? = null,
+        val isAmbientCue: Boolean = false,
         override val timestampMs: Long = System.currentTimeMillis(),
     ) : ChatMessage(id, channelId, time, timestampMs, replyToMessageId)
 }
@@ -455,6 +459,7 @@ enum class Subpage {
     UsageBalance,
     EventListening,
     AmbientListening,
+    QwenModel,
     VoiceprintManagement,
     CrossApp,
     Reminders,
@@ -622,6 +627,7 @@ private fun ServerMessageDto.toUi(strings: PietoStrings): ChatMessage {
             errorCode = meta.errorCode,
             errorDetail = meta.errorDetail,
             retryable = meta.retryable ?: (isTurnError && meta.errorCode != "MISSING_CREDENTIAL" && meta.errorCode != "AUTH" && meta.errorCode != "QUOTA"),
+            isAmbientCue = meta.agentKind == "ambient.cue",
             actionHint = meta.actionHint ?: when (meta.errorCode) {
                 "MISSING_CREDENTIAL", "AUTH" -> "configure_key"
                 "QUOTA" -> "check_balance"
@@ -967,6 +973,11 @@ class PietoUiState(
     var ambientEnabled by mutableStateOf(false)
     var ambientMode by mutableStateOf(AmbientMode.Passive)
     var ambientBucketCount by mutableIntStateOf(0)
+    var ambientConsentGranted by mutableStateOf(false)
+    var ambientQwenConfigured by mutableStateOf(false)
+    var ambientQwenConnection by mutableStateOf("disconnected")
+    var ambientDegradedReason by mutableStateOf("")
+    var ambientSocialSessionId by mutableStateOf<String?>(null)
 
     private fun persistAmbientMode(mode: AmbientMode) {
         val ctx = appContext ?: return
@@ -977,14 +988,141 @@ class PietoUiState(
     }
 
     fun updateAmbientMode(mode: AmbientMode) {
+        val ctx = appContext ?: return
         ambientMode = mode
         persistAmbientMode(mode)
-        PietoEventForwarder.syncAmbientMode(mode)
-        appContext?.let { PietoAmbientAudioService.updateCurrentMode(it, mode) }
+        PietoEventForwarder.syncAmbientMode(mode, enabled = ambientEnabled)
+        PietoAmbientAudioService.updateCurrentMode(ctx, mode)
     }
 
     fun toggleAmbientMode() {
         updateAmbientMode(ambientMode.toggled())
+    }
+
+    /** 写入/撤回云端音频上传授权，并同步到引擎 consents 表。 */
+    fun recordQwenAudioConsent(context: Context, granted: Boolean) {
+        val app = context.applicationContext ?: context
+        ambientConsentGranted = PietoConsentStore.setQwenAudioConsent(app, granted)
+        if (!granted && ambientEnabled && ambientMode == AmbientMode.Tactical) {
+            commitAmbientLocal(app, enabled = true, mode = AmbientMode.Passive)
+            runCatching { PietoAmbientAudioService.updateCurrentMode(app, AmbientMode.Passive) }
+            scope.launch { runCatching { api.setAmbientMode("passive") } }
+        }
+        scope.launch {
+            runCatching {
+                api.setConsent(
+                    AmbientConsentPolicy.KEY_QWEN_AUDIO_UPLOAD,
+                    AmbientConsentPolicy.CURRENT_VERSION,
+                    granted,
+                )
+            }
+        }
+    }
+
+    private fun commitAmbientLocal(context: Context, enabled: Boolean, mode: AmbientMode) {
+        val app = context.applicationContext ?: context
+        ambientEnabled = enabled
+        if (enabled && mode != AmbientMode.Off) {
+            ambientMode = mode
+            persistAmbientMode(mode)
+        }
+        val nextConfig = PietoAppLinkStore.loadConfig(app)
+            .withListenTargets(ambientListeningEnabled = enabled)
+        PietoAppLinkStore.saveConfig(app, nextConfig)
+        PietoAmbientAudioService.updateCurrentMode(app, ambientMode)
+        PietoAmbientAudioService.syncWithConfig(app, nextConfig)
+    }
+
+    /**
+     * 三态模式切换：off / passive 本地立即生效并尽力同步引擎；
+     * tactical 先向引擎登记授权并建立实时会话，失败时明确回调错误码，不假装已进入主动响应。
+     */
+    fun applyAmbientMode(
+        context: Context,
+        enabled: Boolean,
+        mode: AmbientMode,
+        onError: ((String, String) -> Unit)? = null,
+    ) {
+        val app = context.applicationContext ?: context
+        if (enabled && mode == AmbientMode.Tactical && !ambientConsentGranted) {
+            onError?.invoke("CONSENT_REQUIRED", "开启主动响应前，需要先同意云端音频授权")
+            return
+        }
+        scope.launch {
+            val wire = if (!enabled) "off" else mode.wireValue
+            if (enabled && mode == AmbientMode.Tactical) {
+                try {
+                    api.setConsent(
+                        AmbientConsentPolicy.KEY_QWEN_AUDIO_UPLOAD,
+                        AmbientConsentPolicy.CURRENT_VERSION,
+                        true,
+                    )
+                    val status = api.setAmbientMode("tactical")
+                    withContext(mainDispatcher) {
+                        ambientQwenConnection = status.qwenConnection ?: ambientQwenConnection
+                        ambientDegradedReason = status.degradedReason.orEmpty()
+                        ambientSocialSessionId = status.socialSessionId
+                        status.consentGranted?.let { ambientConsentGranted = it }
+                        commitAmbientLocal(app, true, AmbientMode.Tactical)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val code = (e as? PietoApiException)?.code ?: "ENGINE_UNAVAILABLE"
+                    val msg = (e as? PietoApiException)?.errorMessage ?: (e.message ?: "")
+                    withContext(mainDispatcher) { onError?.invoke(code, msg) }
+                }
+                return@launch
+            }
+            withContext(mainDispatcher) { commitAmbientLocal(app, enabled, mode) }
+            runCatching { api.setAmbientMode(wire) }.onSuccess { status ->
+                withContext(mainDispatcher) { applyAmbientStatusDto(status) }
+            }
+        }
+    }
+
+    private fun applyAmbientStatusDto(status: ai.pieto.app.data.ServerAmbientStatusDto) {
+        status.mode?.let { raw ->
+            val parsed = AmbientMode.parse(raw)
+            if (parsed == AmbientMode.Off) {
+                ambientEnabled = false
+            } else if (parsed != AmbientMode.Off) {
+                ambientMode = parsed
+                persistAmbientMode(parsed)
+            }
+        }
+        status.bucketCount?.let { ambientBucketCount = it.coerceAtLeast(0) }
+        status.consentGranted?.let { ambientConsentGranted = it }
+        status.qwenConfigured?.let { ambientQwenConfigured = it }
+        status.qwenConnection?.let { ambientQwenConnection = it }
+        status.degradedReason?.let { ambientDegradedReason = it }
+        status.socialSessionId?.let { ambientSocialSessionId = it }
+    }
+
+    private fun applyAmbientStatusJson(obj: JSONObject) {
+        obj.optString("mode", "").trim().takeIf { it.isNotEmpty() }?.let { raw ->
+            val parsed = AmbientMode.parse(raw)
+            if (parsed == AmbientMode.Off) {
+                ambientEnabled = false
+            } else {
+                ambientMode = parsed
+                persistAmbientMode(parsed)
+            }
+        }
+        if (obj.has("bucketCount") && !obj.isNull("bucketCount")) {
+            ambientBucketCount = obj.optInt("bucketCount", ambientBucketCount).coerceAtLeast(0)
+        }
+        if (obj.has("consentGranted") && !obj.isNull("consentGranted")) {
+            ambientConsentGranted = obj.optBoolean("consentGranted", ambientConsentGranted)
+        }
+        if (obj.has("qwenConfigured") && !obj.isNull("qwenConfigured")) {
+            ambientQwenConfigured = obj.optBoolean("qwenConfigured", ambientQwenConfigured)
+        }
+        obj.optString("qwenConnection", "").trim().takeIf { it.isNotEmpty() }?.let { ambientQwenConnection = it }
+        if (obj.has("degradedReason")) {
+            ambientDegradedReason = obj.optString("degradedReason", "").orEmpty()
+        }
+        obj.optString("socialSessionId", "").trim().takeIf { it.isNotEmpty() }?.let { ambientSocialSessionId = it }
     }
 
     private fun syncLocalizedState(prevStrings: PietoStrings, nextStrings: PietoStrings) {
@@ -1033,6 +1171,8 @@ class PietoUiState(
         if (!savedAmbient.isNullOrBlank()) {
             ambientMode = AmbientMode.parse(savedAmbient)
         }
+        ambientConsentGranted = PietoConsentStore.hasQwenAudioConsent(app)
+        ambientQwenConfigured = PietoRuntimeController.hasQwenConfig(app)
         val deletedPrefs = app.getSharedPreferences(AMBIENT_PREFS_NAME, Context.MODE_PRIVATE)
         deletedTaskIds.clear()
         deletedTaskIds.addAll(deletedPrefs.getStringSet(KEY_DELETED_TASK_IDS, emptySet()).orEmpty())
@@ -1835,14 +1975,7 @@ class PietoUiState(
     private fun syncAmbientStatusFromEngine() {
         scope.launch(mainDispatcher) {
             val dto = runCatching { api.fetchAmbientStatus() }.getOrNull() ?: return@launch
-            dto.mode?.let { rawMode ->
-                val parsed = AmbientMode.parse(rawMode)
-                ambientMode = parsed
-                persistAmbientMode(parsed)
-            }
-            dto.bucketCount?.let { nextBucket ->
-                ambientBucketCount = nextBucket
-            }
+            applyAmbientStatusDto(dto)
         }
     }
 
@@ -2094,10 +2227,11 @@ class PietoUiState(
             }
             "ambient.status" -> {
                 val statusObj = payload.optJSONObject("status") ?: payload
-                val nextMode = AmbientMode.parse(statusObj.optString("mode", ambientMode.wireValue))
-                ambientMode = nextMode
-                persistAmbientMode(nextMode)
-                ambientBucketCount = statusObj.optInt("bucketCount", ambientBucketCount).coerceAtLeast(0)
+                applyAmbientStatusJson(statusObj)
+            }
+            "social.status" -> {
+                val statusObj = payload.optJSONObject("status") ?: payload
+                applyAmbientStatusJson(statusObj)
             }
             "rsi.dream.finished", "rsi.rollback" -> {
                 // 夜间自进化全程无感（Spec 2.5），不打扰用户

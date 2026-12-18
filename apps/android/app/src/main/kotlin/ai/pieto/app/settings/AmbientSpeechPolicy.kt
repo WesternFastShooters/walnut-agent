@@ -13,16 +13,32 @@ import java.util.UUID
  */
 enum class AmbientMode(val wireValue: String) {
     Passive("passive"),
-    Tactical("tactical");
+    Tactical("tactical"),
+    Off("off");
 
-    fun toggled(): AmbientMode = if (this == Passive) Tactical else Passive
+    fun toggled(): AmbientMode = when (this) {
+        Passive -> Tactical
+        else -> Passive
+    }
 
     companion object {
         fun parse(raw: String?): AmbientMode = when (raw?.trim()?.lowercase(Locale.ROOT)) {
             "tactical" -> Tactical
+            "off" -> Off
             else -> Passive
         }
     }
+}
+
+/** 云端音频上传授权（与引擎 consents 表、/api/consents 契约一致）。 */
+object AmbientConsentPolicy {
+    const val KEY_QWEN_AUDIO_UPLOAD = "qwen_audio_upload"
+    const val CURRENT_VERSION = 1
+
+    const val CONSENT_TEXT_ZH =
+        "开启「主动响应」后，手机周围的声音会实时发送到阿里云（通义千问），用来生成提醒。\n" +
+            "「被动监听」只在手机本地转写，不上传声音。\n" +
+            "你可以随时切换到关闭或被动监听。"
 }
 
 /**
@@ -111,6 +127,34 @@ object AmbientSpeechPolicy {
                 if (sessionId.isNotBlank()) {
                     put("sessionId", sessionId.trim())
                 }
+            }
+    }
+
+    /** 构造本人本地转写事件 self_speech（只作为文本上下文插入社交会话，不上传音频）。 */
+    fun buildSelfSpeechPayload(
+        text: String,
+        startedMs: Long,
+        endedMs: Long,
+        durationMs: Long = (endedMs - startedMs).coerceAtLeast(0L),
+        confidence: Float? = null,
+        clientEventId: String? = null,
+        sessionId: String = currentSessionId(endedMs),
+    ): JSONObject? {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty() || isNoise(cleanText)) return null
+        return JSONObject()
+            .put("kind", "self_speech")
+            .put("text", cleanText)
+            .put("timestampMs", endedMs)
+            .put("startedMs", startedMs)
+            .put("endedMs", endedMs)
+            .put("durationMs", durationMs.coerceAtLeast(0L))
+            .put("clientEventId", clientEventId?.trim()?.ifEmpty { null } ?: "self-${endedMs}-${UUID.randomUUID().toString().take(8)}")
+            .apply {
+                if (confidence != null && confidence.isFinite() && confidence >= 0f) {
+                    put("confidence", confidence.toDouble())
+                }
+                if (sessionId.isNotBlank()) put("sessionId", sessionId.trim())
             }
     }
 }

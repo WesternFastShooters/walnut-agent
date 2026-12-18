@@ -106,6 +106,11 @@ data class ServerMessageMetaDto(
     val errorDetail: String? = null,
     val retryable: Boolean? = null,
     val actionHint: String? = null,
+    val agentId: String? = null,
+    val agentKind: String? = null,
+    val source: String? = null,
+    val cueId: String? = null,
+    val headline: String? = null,
     val segments: List<MessageSegmentDto> = emptyList(),
     val artifacts: List<String> = emptyList(),
 )
@@ -190,6 +195,20 @@ data class ServerRsiDreamResultDto(
 data class ServerAmbientStatusDto(
     val mode: String? = null,
     val bucketCount: Int? = null,
+    val socialSessionId: String? = null,
+    val qwenConnection: String? = null,
+    val degradedReason: String? = null,
+    val consentGranted: Boolean? = null,
+    val qwenConfigured: Boolean? = null,
+)
+
+data class QwenTestResult(
+    val ok: Boolean = false,
+    val code: String? = null,
+    val error: String? = null,
+    val model: String? = null,
+    val region: String? = null,
+    val sessionId: String? = null,
 )
 
 data class ServerSummaryDto(
@@ -587,6 +606,57 @@ open class PietoApiClient(
         parseAmbientStatus(res)
     }
 
+    open suspend fun setAmbientMode(mode: String, localModelReady: Boolean? = null): ServerAmbientStatusDto =
+        withContext(ioDispatcher) {
+            val body = JSONObject().put("mode", mode)
+            if (localModelReady != null) body.put("localModelReady", localModelReady)
+            val res = requestJson("POST", "/api/ambient/mode", body)
+            parseAmbientStatus(res)
+        }
+
+    open suspend fun setConsent(key: String, version: Int, granted: Boolean): Boolean = withContext(ioDispatcher) {
+        val res = requestJson(
+            "POST",
+            "/api/consents",
+            JSONObject()
+                .put("key", key)
+                .put("version", version)
+                .put("granted", granted),
+        )
+        res.optBoolean("ok", true)
+    }
+
+    open suspend fun testQwenConnection(
+        apiKey: String,
+        region: String,
+        workspaceId: String,
+        model: String,
+    ): QwenTestResult = withContext(ioDispatcher) {
+        try {
+            val res = requestJson(
+                "POST",
+                "/api/models/qwen/test",
+                JSONObject()
+                    .put("apiKey", apiKey)
+                    .put("region", region)
+                    .put("workspaceId", workspaceId)
+                    .put("model", model),
+            )
+            QwenTestResult(
+                ok = res.optBoolean("ok", true),
+                code = res.optString("code", "").ifBlank { null },
+                error = res.optString("error", "").ifBlank { null },
+                model = res.optString("model", "").ifBlank { null },
+                region = res.optString("region", "").ifBlank { null },
+                sessionId = res.optString("sessionId", "").ifBlank { null },
+            )
+        } catch (e: PietoApiException) {
+            QwenTestResult(ok = false, code = e.code, error = e.errorMessage)
+        } catch (t: Throwable) {
+            QwenTestResult(ok = false, code = "ENGINE_UNAVAILABLE", error = t.message ?: "无法连接引擎")
+        }
+    }
+
     open suspend fun fetchUsage(): AppLinkUsage = withContext(ioDispatcher) {
         val res = requestJson("GET", "/api/usage")
         parseUsage(res.optJSONObject("usage") ?: res)
@@ -969,6 +1039,11 @@ open class PietoApiClient(
                 errorDetail = optNullableString(obj, "errorDetail"),
                 retryable = if (obj.has("retryable") && !obj.isNull("retryable")) obj.optBoolean("retryable") else null,
                 actionHint = optNullableString(obj, "actionHint"),
+                agentId = optNullableString(obj, "agentId"),
+                agentKind = optNullableString(obj, "agentKind"),
+                source = optNullableString(obj, "source"),
+                cueId = optNullableString(obj, "cueId"),
+                headline = optNullableString(obj, "headline"),
                 segments = parseSegments(obj.optJSONArray("segments")),
                 artifacts = artifacts,
             )
@@ -1230,6 +1305,11 @@ open class PietoApiClient(
             return ServerAmbientStatusDto(
                 mode = rawMode,
                 bucketCount = bucketCount,
+                socialSessionId = statusObj.optString("socialSessionId", "").ifBlank { null },
+                qwenConnection = statusObj.optString("qwenConnection", "").ifBlank { null },
+                degradedReason = statusObj.optString("degradedReason", "").ifBlank { null },
+                consentGranted = if (statusObj.has("consentGranted") && !statusObj.isNull("consentGranted")) statusObj.optBoolean("consentGranted") else null,
+                qwenConfigured = if (statusObj.has("qwenConfigured") && !statusObj.isNull("qwenConfigured")) statusObj.optBoolean("qwenConfigured") else null,
             )
         }
 
