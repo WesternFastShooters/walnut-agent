@@ -1,5 +1,7 @@
 package ai.pieto.app.phone
 
+import ai.pieto.app.sandbox.SandboxSecretVault
+import ai.pieto.app.sandbox.SensitiveDataRedactor
 import android.Manifest
 import android.app.NotificationManager
 import android.bluetooth.BluetoothManager
@@ -50,6 +52,15 @@ object SmsPolicyHelper {
         return OTP_KEYWORD_REGEX.containsMatchIn(text) && DIGITS_4_TO_8_REGEX.containsMatchIn(text)
     }
 
+    /**
+     * 验证码短信默认打码：把 4–8 位数字码替换成同长度的 *，避免验证码原文进入模型上下文后被外发
+     * （Agent 侧有 web_fetch / 沙箱联网）。非验证码短信原样返回。
+     */
+    fun maskVerificationCode(body: String): String {
+        if (!isVerificationCode(body)) return body
+        return DIGITS_4_TO_8_REGEX.replace(body) { m -> "*".repeat(m.value.length) }
+    }
+
     fun isMarketing(body: String): Boolean {
         val text = body.trim()
         if (text.isEmpty()) return false
@@ -69,6 +80,7 @@ object SmsPolicyHelper {
 class PhoneNativeCapabilities(
     private val context: Context,
     private val zoneProvider: () -> ZoneId = { ZoneId.systemDefault() },
+    private val redactor: SensitiveDataRedactor = SensitiveDataRedactor(SandboxSecretVault.shared),
 ) {
     private val app: Context = context.applicationContext ?: context
     private val timeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
@@ -88,7 +100,7 @@ class PhoneNativeCapabilities(
         if (!hasPerm(Manifest.permission.READ_SMS)) {
             return err(
                 "sms_permission_denied",
-                "还没有短信读取权限。请到 系统设置 → 应用 → 撇脱 → 权限 中开启「短信」后再试。",
+                "还没有短信读取权限。请到 系统设置 → 应用 → Pieto → 权限 中开启「短信」后再试。",
             )
         }
         val maxItems = limit.coerceIn(1, 50)
@@ -133,7 +145,7 @@ class PhoneNativeCapabilities(
                             .put("sender", sender)
                             .put("time", formatTime(dateMs))
                             .put("timestamp_ms", dateMs)
-                            .put("body", body.take(500))
+                            .put("body", redactor.redact(SmsPolicyHelper.maskVerificationCode(body)).take(500))
                             .put("is_otp", isOtp),
                     )
                 }
@@ -142,7 +154,7 @@ class PhoneNativeCapabilities(
             val sb = StringBuilder()
             sb.append("近 ${hours} 小时共找到 ${items.length()} 条短信")
             if (filteredMarketing > 0) sb.append("（已本地过滤 $filteredMarketing 条营销短信）")
-            if (hasOtp) sb.append("。\n注意：标记为 [验证码] 的短信严禁写入长期记忆。")
+            if (hasOtp) sb.append("。\n注意：验证码已打码（不提供原文）；验证码只能由用户本人查看和输入，严禁写入长期记忆或外发。")
             sb.append('\n')
             for (i in 0 until items.length()) {
                 val it = items.getJSONObject(i)
@@ -165,7 +177,7 @@ class PhoneNativeCapabilities(
         if (!hasPerm(Manifest.permission.READ_CONTACTS)) {
             return err(
                 "contacts_permission_denied",
-                "还没有通讯录读取权限。请到 系统设置 → 应用 → 撇脱 → 权限 中开启「通讯录」后再试。",
+                "还没有通讯录读取权限。请到 系统设置 → 应用 → Pieto → 权限 中开启「通讯录」后再试。",
             )
         }
         val q = query.trim()
@@ -232,7 +244,7 @@ class PhoneNativeCapabilities(
         if (!hasFine && !hasCoarse) {
             return err(
                 "location_permission_denied",
-                "还没有定位权限。请到 系统设置 → 应用 → 撇脱 → 权限 中开启「位置信息（使用期间允许）」后再试。",
+                "还没有定位权限。请到 系统设置 → 应用 → Pieto → 权限 中开启「位置信息（使用期间允许）」后再试。",
             )
         }
         val lm = app.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -389,7 +401,7 @@ class PhoneNativeCapabilities(
             }
             return err(
                 "dnd_policy_denied",
-                "撇脱尚未获得「勿扰模式访问权限」，已为你打开系统授权页，开启后再试。",
+                "尚未获得「勿扰模式访问权限」，已为你打开系统授权页，开启后再试。",
             )
         }
         return try {
@@ -448,7 +460,7 @@ class PhoneNativeCapabilities(
         if (!hasAudioReadPermission()) {
             return err(
                 "audio_permission_denied",
-                "还没有音频读取权限。请到 系统设置 → 应用 → 撇脱 → 权限 中开启「音乐和音频」后再试。",
+                "还没有音频读取权限。请到 系统设置 → 应用 → Pieto → 权限 中开启「音乐和音频」后再试。",
             )
         }
         val maxItems = limit.coerceIn(1, 50)

@@ -165,7 +165,7 @@ object PhoneToolCatalog {
         Tool(
             CLIPBOARD,
             // l10n:keep agent tool catalog
-            "读写剪贴板：set 写入文字；get:true 读取（系统只允许前台应用读，DSH 不在前台时读不到）。",
+            "读写剪贴板：set 写入文字；get:true 读取（系统只允许前台应用读，Pieto 不在前台时读不到）。",
             // l10n:keep agent tool catalog
             linkedMapOf("set" to str("要写入的文字"), "get" to bool("读取剪贴板")),
             emptyList(),
@@ -302,18 +302,15 @@ object PhoneToolCatalog {
         Tool(
             RUN,
             // l10n:keep agent tool catalog
-            "可预见的读屏和动作合用本机计划，最多30步，尽量带expect。开头读屏可作read第一步；只有一两个动作、下一步不依赖读屏判断时也打包run，需看屏判断才停下。停下后按最后屏修订剩余步骤，未知结果不重试。也可用skill名字和params执行已有脚本。",
+            "可预见的读屏和动作合用本机计划，最多30步，尽量带expect。开头读屏可作read第一步；只有一两个动作、下一步不依赖读屏判断时也打包run，需看屏判断才停下。停下后按最后屏修订剩余步骤，未知结果不重试。",
             linkedMapOf(
                 // l10n:keep agent tool catalog
                 "screen" to enum(listOf("main", "background"), "普通计划的屏幕，默认main"),
                 // l10n:keep agent tool catalog
                 "steps" to linkedMapOf("type" to "array", "items" to linkedMapOf("type" to "object"),
                     "description" to "每步do:open(app/url二选一)、tap(on,可long)、type(text,可on/submit，省略on整框设置当前焦点)、scroll(dir)、key(key)、wait(until)、collect(on,可max_pages/until停止文字)、read。on为{text/desc/view_id/role/in/index}合取选择器或{screen,id}；index从0起，in须唯一。条件：{exists:on}/{gone:on}/{app:包名}/{changed:true}/{text_equals:{on,text}}/{any:[条件]}/{all:[条件]}。每步可expect、optional(只跳缺失目标)、timeout_ms(等待1–60000ms)。"),
-                // l10n:keep agent tool catalog
-                "skill" to str("技能名字；与steps二选一"),
-                "params" to linkedMapOf("type" to "object"),
             ),
-            emptyList(),
+            listOf("steps"),
         ),
     )
 

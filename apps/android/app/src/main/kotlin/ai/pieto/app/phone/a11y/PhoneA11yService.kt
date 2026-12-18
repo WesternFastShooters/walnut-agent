@@ -1,185 +1,271 @@
-// SPDX-FileCopyrightText: 2026 CikeSeven
-// SPDX-License-Identifier: MIT
-// Ported from ccch1mneyyy/dsh-Go for Pieto (no floating overlay window; status/confirm/handoff
-// are bridged via PietoBubbleGate into Pieto's fixed embedded PhoneLiveBubbleCard).
-
 package ai.pieto.app.phone.a11y
 
+import ai.pieto.app.phone.core.ScreenEvent
 import android.accessibilityservice.AccessibilityService
-import android.content.BroadcastReceiver
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.accessibilityservice.GestureDescription
+import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Path
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
-import ai.pieto.app.phone.PhoneRegistry
-import ai.pieto.app.phone.PhoneTasks
+import android.view.accessibility.AccessibilityWindowInfo
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 
-/**
- * Pieto's accessibility service (same process as the app), powered by DSH-Go's real
- * [MainScreenDriver] + [EventClock] + [EventTexts] + [FocusInputObservation].
- * While connected it registers [MainScreenDriver] as [PhoneRegistry.mainDriver] and stops
- * active tasks immediately on screen-off, unbind, or destroy.
- */
-class PhoneA11yService : AccessibilityService() {
-    internal val clock = EventClock()
-    internal val eventTexts = EventTexts()
-    internal val focusInputObservation = FocusInputObservation()
-    private var focusInputMethod: FocusInputMethod33? = null
-    private var focusInputRetired = false
+open class PhoneA11yService : AccessibilityService() {
 
-    @android.annotation.TargetApi(33)
-    override fun onCreateInputMethod(): android.accessibilityservice.InputMethod =
-        FocusInputMethod33(this, focusInputObservation).also {
-            focusInputMethod = it
-            if (destroyed || focusInputRetired) focusInputObservation.retire()
-        }
-
-    @android.annotation.TargetApi(33)
-    internal fun captureFocusInput(): FocusCapturedInput33? {
-        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
-        if (destroyed || instance !== this || PhoneRegistry.mainDriver !== driver || driver == null) return null
-        return focusInputMethod?.capture()
-    }
-
-    private var overlay: ControlOverlay? = null
-    private var driver: MainScreenDriver? = null
-    private var receiverRegistered = false
-    private var destroyed = false
-
-    private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_OFF) {
-                stopAll("屏幕关闭了", PhoneTasks.StopSource.SCREEN_OFF)
-            }
-        }
-    }
+    private class DisplayEvent(val displayId: Int, val event: AccessibilityEvent)
 
     override fun onServiceConnected() {
-        if (destroyed) return
         super.onServiceConnected()
-        instance?.takeIf { it !== this }?.teardown("无障碍连接已更换")
-        if (driver != null) teardown("无障碍连接已更换")
-        if (focusInputRetired) {
-            if (Build.VERSION.SDK_INT >= 33) focusInputMethod?.reconnect()
-            focusInputRetired = false
-        }
-        val o = ControlOverlay(this)
-        val d = MainScreenDriver(this, o)
-        overlay = o
-        driver = d
-        instance = this
-        PhoneRegistry.mainDriver = d
-        try {
-            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
-            if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(screenOff, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                registerReceiver(screenOff, filter)
+        serviceInfo?.let { info ->
+            if (info.flags and AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS == 0) {
+                info.flags = info.flags or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                serviceInfo = info
             }
-            receiverRegistered = true
-        } catch (e: Exception) {
-            Log.w(TAG, "screen-off receiver", e)
         }
+        _instance.value = this
         Log.i(TAG, "accessibility service connected")
-        PhoneRegistry.controlListener?.onAccessibilityChanged(true)
-    }
-
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event != null) eventTexts.record(event)
-        clock.tick(event?.packageName, event?.eventType)
-        if (event != null && invalidatesVisual(event.eventType) {
-                overlay?.ownsWindow(event.windowId) == true
-            }
-        ) {
-            driver?.windowChanged()
-        }
-    }
-
-    override fun onInterrupt() {
-        Log.i(TAG, "accessibility feedback interrupted; phone task unchanged")
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        overlay?.onConfigurationChanged()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        teardown("无障碍服务已关闭")
+        Log.i(TAG, "accessibility service unbound")
+        clearInstance()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        destroyed = true
-        teardown("无障碍服务已停止")
+        clearInstance()
         super.onDestroy()
     }
 
-    internal fun stopAll(
-        reason: String,
-        source: PhoneTasks.StopSource = PhoneTasks.StopSource.ENVIRONMENT,
-    ) {
-        try {
-            PhoneRegistry.controlListener?.onStopAllRequested(reason, source)
-        } finally {
-            driver?.abort()
-            overlay?.stopAll()
-        }
+    private fun clearInstance() {
+        _instance.compareAndSet(this, null)
     }
 
-    private fun teardown(reason: String) {
-        focusInputObservation.retire()
-        focusInputRetired = true
-        if (instance !== this && driver == null) return
-        val d = driver
-        val o = overlay
-        if (PhoneRegistry.mainDriver === d) PhoneRegistry.mainDriver = null
-        if (instance === this) instance = null
-        try {
-            PhoneRegistry.controlListener?.onStopAllRequested(reason)
-        } finally {
-            d?.abort()
-            o?.destroy()
-            d?.close()
-            if (receiverRegistered) {
-                runCatching { unregisterReceiver(screenOff) }
-                receiverRegistered = false
+    private val launchSurfaces: Set<String> by lazy {
+        val home = runCatching {
+            packageManager.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                0,
+            ).mapNotNull { it.activityInfo?.packageName }
+        }.getOrDefault(emptyList())
+        (home + SYSTEM_UI).filter { it != packageName }.toSet()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (instance.value !== this) return
+        if (event.eventType in MAIN_INTERACTIONS && displayOf(event) == Display.DEFAULT_DISPLAY) {
+            mainInteractions.incrementAndGet()
+            if (event.eventType in MAIN_TAPS && event.packageName?.toString() in launchSurfaces) {
+                lastMainTapAt = android.os.SystemClock.uptimeMillis()
             }
-            driver = null
-            overlay = null
-            Log.i(TAG, "accessibility service gone: $reason")
-            PhoneRegistry.controlListener?.onAccessibilityChanged(false)
         }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) windowChanges.tryEmit(Unit)
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED || event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            windowGeneration.incrementAndGet()
+        }
+        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED && notifications.subscriptionCount.value > 0) {
+            val notification = event.parcelableData as? Notification
+            val title = notification?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            val body = notification?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            val text = listOfNotNull(title, body).joinToString(" ").ifBlank { event.text.joinToString(" ") }
+            notifications.tryEmit(ScreenEvent("notification", event.packageName?.toString(), text.take(2_000)))
+        }
+        if (events.subscriptionCount.value == 0) return
+        val displayId = displayOf(event)
+        if (displayId == Display.INVALID_DISPLAY) return
+        val copy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            AccessibilityEvent(event)
+        } else {
+            @Suppress("DEPRECATION")
+            AccessibilityEvent.obtain(event)
+        }
+        events.tryEmit(DisplayEvent(displayId, copy))
+    }
+
+    override fun onInterrupt() = Unit
+
+    fun windowsOn(displayId: Int): List<AccessibilityWindowInfo> {
+        val service = instance.value ?: return emptyList()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return service.windowsOnAllDisplays[displayId].orEmpty()
+        if (displayId != Display.DEFAULT_DISPLAY) return emptyList()
+        @Suppress("DEPRECATION")
+        val main = service.windows
+        return main.orEmpty()
+    }
+
+    suspend fun gesture(displayId: Int, path: Path, durationMs: Long): Boolean =
+        gesture(displayId, listOf(path), durationMs)
+
+    suspend fun gesture(displayId: Int, paths: List<Path>, durationMs: Long): Boolean =
+        dispatch(displayId, paths.map { GestureDescription.StrokeDescription(it, 0, durationMs.coerceAtLeast(1)) })
+
+    suspend fun taps(displayId: Int, x: Float, y: Float, count: Int, holdMs: Long, gapMs: Long): Boolean {
+        val at = Path().apply { moveTo(x, y) }
+        return dispatch(displayId, (0 until count).map { i -> GestureDescription.StrokeDescription(at, i * (holdMs + gapMs), holdMs.coerceAtLeast(1)) })
+    }
+
+    private suspend fun dispatch(displayId: Int, strokes: List<GestureDescription.StrokeDescription>): Boolean {
+        val service = instance.value ?: return false
+        val builder = GestureDescription.Builder()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) builder.setDisplayId(displayId)
+        else if (displayId != Display.DEFAULT_DISPLAY) return false
+        val gesture = builder
+            .apply { strokes.forEach(::addStroke) }
+            .build()
+        val waitMs = gestureResultWaitMs(strokes.map { it.startTime to it.duration })
+        val result = awaitSystemCallback(waitMs) { done ->
+            val callback = object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription) { done(true) }
+                override fun onCancelled(gestureDescription: GestureDescription) { done(false) }
+            }
+            if (!service.dispatchGesture(gesture, callback, null)) done(false)
+        }
+        if (result != null) return result
+        Log.w(TAG, "gesture result not reported within $waitMs ms; continuing as delivered")
+        return true
+    }
+
+    sealed interface MainShot {
+        class Ok(val bitmap: Bitmap) : MainShot
+        data object Secure : MainShot
+        data class Failed(val code: Int) : MainShot
+    }
+
+    suspend fun takeMainScreenshot(): MainShot {
+        val first = screenshotOnce()
+        if (first !is MainShot.Failed || first.code != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) return first
+        kotlinx.coroutines.delay(SCREENSHOT_INTERVAL_MS)
+        return screenshotOnce()
+    }
+
+    private suspend fun screenshotOnce(): MainShot {
+        val service = instance.value ?: return MainShot.Failed(ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return MainShot.Failed(ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR)
+        val shot = awaitSystemCallback(SYSTEM_CALLBACK_GRACE_MS) { done ->
+            service.takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                service.mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        val bitmap = runCatching {
+                            result.hardwareBuffer.use { buffer ->
+                                val hw = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace) ?: return@runCatching null
+                                hw.copy(Bitmap.Config.ARGB_8888, false).also { hw.recycle() }
+                            }
+                        }.getOrNull()
+                        val res: MainShot = bitmap?.let(MainShot::Ok) ?: MainShot.Failed(ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR)
+                        if (!done(res)) (res as? MainShot.Ok)?.bitmap?.recycle()
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        val secure = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                            errorCode == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+                        done(if (secure) MainShot.Secure else MainShot.Failed(errorCode))
+                    }
+                },
+            )
+        }
+        if (shot != null) return shot
+        Log.w(TAG, "screenshot result not reported within $SYSTEM_CALLBACK_GRACE_MS ms")
+        return MainShot.Failed(SHOT_TIMED_OUT)
+    }
+
+    fun eventsFor(displayId: Int): Flow<AccessibilityEvent> =
+        events.filter { it.displayId == displayId }.map { it.event }
+
+    fun notificationEvents(): Flow<ScreenEvent> = notifications
+    fun windowChanges(): Flow<Unit> = windowChanges
+
+    private fun displayOf(event: AccessibilityEvent): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return event.displayId
+        val windowId = event.windowId
+        if (windowId == -1) return Display.INVALID_DISPLAY
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            @Suppress("DEPRECATION")
+            val main = windows
+            return if (main.any { it.id == windowId }) Display.DEFAULT_DISPLAY else Display.INVALID_DISPLAY
+        }
+        val all = windowsOnAllDisplays
+        for (i in 0 until all.size()) {
+            if (all.valueAt(i).any { it.id == windowId }) return all.keyAt(i)
+        }
+        return Display.INVALID_DISPLAY
     }
 
     companion object {
-        private const val TAG = "PietoA11y"
+        private const val EVENT_BUFFER = 64
+        private const val SCREENSHOT_INTERVAL_MS = 1_000L
+        private const val SHOT_TIMED_OUT = -1
 
-        internal fun invalidatesVisual(eventType: Int, ownOverlay: () -> Boolean): Boolean =
-            (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) && !ownOverlay()
+        private val events = MutableSharedFlow<DisplayEvent>(
+            extraBufferCapacity = EVENT_BUFFER,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+        private val windowChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        private val windowGeneration = java.util.concurrent.atomic.AtomicLong()
 
-        @Volatile
-        var instance: PhoneA11yService? = null
+        fun windowGeneration(): Long = windowGeneration.get()
+
+        private val mainInteractions = java.util.concurrent.atomic.AtomicLong()
+        private val MAIN_INTERACTIONS = setOf(
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
+            AccessibilityEvent.TYPE_TOUCH_INTERACTION_START,
+        )
+
+        fun mainInteractionCount(): Long = mainInteractions.get()
+
+        private val MAIN_TAPS = setOf(
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED,
+            AccessibilityEvent.TYPE_TOUCH_INTERACTION_START,
+        )
+
+        private const val SYSTEM_UI = "com.android.systemui"
+
+        @Volatile var lastMainTapAt = 0L
             private set
 
-        fun isConnected(): Boolean = instance != null
+        private val notifications = MutableSharedFlow<ScreenEvent>(
+            extraBufferCapacity = EVENT_BUFFER,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
 
-        fun component(context: Context) = ComponentName(context.packageName, PhoneA11yService::class.java.name)
+        private const val TAG = "PietoA11y"
+        private val _instance = MutableStateFlow<PhoneA11yService?>(null)
+        val instance: StateFlow<PhoneA11yService?> = _instance.asStateFlow()
+
+        fun isConnected(): Boolean = _instance.value != null
 
         fun isEnabled(context: Context): Boolean {
-            val list = try {
+            if (isConnected()) return true
+            val enabled = runCatching {
+                Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
+            }.getOrDefault(false)
+            if (!enabled) return false
+            val raw = runCatching {
                 Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            } catch (_: Exception) {
-                null
-            } ?: return false
-            val me = component(context)
-            return list.split(':').any { entry -> ComponentName.unflattenFromString(entry.trim()) == me }
+            }.getOrNull().orEmpty()
+            if (raw.isBlank()) return false
+            val target = ComponentName(context, PhoneA11yService::class.java)
+            return raw.split(':').any { ComponentName.unflattenFromString(it.trim()) == target }
         }
     }
 }

@@ -176,7 +176,7 @@ class PhonePhotos(
         if (!hasPhotoPermission()) {
             return RecentResult.Err(
                 code = "photos_permission_denied",
-                message = "还没有相册读取权限。请到 系统设置 → 应用 → 撇脱 → 权限 中开启「照片和视频」后再试。",
+                message = "还没有相册读取权限。请到 系统设置 → 应用 → Pieto → 权限 中开启「照片和视频」后再试。",
             )
         }
         val wanted = clampLimit(limit)
@@ -222,7 +222,7 @@ class PhonePhotos(
         } catch (_: SecurityException) {
             RecentResult.Err(
                 code = "photos_permission_denied",
-                message = "系统拒绝了相册读取权限。请到 系统设置 → 应用 → 撇脱 → 权限 中开启「照片和视频」后再试。",
+                message = "系统拒绝了相册读取权限。请到 系统设置 → 应用 → Pieto → 权限 中开启「照片和视频」后再试。",
             )
         } catch (e: Throwable) {
             RecentResult.Err("photos_failed", "读取相册列表失败：${e.message ?: e.javaClass.simpleName}")
@@ -235,7 +235,7 @@ class PhonePhotos(
         if (!hasPhotoPermission()) {
             return ReadResult.Err(
                 code = "photos_permission_denied",
-                message = "还没有相册读取权限。请到 系统设置 → 应用 → 撇脱 → 权限 中开启「照片和视频」后再试。",
+                message = "还没有相册读取权限。请到 系统设置 → 应用 → Pieto → 权限 中开启「照片和视频」后再试。",
             )
         }
 

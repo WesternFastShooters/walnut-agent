@@ -32,4 +32,13 @@ class SmsPolicyHelperTest {
         assertEquals("system_state", PhoneBridgeServer.canonicalToolName("phone_system_state"))
         assertEquals("recorder", PhoneBridgeServer.canonicalToolName("phone_recorder"))
     }
+
+    @Test
+    fun verificationCodesAreMaskedByDefault() {
+        val masked = SmsPolicyHelper.maskVerificationCode("【支付宝】您的验证码是 482910，5分钟内有效，请勿泄露。")
+        assertFalse(masked.contains("482910"))
+        assertTrue(masked.contains("******"))
+        val plain = "【顺丰】您的包裹已到达丰巢柜，取件码 8821。"
+        assertEquals(plain, SmsPolicyHelper.maskVerificationCode(plain))
+    }
 }

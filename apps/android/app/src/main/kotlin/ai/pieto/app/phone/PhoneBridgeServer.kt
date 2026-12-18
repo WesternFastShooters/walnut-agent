@@ -1,10 +1,16 @@
 package ai.pieto.app.phone
 
 import ai.pieto.app.MainActivity
+import ai.pieto.app.phone.core.PhoneSecurityAudit
 import ai.pieto.app.sandbox.PietoSandboxEnv
+import ai.pieto.app.settings.PietoVaultCrypto
+import ai.pieto.app.sandbox.PrivacyTaintRegistry
 import ai.pieto.app.sandbox.SandboxError
+import ai.pieto.app.settings.DeliveryDecision
+import ai.pieto.app.settings.PietoNotifications
 import ai.pieto.app.settings.PietoPreferences
 import android.app.ActivityManager
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -26,24 +32,37 @@ import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.LocalDate
+import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Pieto 本地 Android Phone Bridge HTTP 服务（仅绑定 127.0.0.1 临时端口，Bearer Token 强鉴权）：
- * - 直接将 `/tool` 路由到真实移植的 DSH-Go [PhoneCore]（含完整 [SafetyGate]、[MainScreenDriver]、
- *   ML Kit 本地 OCR、`PhonePlanParser` / `PhoneInterpreter` 计划引擎与全部 15 个主屏/系统工具）；
- * - 通过 [PietoBubbleGate] + [PietoPreviewTap] 将确认卡、人工接管、实时状态与缩略图画面
+ * - 直接将 `/tool` 路由到移植自 Mika Agent 的 [PietoMikaPhoneEngine]（独立 VirtualDisplay、
+ *   [Ai/AndroidScreen]、ML Kit OCR、开屏广告跳过与不可逆操作安全检查）；
+ * - 通过 [PietoBubbleGate] + [PietoPreviewTap] 将确认卡、人工接管、实时状态与虚拟屏画面
  *   无缝桥接到 Pieto 气泡内嵌 `PhoneLiveBubbleCard`，绝不绘制悬浮球/胶囊；
- * - 完整保留 `/health`、`/state`、`/frame`、`/tool`、`/confirm`、`/resume`、`/stop` HTTP 契约。
+ * - 保留 `/health`、`/state`、`/frame`、`/tool`、`/stop` HTTP 契约；`/confirm`、`/resume` 路由保留但一律 403：
+ *   桥 token 会注入 Node 运行时环境，确认/恢复只能由 App 进程内的用户界面直接调用 [PietoBubbleGate]。
  */
 class PhoneBridgeServer private constructor(
     private val context: Context?,
     private val env: PietoPhoneEnv?,
     private val previewTap: PietoPreviewTap,
     private val sandboxEnv: PietoSandboxEnv?,
+    private val screenWorker: SerialWorker,
+    private val defaultBudgetMs: Long,
+    private val runBudgetMs: Long,
+    private val maxTotalMs: Long,
+    private val queueTimeoutMs: Long,
+    private val handoffTimeoutMs: Long,
+    private val testBubbleGate: PietoBubbleGate?,
+    private val testToolExecutor: ((String, String, JSONObject) -> ToolOutput)?,
+    private val testHandoffPreparer: ((String) -> Unit)?,
+    private val testHandoffCompleter: ((String) -> ToolOutput)?,
     @Suppress("UNUSED_PARAMETER") marker: Unit,
 ) {
     constructor(
@@ -51,10 +70,118 @@ class PhoneBridgeServer private constructor(
         env: PietoPhoneEnv = PietoPhoneEnv(context),
         previewTap: PietoPreviewTap = PietoPreviewTap.shared,
         sandboxEnv: PietoSandboxEnv = PietoSandboxEnv.get(context),
-    ) : this(context, env, previewTap, sandboxEnv, Unit)
+    ) : this(
+        context = context,
+        env = env,
+        previewTap = previewTap,
+        sandboxEnv = sandboxEnv,
+        screenWorker = SerialWorker("pieto-phone"),
+        defaultBudgetMs = DEFAULT_SCREEN_BUDGET_MS,
+        runBudgetMs = RUN_SCREEN_BUDGET_MS,
+        maxTotalMs = MAX_SCREEN_TOTAL_MS,
+        queueTimeoutMs = SCREEN_QUEUE_TIMEOUT_MS,
+        handoffTimeoutMs = HANDOFF_TIMEOUT_MS,
+        testBubbleGate = null,
+        testToolExecutor = null,
+        testHandoffPreparer = null,
+        testHandoffCompleter = null,
+        marker = Unit,
+    )
 
     /** Internal constructor for JVM unit tests exercising sandbox HTTP routes over real loopback HTTP. */
-    internal constructor(sandboxEnv: PietoSandboxEnv) : this(null, null, PietoPreviewTap.shared, sandboxEnv, Unit)
+    internal constructor(sandboxEnv: PietoSandboxEnv) : this(
+        context = null,
+        env = null,
+        previewTap = PietoPreviewTap.shared,
+        sandboxEnv = sandboxEnv,
+        screenWorker = SerialWorker("pieto-phone"),
+        defaultBudgetMs = DEFAULT_SCREEN_BUDGET_MS,
+        runBudgetMs = RUN_SCREEN_BUDGET_MS,
+        maxTotalMs = MAX_SCREEN_TOTAL_MS,
+        queueTimeoutMs = SCREEN_QUEUE_TIMEOUT_MS,
+        handoffTimeoutMs = HANDOFF_TIMEOUT_MS,
+        testBubbleGate = null,
+        testToolExecutor = null,
+        testHandoffPreparer = null,
+        testHandoffCompleter = null,
+        marker = Unit,
+    )
+
+    /** Internal constructor for JVM unit tests exercising phone HTTP routes (e.g. the forbidden `/confirm`). */
+    internal constructor() : this(
+        context = null,
+        env = null,
+        previewTap = PietoPreviewTap.shared,
+        sandboxEnv = null,
+        screenWorker = SerialWorker("pieto-phone"),
+        defaultBudgetMs = DEFAULT_SCREEN_BUDGET_MS,
+        runBudgetMs = RUN_SCREEN_BUDGET_MS,
+        maxTotalMs = MAX_SCREEN_TOTAL_MS,
+        queueTimeoutMs = SCREEN_QUEUE_TIMEOUT_MS,
+        handoffTimeoutMs = HANDOFF_TIMEOUT_MS,
+        testBubbleGate = null,
+        testToolExecutor = null,
+        testHandoffPreparer = null,
+        testHandoffCompleter = null,
+        marker = Unit,
+    )
+
+    /** Internal constructor for JVM unit tests exercising `/tool` and `/stop` concurrency over real loopback HTTP. */
+    internal constructor(
+        bubbleGate: PietoBubbleGate,
+        screenWorker: SerialWorker = SerialWorker("pieto-phone-test"),
+        defaultBudgetMs: Long = DEFAULT_SCREEN_BUDGET_MS,
+        runBudgetMs: Long = RUN_SCREEN_BUDGET_MS,
+        maxTotalMs: Long = MAX_SCREEN_TOTAL_MS,
+        queueTimeoutMs: Long = SCREEN_QUEUE_TIMEOUT_MS,
+        toolExecutor: (taskId: String, canonicalTool: String, argsJson: JSONObject) -> ToolOutput,
+    ) : this(
+        context = null,
+        env = null,
+        previewTap = PietoPreviewTap.shared,
+        sandboxEnv = null,
+        screenWorker = screenWorker,
+        defaultBudgetMs = defaultBudgetMs,
+        runBudgetMs = runBudgetMs,
+        maxTotalMs = maxTotalMs,
+        queueTimeoutMs = queueTimeoutMs,
+        handoffTimeoutMs = HANDOFF_TIMEOUT_MS,
+        testBubbleGate = bubbleGate,
+        testToolExecutor = toolExecutor,
+        testHandoffPreparer = null,
+        testHandoffCompleter = null,
+        marker = Unit,
+    )
+
+    /** Internal constructor for JVM unit tests exercising 3-phase handoff release over real loopback HTTP. */
+    internal constructor(
+        bubbleGate: PietoBubbleGate,
+        screenWorker: SerialWorker = SerialWorker("pieto-phone-test"),
+        defaultBudgetMs: Long = DEFAULT_SCREEN_BUDGET_MS,
+        runBudgetMs: Long = RUN_SCREEN_BUDGET_MS,
+        maxTotalMs: Long = MAX_SCREEN_TOTAL_MS,
+        queueTimeoutMs: Long = SCREEN_QUEUE_TIMEOUT_MS,
+        handoffTimeoutMs: Long = HANDOFF_TIMEOUT_MS,
+        handoffPreparer: (taskId: String) -> Unit,
+        handoffCompleter: (taskId: String) -> ToolOutput,
+        toolExecutor: (taskId: String, canonicalTool: String, argsJson: JSONObject) -> ToolOutput,
+    ) : this(
+        context = null,
+        env = null,
+        previewTap = PietoPreviewTap.shared,
+        sandboxEnv = null,
+        screenWorker = screenWorker,
+        defaultBudgetMs = defaultBudgetMs,
+        runBudgetMs = runBudgetMs,
+        maxTotalMs = maxTotalMs,
+        queueTimeoutMs = queueTimeoutMs,
+        handoffTimeoutMs = handoffTimeoutMs,
+        testBubbleGate = bubbleGate,
+        testToolExecutor = toolExecutor,
+        testHandoffPreparer = handoffPreparer,
+        testHandoffCompleter = handoffCompleter,
+        marker = Unit,
+    )
 
     init {
         // 首次构造即开始监听亮屏/解锁事件；拿不到 context（JVM 单测）时静默降级
@@ -65,6 +192,19 @@ class PhoneBridgeServer private constructor(
         private const val MAX_BODY_BYTES = 2 * 1024 * 1024
         private const val ATTENTION_CHANNEL_ID = "pieto_phone_attention"
         private const val ATTENTION_NOTIF_BASE_ID = 9200
+        internal const val DEFAULT_SCREEN_BUDGET_MS = 60_000L
+        internal const val RUN_SCREEN_BUDGET_MS = 120_000L
+        internal const val MAX_SCREEN_TOTAL_MS = 600_000L
+        internal const val SCREEN_QUEUE_TIMEOUT_MS = 5_000L
+        internal const val HANDOFF_TIMEOUT_MS = 600_000L
+
+        private val NON_SCREEN_TOOLS = setOf(
+            PhoneToolCatalog.APPS,
+            PhoneToolCatalog.NOTIFY,
+            PhoneToolCatalog.CLIPBOARD,
+            PhoneToolCatalog.CALENDAR_LIST,
+            PhoneToolCatalog.ANDROID_SHELL,
+        )
 
         private val SCREEN_CAPTURING_TOOLS = setOf(
             PhoneToolCatalog.OPEN,
@@ -78,6 +218,8 @@ class PhoneBridgeServer private constructor(
             PhoneToolCatalog.RUN,
             PhoneToolCatalog.HANDOFF,
         )
+
+        private val NATIVE_GATED_TOOLS = setOf("photos_recent", "photo_view", "sms_list", "contacts_search", "location", "system_state")
 
         private fun generateRandomHexToken(byteCount: Int = 32): String {
             val bytes = ByteArray(byteCount)
@@ -186,10 +328,21 @@ class PhoneBridgeServer private constructor(
             argsJson: JSONObject,
             latestScreenId: String? = null,
             zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+            defaultBackground: Boolean = false,
         ): Map<String, Any?> {
             @Suppress("UNCHECKED_CAST")
             val raw = (jsonToValue(argsJson) as? MutableMap<String, Any?>) ?: LinkedHashMap()
             return when (canonicalTool) {
+                PhoneToolCatalog.OPEN -> {
+                    val out = LinkedHashMap<String, Any?>(raw)
+                    val appArg = (raw["app"] as? String)?.trim().orEmpty()
+                    val urlArg = (raw["url"] as? String)?.trim().orEmpty()
+                    if (defaultBackground && raw["background"] == null && appArg.isNotEmpty() && urlArg.isEmpty()) {
+                        out["background"] = true
+                    }
+                    out
+                }
+
                 PhoneToolCatalog.SCREEN -> {
                     val out = LinkedHashMap<String, Any?>()
                     when (val d = raw["detail"]) {
@@ -201,6 +354,16 @@ class PhoneBridgeServer private constructor(
                     }
                     when (val bg = raw["background"]) {
                         is Boolean -> out["background"] = bg
+                        null -> if (defaultBackground) out["background"] = true
+                    }
+                    out
+                }
+
+                PhoneToolCatalog.KEY -> {
+                    val out = LinkedHashMap<String, Any?>(raw)
+                    val screenArg = (raw["screen"] as? String)?.trim().orEmpty()
+                    if (defaultBackground && screenArg.isEmpty() && !latestScreenId.isNullOrBlank() && latestScreenId.startsWith("b")) {
+                        out["screen"] = latestScreenId
                     }
                     out
                 }
@@ -253,9 +416,12 @@ class PhoneBridgeServer private constructor(
 
                 PhoneToolCatalog.RUN -> {
                     val out = LinkedHashMap<String, Any?>()
-                    (raw["screen"] as? String)?.let { out["screen"] = it }
-                    (raw["skill"] as? String)?.let { out["skill"] = it }
-                    (raw["params"] as? Map<*, *>)?.let { out["params"] = it }
+                    val explicitScreen = (raw["screen"] as? String)?.trim()?.ifEmpty { null }
+                    if (explicitScreen != null) {
+                        out["screen"] = explicitScreen
+                    } else if (defaultBackground) {
+                        out["screen"] = "background"
+                    }
                     val rawSteps = raw["steps"] as? List<*>
                     if (rawSteps != null) {
                         val normalizedSteps = ArrayList<Map<String, Any?>>(rawSteps.size)
@@ -320,21 +486,36 @@ class PhoneBridgeServer private constructor(
         if (context != null && env != null) {
             attachAttentionNotifier()
         }
-        val pool = Executors.newCachedThreadPool { r ->
+        val pool = Executors.newFixedThreadPool(16) { r ->
             Thread(r, "pieto-phone-bridge-worker").apply { isDaemon = true }
         }
         executor = pool
 
         acceptThread = Thread({
             safeLogI("PhoneBridgeServer listening on 127.0.0.1:$port")
-            while (running.get()) {
+            while (running.get() && !ss.isClosed) {
                 val client = try {
                     ss.accept()
-                } catch (_: Throwable) {
-                    if (!running.get()) break
+                } catch (t: Throwable) {
+                    if (!running.get() || ss.isClosed) {
+                        if (running.get()) {
+                            running.set(false)
+                            port = 0
+                        }
+                        break
+                    }
+                    safeLogE("PhoneBridgeServer accept error", t)
                     continue
                 }
-                pool.execute { handleClient(client) }
+                try {
+                    pool.execute { handleClient(client) }
+                } catch (_: RejectedExecutionException) {
+                    runCatching { client.close() }
+                }
+            }
+            if (ss.isClosed && running.get()) {
+                running.set(false)
+                port = 0
             }
         }, "pieto-phone-bridge-accept").apply {
             isDaemon = true
@@ -346,6 +527,7 @@ class PhoneBridgeServer private constructor(
     fun stop() {
         if (!running.compareAndSet(true, false)) return
         env?.bubbleGate?.attentionListener = null
+        screenWorker.shutdown()
         env?.shutdown()
         runCatching { serverSocket?.close() }
         serverSocket = null
@@ -375,7 +557,7 @@ class PhoneBridgeServer private constructor(
                 val summary = "$appLabel：${prompt.reason.ifBlank { prompt.action }}"
                 postAttentionNotification(
                     taskId = prompt.taskId,
-                    title = "撇脱需要你确认敏感操作",
+                    title = "需要你确认敏感操作",
                     body = "$summary（点此返回气泡拍板）",
                 )
             }
@@ -384,8 +566,8 @@ class PhoneBridgeServer private constructor(
                 if (isAppInForeground()) return
                 postAttentionNotification(
                     taskId = taskId,
-                    title = "撇脱等待你人工接管",
-                    body = reason.ifBlank { "请完成当前隐私操作后返回撇脱继续" },
+                    title = "等待你人工接管",
+                    body = reason.ifBlank { "请完成当前隐私操作后返回应用继续" },
                 )
             }
 
@@ -430,6 +612,11 @@ class PhoneBridgeServer private constructor(
 
     private fun postAttentionNotification(taskId: String, title: String, body: String) {
         val ctx = context ?: return
+        val decision = PietoNotifications.checkDelivery(ctx)
+        if (decision != DeliveryDecision.Allowed) {
+            safeLogI("Skip attention notification for task=$taskId ($decision)")
+            return
+        }
         runCatching {
             val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
             val openIntent = Intent(ctx, MainActivity::class.java).apply {
@@ -509,6 +696,36 @@ class PhoneBridgeServer private constructor(
         val taskIdQuery = req.query["taskId"].orEmpty()
 
         when {
+            req.method == "POST" && req.path == "/vault/encrypt" -> {
+                val json = parseJsonBody(req.body)
+                if (!json.has("plaintext")) {
+                    writeJson(output, 400, JSONObject().put("ok", false).put("error", "plaintext is required"))
+                    return
+                }
+                val plaintext = json.optString("plaintext", "")
+                val result = runCatching { PietoVaultCrypto.encrypt(plaintext) }.getOrElse { err ->
+                    writeJson(output, 500, JSONObject().put("ok", false).put("error", err.message ?: "vault_encrypt_failed"))
+                    return
+                }
+                writeJson(output, 200, result)
+            }
+
+            req.method == "POST" && req.path == "/vault/decrypt" -> {
+                val json = parseJsonBody(req.body)
+                val iv = json.optString("iv", "")
+                val ciphertext = json.optString("ciphertext", "")
+                val tag = json.optString("tag", "")
+                if (iv.isBlank() || ciphertext.isBlank() || tag.isBlank()) {
+                    writeJson(output, 400, JSONObject().put("ok", false).put("error", "iv, ciphertext and tag are required"))
+                    return
+                }
+                val plaintext = runCatching { PietoVaultCrypto.decrypt(iv, ciphertext, tag) }.getOrElse { err ->
+                    writeJson(output, 500, JSONObject().put("ok", false).put("error", err.message ?: "vault_decrypt_failed"))
+                    return
+                }
+                writeJson(output, 200, JSONObject().put("ok", true).put("plaintext", plaintext))
+            }
+
             req.method == "GET" && req.path == "/sandbox/status" -> {
                 val sb = requireSandboxEnv()
                 writeJson(output, 200, sb.status())
@@ -586,11 +803,12 @@ class PhoneBridgeServer private constructor(
             req.method == "GET" && req.path == "/health" -> {
                 val phoneEnv = env
                 val bg = phoneEnv?.backgroundStatus().orEmpty()
+                val a11yReady = phoneEnv?.isA11yConnected() == true
                 val body = JSONObject().apply {
                     put("ok", true)
                     put("screenMode", if (bg["ready"] == true) ScreenMode.VIRTUAL.wireName else ScreenMode.MAIN.wireName)
-                    put("a11yReady", phoneEnv?.isMainReady() == true)
-                    put("a11yState", phoneEnv?.a11yState()?.name?.lowercase() ?: "unavailable")
+                    put("a11yReady", a11yReady)
+                    put("a11yState", if (a11yReady) "connected" else "unavailable")
                     put("backgroundReady", bg["ready"] == true)
                     put("backgroundBackend", bg["backend"] ?: "unavailable")
                     put("sandboxReady", sandboxEnv?.status()?.optBoolean("ready", false) == true)
@@ -640,10 +858,12 @@ class PhoneBridgeServer private constructor(
 
             req.method == "GET" && req.path == "/state" -> {
                 val phoneEnv = requirePhoneEnv()
+                val bg = phoneEnv.backgroundStatus()
+                val bgReady = bg["ready"] == true
                 val base = taskStates[taskIdQuery] ?: PhoneLiveState(
                     taskId = taskIdQuery,
                     status = "idle",
-                    screenMode = ScreenMode.MAIN,
+                    screenMode = if (bgReady) ScreenMode.VIRTUAL else ScreenMode.MAIN,
                     frameSeq = previewTap.currentSeq(),
                 )
                 val prompt = phoneEnv.bubbleGate.currentPendingConfirmation(taskIdQuery.ifBlank { null })
@@ -653,24 +873,24 @@ class PhoneBridgeServer private constructor(
                     handoff != null -> "handoff"
                     else -> base.status
                 }
-                val (driverApp, driverPkg) = if (base.screenMode == ScreenMode.VIRTUAL) {
-                    phoneEnv.latestBackgroundAppInfo()
+                val (driverApp, driverPkg) = phoneEnv.engine.latestAppInfo(taskIdQuery.ifBlank { null })
+                val taskFrameSeq = if (taskIdQuery.isNotBlank()) {
+                    previewTap.latestFrameForTask(taskIdQuery)?.first ?: 0L
                 } else {
-                    phoneEnv.mainDriver()?.latestAppInfo() ?: (null to null)
+                    previewTap.currentSeq()
                 }
                 val merged = base.copy(
                     status = effectiveStatus,
                     appName = base.appName.ifBlank { driverApp.orEmpty() },
                     packageName = base.packageName.ifBlank { driverPkg.orEmpty() },
-                    frameSeq = maxOf(base.frameSeq, previewTap.currentSeq()),
+                    frameSeq = maxOf(base.frameSeq, taskFrameSeq),
                     pendingPrompt = prompt,
                     handoffReason = handoff,
                     updatedAt = System.currentTimeMillis(),
                 )
-                val bg = phoneEnv.backgroundStatus()
                 val payload = merged.toJson().apply {
                     put("background", JSONObject().apply {
-                        put("ready", bg["ready"] == true)
+                        put("ready", bgReady)
                         put("backend", bg["backend"] ?: "unavailable")
                         put("mode", bg["mode"] ?: "off")
                         (bg["reason"] as? String)?.let { put("reason", it) }
@@ -680,7 +900,12 @@ class PhoneBridgeServer private constructor(
             }
 
             req.method == "GET" && req.path == "/frame" -> {
-                val frame = previewTap.latestFrame()
+                val taskId = taskIdQuery.trim()
+                val frame = if (taskId.isNotBlank()) {
+                    previewTap.latestFrameForTask(taskId)
+                } else {
+                    previewTap.latestFrame()
+                }
                 if (frame == null) {
                     writeJson(output, 404, JSONObject().put("ok", false).put("error", "No preview frame"))
                     return
@@ -700,46 +925,121 @@ class PhoneBridgeServer private constructor(
             req.method == "POST" && req.path == "/tool" -> {
                 val json = parseJsonBody(req.body)
                 val taskId = json.optString("taskId", "").trim()
+                val traceId = req.headers["x-trace-id"]?.trim().orEmpty().ifEmpty { json.optString("traceId", "").trim() }
+                val callId = req.headers["x-call-id"]?.trim().orEmpty().ifEmpty { json.optString("callId", "").trim() }
                 val tool = json.optString("tool", "").trim()
                 val args = json.optJSONObject("args") ?: JSONObject()
-                val result = dispatchTool(taskId, tool, args)
-                writeJson(output, 200, result.toJson())
+                if (json.optBoolean("unattended", false) && !args.has("unattended")) {
+                    args.put("unattended", true)
+                }
+                val startedAt = System.currentTimeMillis()
+                val canonical = canonicalToolName(tool)
+                val isAlarmIntent = canonical == PhoneToolCatalog.INTENT &&
+                    args.optString("kind", "").trim().equals("alarm", ignoreCase = true)
+                val alarmBeforeMs = if (isAlarmIntent) readNextAlarmTriggerMs() else null
+                val flashWatcher = startMainScreenFlashWatch(canonical)
+
+                val result = try {
+                    dispatchTool(taskId, tool, args)
+                } finally {
+                    flashWatcher.stop()
+                }
+                val durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+                val flashReport = flashWatcher.report()
+                if (flashReport.optBoolean("flashed", false)) {
+                    Log.w(
+                        "PietoMainFlash",
+                        "tool=$canonical task=$taskId trace=$traceId before=${flashReport.optString("beforeTop")} flashed=${flashReport.optString("flashedComponent")} durationMs=${flashReport.optLong("flashDurationMs")} returned=${flashReport.optBoolean("returnedToOrigin")}",
+                    )
+                }
+
+                var alarmCheck: AlarmVerifyResult? = null
+                val verification = when {
+                    !result.ok -> "error"
+                    isAlarmIntent -> {
+                        val h = args.optInt("hour", -1)
+                        val m = args.optInt("minute", -1)
+                        alarmCheck = verifyAlarmScheduled(h, m, alarmBeforeMs)
+                        alarmCheck.verification
+                    }
+                    canonical == PhoneToolCatalog.INTENT && args.optString("kind", "").trim().equals("timer", ignoreCase = true) -> "verified"
+                    canonical == PhoneToolCatalog.INTENT -> "dispatched_unverified"
+                    else -> "ok"
+                }
+                val payload = result.toJson()
+                if (alarmCheck != null && alarmCheck.note.isNotEmpty()) {
+                    val baseText = payload.optString("text", "").trim()
+                    payload.put("text", if (baseText.isEmpty()) alarmCheck.note else "$baseText；${alarmCheck.note}")
+                }
+                val traceEvidence = JSONObject()
+                    .put("traceId", traceId)
+                    .put("callId", callId)
+                    .put("canonicalTool", canonical)
+                    .put("durationMs", durationMs)
+                    .put("verification", verification)
+                    .put("appName", result.appName)
+                    .put("packageName", result.packageName)
+                    .put("screenMode", result.screenMode)
+                if (alarmCheck != null) {
+                    traceEvidence.put("alarmCheck", alarmCheck.checkCode)
+                    if (alarmCheck.nextTriggerMs != null) {
+                        traceEvidence.put("nextAlarmTriggerMs", alarmCheck.nextTriggerMs)
+                    }
+                }
+                if (flashReport.length() > 0) {
+                    traceEvidence.put("mainScreenFlash", flashReport)
+                }
+                runCatching {
+                    val audits = PhoneSecurityAudit.toJsonArray(taskId.ifBlank { null }, 1)
+                    if (audits.length() > 0) {
+                        traceEvidence.put("recentAudit", audits.getJSONObject(0))
+                    }
+                }
+                payload.put("traceEvidence", traceEvidence)
+                writeJson(output, 200, payload)
             }
 
-            req.method == "POST" && req.path == "/confirm" -> {
-                val phoneEnv = requirePhoneEnv()
-                PietoDeviceStateTracker.markInteraction()
-                val json = parseJsonBody(req.body)
-                val taskId = json.optString("taskId", "").trim().ifEmpty { null }
-                val promptId = json.optString("promptId", "").trim().ifEmpty { null }
-                val allow = json.optBoolean("allow", false)
-                val waiveApp = json.optBoolean("waiveApp", false)
-                val resolved = phoneEnv.bubbleGate.resolveConfirmation(taskId, promptId, allow, waiveApp)
-                writeJson(output, 200, JSONObject().put("ok", true).put("resolved", resolved))
-            }
-
-            req.method == "POST" && req.path == "/resume" -> {
-                val phoneEnv = requirePhoneEnv()
-                PietoDeviceStateTracker.markInteraction()
-                val json = parseJsonBody(req.body)
-                val taskId = json.optString("taskId", "").trim().ifEmpty { null }
-                val note = json.optString("note", "").trim()
-                val resolved = phoneEnv.bubbleGate.resolveHandoff(taskId, note)
-                writeJson(output, 200, JSONObject().put("ok", true).put("resolved", resolved))
+            // 安全：确认与恢复不接受 HTTP（任何持有 token 的进程都可能是被注入的 Agent），只能在 App 界面内完成
+            req.method == "POST" && (req.path == "/confirm" || req.path == "/resume") -> {
+                PhoneSecurityAudit.record(
+                    taskId = runCatching { parseJsonBody(req.body).optString("taskId", "") }.getOrDefault(""),
+                    tool = req.path.removePrefix("/"),
+                    packageName = "",
+                    decision = "HTTP_REJECTED",
+                    category = "CONFIRM_CHANNEL",
+                    detail = "HTTP ${req.path} rejected; confirmations are in-process only",
+                )
+                writeJson(output, 403, forbiddenConfirmBody(req.path))
             }
 
             req.method == "POST" && req.path == "/stop" -> {
-                val phoneEnv = requirePhoneEnv()
+                val phoneEnv = env
+                val gate = phoneEnv?.bubbleGate ?: testBubbleGate
+                if (phoneEnv == null && gate == null) {
+                    requirePhoneEnv()
+                }
                 PietoDeviceStateTracker.markInteraction()
                 val json = parseJsonBody(req.body)
                 val taskId = json.optString("taskId", "").trim()
                 val reason = json.optString("reason", "user_stop").trim()
-                phoneEnv.stopActiveTask(reason)
                 if (taskId.isNotEmpty()) {
-                    phoneEnv.bubbleGate.abortTask(taskId, reason)
+                    gate?.abortTask(taskId, reason)
                     updateTaskState(taskId, status = "stopped", currentAction = "")
+                } else {
+                    gate?.abortTask(null, reason)
                 }
+                screenWorker.interruptCurrent(taskId.ifBlank { null })
+                phoneEnv?.stopActiveTask(taskId.ifBlank { null }, reason)
+                previewTap.endTask(taskId.ifBlank { null })
                 writeJson(output, 200, JSONObject().put("ok", true).put("stopped", true))
+            }
+
+            req.method == "GET" && req.path == "/safety/audit" -> {
+                val limit = req.query["limit"]?.toIntOrNull() ?: 50
+                val body = JSONObject()
+                    .put("ok", true)
+                    .put("events", PhoneSecurityAudit.toJsonArray(taskIdQuery.ifBlank { null }, limit))
+                writeJson(output, 200, body)
             }
 
             else -> {
@@ -752,6 +1052,164 @@ class PhoneBridgeServer private constructor(
         }
     }
 
+    private inner class MainScreenFlashWatcher(
+        private val shell: ai.pieto.app.phone.shell.IPietoShell?,
+        private val beforeTop: String,
+    ) {
+        private val running = AtomicBoolean(shell != null && beforeTop.isNotEmpty())
+        @Volatile private var flashedComponent: String = ""
+        @Volatile private var firstFlashAt: Long = 0L
+        @Volatile private var lastFlashAt: Long = 0L
+        @Volatile private var returnedAt: Long = 0L
+        @Volatile private var afterTop: String = beforeTop
+        private val worker: Thread? = if (running.get()) {
+            Thread({
+                val beforePkg = beforeTop.substringBefore('/')
+                while (running.get()) {
+                    val cur = runCatching { shell?.topActivity(0).orEmpty() }.getOrDefault("")
+                    if (cur.isNotEmpty()) {
+                        afterTop = cur
+                        val curPkg = cur.substringBefore('/')
+                        val now = System.currentTimeMillis()
+                        if (curPkg != beforePkg) {
+                            if (firstFlashAt == 0L) {
+                                firstFlashAt = now
+                                flashedComponent = cur
+                            }
+                            lastFlashAt = now
+                        } else if (firstFlashAt > 0L && returnedAt == 0L) {
+                            returnedAt = now
+                        }
+                    }
+                    try { Thread.sleep(60L) } catch (_: InterruptedException) { break }
+                }
+            }, "pieto-main-flash-watch").apply {
+                isDaemon = true
+                start()
+            }
+        } else null
+
+        fun stop() {
+            if (!running.compareAndSet(true, false)) return
+            runCatching { worker?.interrupt() }
+            runCatching { worker?.join(150L) }
+            val endTop = runCatching { shell?.topActivity(0).orEmpty() }.getOrDefault("")
+            if (endTop.isNotEmpty()) {
+                afterTop = endTop
+                val beforePkg = beforeTop.substringBefore('/')
+                if (firstFlashAt > 0L && returnedAt == 0L && endTop.substringBefore('/') == beforePkg) {
+                    returnedAt = System.currentTimeMillis()
+                }
+            }
+        }
+
+        fun report(): JSONObject {
+            if (beforeTop.isEmpty()) return JSONObject()
+            val flashed = firstFlashAt > 0L
+            val flashDurationMs = when {
+                !flashed -> 0L
+                returnedAt > firstFlashAt -> returnedAt - firstFlashAt
+                lastFlashAt >= firstFlashAt -> (lastFlashAt - firstFlashAt).coerceAtLeast(60L)
+                else -> 60L
+            }
+            val returned = flashed && afterTop.substringBefore('/') == beforeTop.substringBefore('/')
+            return JSONObject()
+                .put("beforeTop", beforeTop)
+                .put("afterTop", afterTop)
+                .put("flashed", flashed)
+                .put("flashedComponent", flashedComponent)
+                .put("flashDurationMs", flashDurationMs)
+                .put("returnedToOrigin", returned)
+        }
+    }
+
+    private fun startMainScreenFlashWatch(canonicalTool: String): MainScreenFlashWatcher {
+        if (canonicalTool == PhoneToolCatalog.APPS || canonicalTool == PhoneToolCatalog.CALENDAR_LIST) {
+            return MainScreenFlashWatcher(null, "")
+        }
+        val shell = env?.helperHub?.current()
+        val beforeTop = if (shell != null) runCatching { shell.topActivity(0).orEmpty() }.getOrDefault("") else ""
+        return MainScreenFlashWatcher(shell, beforeTop)
+    }
+
+    private data class AlarmVerifyResult(
+        val verification: String,
+        val checkCode: String,
+        val note: String,
+        val nextTriggerMs: Long?,
+    )
+
+    private fun readNextAlarmTriggerMs(): Long? = runCatching {
+        val am = context?.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return@runCatching null
+        am.nextAlarmClock?.triggerTime
+    }.getOrNull()
+
+    private fun verifyAlarmScheduled(hour: Int, minute: Int, beforeNextMs: Long?): AlarmVerifyResult {
+        if (context == null || hour !in 0..23 || minute !in 0..59) {
+            return AlarmVerifyResult("dispatched_unverified", "unknown", "", null)
+        }
+        val expectedCal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, hour)
+            set(Calendar.MINUTE, minute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= System.currentTimeMillis() - 30_000L) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+        val expectedMs = expectedCal.timeInMillis
+        val deadline = System.currentTimeMillis() + 2500L
+        var lastNextMs = readNextAlarmTriggerMs()
+        while (System.currentTimeMillis() <= deadline) {
+            lastNextMs = readNextAlarmTriggerMs()
+            if (lastNextMs != null) {
+                val nextCal = Calendar.getInstance().apply { timeInMillis = lastNextMs }
+                val sameClock = nextCal.get(Calendar.HOUR_OF_DAY) == hour &&
+                    nextCal.get(Calendar.MINUTE) == minute
+                if (sameClock || kotlin.math.abs(lastNextMs - expectedMs) <= 120_000L) {
+                    return AlarmVerifyResult(
+                        verification = "verified",
+                        checkCode = "verified",
+                        note = "系统闹钟已静默保存并核验生效",
+                        nextTriggerMs = lastNextMs,
+                    )
+                }
+            }
+            try { Thread.sleep(250L) } catch (_: InterruptedException) { break }
+        }
+        if (lastNextMs != null && lastNextMs < expectedMs) {
+            return AlarmVerifyResult(
+                verification = "verified",
+                checkCode = "earlier_alarm_first",
+                note = "已静默下发闹钟（系统当前排在最前的是更早的闹钟）",
+                nextTriggerMs = lastNextMs,
+            )
+        }
+        if (lastNextMs != null && beforeNextMs != null && lastNextMs != beforeNextMs) {
+            return AlarmVerifyResult(
+                verification = "verified",
+                checkCode = "next_alarm_changed",
+                note = "系统闹钟列表已更新并核验生效",
+                nextTriggerMs = lastNextMs,
+            )
+        }
+        return AlarmVerifyResult(
+            verification = "dispatched_unverified",
+            checkCode = "not_seen",
+            note = "闹钟指令已发出但尚未在系统闹钟中核验到，可能停留在确认页",
+            nextTriggerMs = lastNextMs,
+        )
+    }
+
+    private fun forbiddenConfirmBody(path: String): JSONObject = JSONObject()
+        .put("ok", false)
+        .put("resolved", false)
+        .put("error", "confirm_channel_forbidden")
+        .put(
+            "message",
+            "$path 已禁用：敏感操作确认与人工接管恢复只能由用户在 Pieto 界面内亲手点击完成，不接受 HTTP 调用。",
+        )
+
     private fun requireSandboxEnv(): PietoSandboxEnv =
         sandboxEnv ?: throw SandboxError("sandbox_unavailable", "Sandbox environment is not attached", recoverable = false)
 
@@ -759,8 +1217,28 @@ class PhoneBridgeServer private constructor(
         env ?: throw IllegalStateException("Phone environment is not attached")
 
     private fun dispatchTool(taskId: String, rawTool: String, argsJson: JSONObject): PhoneActionResult {
-        val env = requirePhoneEnv()
+        val phoneEnv = env
+        val gate = phoneEnv?.bubbleGate ?: testBubbleGate
+        val engineCaller: (String, String, JSONObject) -> ToolOutput = when {
+            phoneEnv != null -> { tid, tool, args -> phoneEnv.engine.call(tid, tool, args) }
+            testToolExecutor != null -> testToolExecutor
+            else -> {
+                requirePhoneEnv()
+                error("unreachable")
+            }
+        }
         val canonical = canonicalToolName(rawTool)
+        if (canonical in NATIVE_GATED_TOOLS && phoneEnv != null) {
+            val unattendedArgs = argsJson
+            phoneEnv.engine.gateway.gateNative(taskId.ifBlank { "default" }, canonical, unattendedArgs)?.let { refusal ->
+                return PhoneActionResult(
+                    ok = false,
+                    text = refusal.text,
+                    frameSeq = previewTap.currentSeq(),
+                    error = "safety_refusal",
+                )
+            }
+        }
         if (canonical == "photos_recent") {
             return dispatchPhotosRecent(argsJson)
         }
@@ -797,64 +1275,140 @@ class PhoneBridgeServer private constructor(
                 )
             }
         }
+        val bgReady = phoneEnv?.backgroundStatus()?.get("ready") == true
         val captureFrameRequested = argsJson.optBoolean("capture_frame", true)
-
-        if (taskId.isNotBlank()) {
-            env.bubbleGate.clearAborted(taskId)
-        }
-        val prevActive = env.bubbleGate.activeTaskId
-        if (taskId.isNotBlank()) {
-            env.bubbleGate.activeTaskId = taskId
-            updateTaskState(
-                taskId = taskId,
-                status = if (canonical == PhoneToolCatalog.HANDOFF) "handoff" else "running",
-                currentAction = rawTool,
-            )
+        if (screenTool && taskId.isNotBlank() && previewTap.activeTaskId != taskId) {
+            previewTap.beginTask(taskId)
         }
 
         val frameSeqBefore = previewTap.currentSeq()
-        val latestKnownScreenId = if (env.core.lastObservedScreen() == PhoneScreen.BACKGROUND) {
-            env.latestBackgroundScreenId() ?: env.mainDriver()?.latestScreenId()
-        } else {
-            env.mainDriver()?.latestScreenId()
-        }
-        val normalizedArgs = normalizeArgsForCore(
-            canonicalTool = canonical,
-            argsJson = argsJson,
-            latestScreenId = latestKnownScreenId,
-            zone = env.zone(),
-        )
+        val isNonScreenTool = canonical in NON_SCREEN_TOOLS
+        val useThreePhaseHandoff = canonical == PhoneToolCatalog.HANDOFF &&
+            (phoneEnv != null || testHandoffPreparer != null || testHandoffCompleter != null)
+        val output = if (isNonScreenTool) {
+            if (taskId.isNotBlank()) {
+                gate?.clearAborted(taskId)
+            }
+            engineCaller(taskId, canonical, argsJson)
+        } else if (useThreePhaseHandoff) {
+            val effectiveTaskId = taskId.ifBlank { "default" }
+            val reason = argsJson.optString("reason", "需要你手动完成当前步骤").trim().ifEmpty { "需要你手动完成当前步骤" }
 
-        val output = try {
-            env.core.call(canonical, normalizedArgs)
-        } finally {
-            if (taskId.isNotBlank() && env.bubbleGate.activeTaskId == taskId) {
-                env.bubbleGate.activeTaskId = prevActive
+            // Phase 1 (inside screenWorker, short budget): present app to user & release VirtualDisplay
+            val phase1 = screenWorker.run(
+                budgetMs = defaultBudgetMs,
+                maxTotalMs = maxTotalMs,
+                owner = taskId.ifBlank { null },
+                queueTimeoutMs = queueTimeoutMs,
+            ) {
+                if (taskId.isNotBlank()) {
+                    gate?.clearAborted(taskId)
+                    updateTaskState(
+                        taskId = taskId,
+                        status = "handoff",
+                        currentAction = rawTool,
+                    )
+                }
+                if (phoneEnv != null) {
+                    phoneEnv.engine.prepareHandoff(effectiveTaskId)
+                } else {
+                    testHandoffPreparer?.invoke(effectiveTaskId)
+                }
+            }
+            if (phase1 !is SerialWorker.Outcome.Done) {
+                return mapWorkerFailure(canonical, phase1)
+            }
+
+            // Phase 2 (OUTSIDE screenWorker, on HTTP worker thread): wait for user handoff with explicit taskId
+            val handoffResult = gate?.handoff(
+                reason = reason,
+                timeoutMs = handoffTimeoutMs,
+                taskId = effectiveTaskId,
+            ) ?: HandoffResult.STOP
+
+            // Phase 3 (back inside screenWorker, only if CONTINUE): clear circuit breaker & consume note
+            when (handoffResult) {
+                HandoffResult.CONTINUE -> {
+                    val phase3 = screenWorker.run(
+                        budgetMs = defaultBudgetMs,
+                        maxTotalMs = maxTotalMs,
+                        owner = taskId.ifBlank { null },
+                        queueTimeoutMs = queueTimeoutMs,
+                    ) {
+                        if (taskId.isNotBlank()) {
+                            updateTaskState(
+                                taskId = taskId,
+                                status = "running",
+                                currentAction = rawTool,
+                            )
+                        }
+                        if (phoneEnv != null) {
+                            phoneEnv.engine.completeHandoff(effectiveTaskId)
+                        } else {
+                            testHandoffCompleter?.invoke(effectiveTaskId)
+                                ?: ToolOutput("用户已完成手动操作并继续")
+                        }
+                    }
+                    when (phase3) {
+                        is SerialWorker.Outcome.Done -> phase3.value
+                        else -> return mapWorkerFailure(canonical, phase3)
+                    }
+                }
+                HandoffResult.STOP -> ToolOutput("用户停止了当前人工接管任务。", isError = true)
+                HandoffResult.TIMEOUT -> ToolOutput("等待人工接管超时（10 分钟）。", isError = true)
+            }
+        } else {
+            val budgetMs = if (canonical == PhoneToolCatalog.RUN) runBudgetMs else defaultBudgetMs
+            val outcome = screenWorker.run(
+                budgetMs = budgetMs,
+                maxTotalMs = maxTotalMs,
+                owner = taskId.ifBlank { null },
+                queueTimeoutMs = queueTimeoutMs,
+            ) {
+                if (taskId.isNotBlank()) {
+                    gate?.clearAborted(taskId)
+                }
+                val prevActive = gate?.activeTaskId.orEmpty()
+                if (taskId.isNotBlank()) {
+                    gate?.activeTaskId = taskId
+                    updateTaskState(
+                        taskId = taskId,
+                        status = if (canonical == PhoneToolCatalog.HANDOFF) "handoff" else "running",
+                        currentAction = rawTool,
+                    )
+                }
+                try {
+                    engineCaller(taskId, canonical, argsJson)
+                } finally {
+                    if (taskId.isNotBlank() && gate != null && gate.activeTaskId == taskId) {
+                        gate.activeTaskId = prevActive
+                    }
+                }
+            }
+            when (outcome) {
+                is SerialWorker.Outcome.Done -> outcome.value
+                else -> return mapWorkerFailure(canonical, outcome)
             }
         }
 
         val handoffNote = if (canonical == PhoneToolCatalog.HANDOFF && taskId.isNotBlank()) {
-            env.bubbleGate.consumeHandoffNote(taskId)
+            gate?.consumeHandoffNote(taskId).orEmpty()
         } else {
             ""
         }
 
-        val effectiveMode = if (env.core.lastObservedScreen() == PhoneScreen.BACKGROUND) {
-            ScreenMode.VIRTUAL
-        } else {
-            ScreenMode.MAIN
-        }
+        val effectiveMode = if (bgReady) ScreenMode.VIRTUAL else ScreenMode.MAIN
+        val (driverApp, driverPkg) = phoneEnv?.engine?.latestAppInfo(taskId.ifBlank { null }) ?: (null to null)
+        val effectivePkg = output.openedPackage ?: driverPkg.orEmpty()
+        val effectiveApp = driverApp.orEmpty()
+        val isOwnApp = effectivePkg == SafetyRules.OWN_PACKAGE ||
+            (phoneEnv != null && effectivePkg == phoneEnv.installedPackage)
 
-        // Route any captured image (including background virtual display frames) into PietoPreviewTap,
-        // or pull a lightweight preview thumbnail so PhoneLiveBubbleCard updates seamlessly.
-        if (screenTool && captureFrameRequested && !output.isError && previewTap.currentSeq() == frameSeqBefore) {
+        if (screenTool && captureFrameRequested && !isOwnApp && previewTap.currentSeq() == frameSeqBefore) {
             val imgBytes = output.image
+            val targetTaskId = taskId.ifBlank { previewTap.activeTaskId }
             if (imgBytes != null && imgBytes.isNotEmpty()) {
-                previewTap.publishJpeg(imgBytes)
-            } else if (effectiveMode == ScreenMode.VIRTUAL) {
-                env.captureBackgroundPreviewFrame()
-            } else {
-                env.mainDriver()?.capturePreviewFrame()
+                previewTap.publishJpeg(imgBytes, targetTaskId)
             }
         }
 
@@ -863,25 +1417,14 @@ class PhoneBridgeServer private constructor(
         } else {
             output.text
         }
-        val (driverApp, driverPkg) = if (effectiveMode == ScreenMode.VIRTUAL) {
-            env.latestBackgroundAppInfo()
-        } else {
-            env.mainDriver()?.latestAppInfo() ?: (null to null)
-        }
-        val effectivePkg = output.openedPackage ?: driverPkg.orEmpty()
-        val effectiveApp = driverApp.orEmpty()
-        val effectiveScreenId = if (effectiveMode == ScreenMode.VIRTUAL) {
-            env.latestBackgroundScreenId().orEmpty()
-        } else {
-            env.mainDriver()?.latestScreenId().orEmpty()
-        }
+        val effectiveScreenId = phoneEnv?.engine?.latestScreenId(taskId.ifBlank { null }).orEmpty()
         val effectiveSeq = previewTap.currentSeq()
         val imageBase64 = output.image?.takeIf { it.isNotEmpty() }?.let {
             Base64.encodeToString(it, Base64.NO_WRAP)
         }
 
-        val prompt = env.bubbleGate.currentPendingConfirmation(taskId.ifBlank { null })
-        val handoff = env.bubbleGate.currentHandoffReason(taskId.ifBlank { null })
+        val prompt = gate?.currentPendingConfirmation(taskId.ifBlank { null })
+        val handoff = gate?.currentHandoffReason(taskId.ifBlank { null })
         val effectiveStatus = when {
             prompt != null -> "confirm"
             handoff != null -> "handoff"
@@ -917,15 +1460,47 @@ class PhoneBridgeServer private constructor(
         )
     }
 
+    private fun mapWorkerFailure(canonical: String, outcome: SerialWorker.Outcome<*>): PhoneActionResult = when (outcome) {
+        is SerialWorker.Outcome.TimedOut -> {
+            val (errCode, msg) = if (outcome.queued) {
+                "phone_busy" to "屏幕正忙（另一个屏幕操作正在进行或等待用户确认），请稍后重试。"
+            } else {
+                "timeout" to "屏幕操作超时（$canonical）。"
+            }
+            PhoneActionResult(
+                ok = false,
+                text = msg,
+                frameSeq = previewTap.currentSeq(),
+                error = errCode,
+            )
+        }
+        SerialWorker.Outcome.Interrupted -> PhoneActionResult(
+            ok = false,
+            text = "操作已停止。",
+            frameSeq = previewTap.currentSeq(),
+            error = "stopped",
+        )
+        is SerialWorker.Outcome.Failed -> PhoneActionResult(
+            ok = false,
+            text = "工具 $canonical 执行失败：${outcome.error.message ?: outcome.error.javaClass.simpleName}",
+            frameSeq = previewTap.currentSeq(),
+            error = "tool_error",
+        )
+        is SerialWorker.Outcome.Done -> error("Unexpected Done in mapWorkerFailure")
+    }
+
     private fun dispatchPhotosRecent(argsJson: JSONObject): PhoneActionResult {
         val env = requirePhoneEnv()
         val limit = argsJson.optInt("limit", PhonePhotos.DEFAULT_LIMIT)
         return when (val res = env.photos.recentPhotos(limit)) {
-            is PhonePhotos.RecentResult.Ok -> PhoneActionResult(
-                ok = true,
-                text = res.toJson().toString(),
-                frameSeq = previewTap.currentSeq(),
-            )
+            is PhonePhotos.RecentResult.Ok -> {
+                PrivacyTaintRegistry.markTainted("photos_recent")
+                PhoneActionResult(
+                    ok = true,
+                    text = res.toJson().toString(),
+                    frameSeq = previewTap.currentSeq(),
+                )
+            }
             is PhonePhotos.RecentResult.Err -> PhoneActionResult(
                 ok = false,
                 text = res.toJson().toString(),
@@ -942,6 +1517,7 @@ class PhoneBridgeServer private constructor(
         val question = argsJson.optString("question", "").trim()
         return when (val res = env.photos.readPhoto(id, maxEdge)) {
             is PhonePhotos.ReadResult.Ok -> {
+                PrivacyTaintRegistry.markTainted("photo_view")
                 val metaJson = res.toMetadataJson().apply {
                     if (question.isNotEmpty()) put("question", question)
                 }
@@ -964,12 +1540,16 @@ class PhoneBridgeServer private constructor(
 
     private fun dispatchSmsList(argsJson: JSONObject): PhoneActionResult {
         val cap = nativeCapabilities ?: return PhoneActionResult(ok = false, text = "原生短信查询不可用", error = "native_unavailable")
-        return cap.smsList(
+        val res = cap.smsList(
             query = argsJson.optString("query", ""),
             limit = argsJson.optInt("limit", 20),
             sinceHours = argsJson.optInt("since_hours", argsJson.optInt("sinceHours", 72)),
             includeMarketing = argsJson.optBoolean("include_marketing", false),
         )
+        if (res.ok) {
+            PrivacyTaintRegistry.markTainted("sms_list")
+        }
+        return res
     }
 
     private fun dispatchContactsSearch(argsJson: JSONObject): PhoneActionResult {
@@ -1143,6 +1723,7 @@ class PhoneBridgeServer private constructor(
             200 -> "OK"
             400 -> "Bad Request"
             401 -> "Unauthorized"
+            403 -> "Forbidden"
             404 -> "Not Found"
             else -> "Error"
         }

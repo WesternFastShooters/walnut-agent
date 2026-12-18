@@ -1,5 +1,6 @@
 package ai.pieto.app.phone
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -68,6 +69,8 @@ object PietoDeviceStateTracker {
             (batteryManager?.isCharging == true)
         val level = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } ?: -1
         val screenOn = power?.isInteractive ?: true
+        val keyguard = runCatching { app.getSystemService(KeyguardManager::class.java) }.getOrNull()
+        val locked = keyguard?.isKeyguardLocked == true
         val connectivity = runCatching { app.getSystemService(ConnectivityManager::class.java) }.getOrNull()
         val caps = connectivity?.let { cm ->
             cm.activeNetwork?.let { network -> cm.getNetworkCapabilities(network) }
@@ -77,6 +80,7 @@ object PietoDeviceStateTracker {
             "ok" to true,
             "charging" to charging,
             "screenOn" to screenOn,
+            "locked" to locked,
             "lastInteractionAt" to lastInteraction(),
             "network" to network,
             "batteryPercent" to level,

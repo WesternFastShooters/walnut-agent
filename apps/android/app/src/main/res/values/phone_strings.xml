@@ -13,10 +13,10 @@
     <string name="phone_notice_navigate">导航</string>
     <string name="phone_notice_settings">打开设置</string>
     <string name="phone_share_chooser">分享到</string>
-    <string name="phone_reminder_channel">撇脱提醒</string>
+    <string name="phone_reminder_channel">Pieto 提醒</string>
 
-    <string name="phone_availability_disconnected">撇脱的无障碍服务尚未连接。请到 系统设置 → 无障碍 中开启「撇脱」。</string>
-    <string name="phone_availability_screen_off">屏幕已关闭。请点亮并解锁后再让撇脱操作手机。</string>
+    <string name="phone_availability_disconnected">Pieto 的无障碍服务尚未连接。请到 系统设置 → 无障碍 中开启「Pieto」。</string>
+    <string name="phone_availability_screen_off">屏幕已关闭。请点亮并解锁后再让 Pieto 操作手机。</string>
     <string name="phone_availability_locked">手机已锁屏，请解锁后再继续。</string>
 
     <string name="phone_system_start_attempted">已尝试%1$s。请查看实际界面；系统调用返回不代表事务已完成。</string>
@@ -54,8 +54,8 @@
     <string name="background_selection_cancelled">通道选择已取消</string>
     <string name="background_setup_bind_failed">无法连接 Shizuku 的后台服务，请重连。</string>
     <string name="background_setup_bind_timeout">连接 Shizuku 服务超时，请确认它正在运行后重连。</string>
-    <string name="background_setup_old_service">App 更新前的旧后台服务仍在运行，未能替换。请在 Shizuku 中停止撇脱服务后重新连接。</string>
-    <string name="background_setup_unbind_failed">无法释放旧连接，请在 Shizuku 中重启撇脱服务。</string>
+    <string name="background_setup_old_service">App 更新前的旧后台服务仍在运行，未能替换。请在 Shizuku 中停止后台服务后重新连接。</string>
+    <string name="background_setup_unbind_failed">无法释放旧连接，请在 Shizuku 中重启后台服务。</string>
     <string name="background_setup_unbind_wait">旧连接尚未释放，请稍后重连。</string>
     <string name="background_shizuku_missing">未检测到可用的 Shizuku / Sui 接口</string>
     <string name="background_shizuku_permission">未授权 Shizuku</string>

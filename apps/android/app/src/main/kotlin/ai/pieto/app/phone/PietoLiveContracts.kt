@@ -16,7 +16,6 @@ data class PendingConfirmation(
     val appName: String,
     val packageName: String,
     val reason: String,
-    val allowRound: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -27,7 +26,6 @@ data class PendingConfirmation(
         put("appName", appName)
         put("packageName", packageName)
         put("reason", reason)
-        put("allowRound", allowRound)
         put("createdAt", createdAt)
     }
 }

@@ -240,7 +240,7 @@ object NavUris {
     fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
     fun amap(n: IntentSpec.Navigate): String = buildString {
-        append("amapuri://route/plan/?sourceApplication=DSH")
+        append("amapuri://route/plan/?sourceApplication=Pieto")
         n.destination?.let { append("&dname=").append(enc(it)) }
         if (n.lat != null && n.lng != null) append("&dlat=").append(n.lat).append("&dlon=").append(n.lng)
         append("&dev=0&t=").append(
