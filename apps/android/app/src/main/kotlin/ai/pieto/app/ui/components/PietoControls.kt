@@ -29,14 +29,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -355,92 +352,6 @@ fun BubbleContextMenuOverlay(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-fun SelectTextOverlay(
-    onCopyAll: () -> Unit,
-    onDismiss: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    val c = LocalPietoColors.current
-    val s = LocalPietoStrings.current
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.background)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(c.surfaceCard)
-                        .clickable { onDismiss() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PietoIcon(IconKind.Close, tint = c.textPrimary, size = 16.dp)
-                }
-                Column {
-                    Text(
-                        text = s.selectText,
-                        color = c.textPrimary,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = s.selectTextHint,
-                        color = c.textMuted,
-                        fontSize = 11.5.sp,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(c.surfaceElevated)
-                    .border(0.6.dp, c.hairlineStrong, CircleShape)
-                    .clickable { onCopyAll() }
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                PietoIcon(IconKind.Copy, tint = c.textPrimary, size = 14.dp)
-                Text(
-                    text = s.copyAll,
-                    color = c.textPrimary,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-        }
-        HairlineDivider()
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-        ) {
-            SelectionContainer {
-                content()
             }
         }
     }

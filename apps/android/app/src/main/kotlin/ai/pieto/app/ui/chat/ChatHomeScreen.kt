@@ -10,6 +10,7 @@ import ai.pieto.app.ui.components.BubbleContextAction
 import ai.pieto.app.ui.components.BubbleContextMenuOverlay
 import ai.pieto.app.ui.components.IconKind
 import ai.pieto.app.ui.components.LowBalanceBanner
+import ai.pieto.app.ui.components.NativeSelectableText
 import ai.pieto.app.ui.components.PietoIcon
 import ai.pieto.app.ui.components.PietoLogoIcon
 import ai.pieto.app.ui.components.PietoTextField
@@ -19,6 +20,7 @@ import ai.pieto.app.ui.model.ChatMessage
 import ai.pieto.app.ui.model.ConnectCardItem
 import ai.pieto.app.ui.model.EngineState
 import ai.pieto.app.ui.model.HomeTab
+import ai.pieto.app.ui.model.MessageSegment
 import ai.pieto.app.ui.model.PendingApprovalItem
 import ai.pieto.app.ui.model.PietoUiState
 import ai.pieto.app.ui.model.QuoteRef
@@ -734,6 +736,7 @@ fun ChatHomeScreen(
                                             MessageRow(
                                                 msg = msg,
                                                 state = state,
+                                                selectionActive = state.selectTextMsg?.id == msg.id,
                                                 onLongPress = { anchorBounds, touchOffset ->
                                                     if (!(msg is ChatMessage.AiPlain && msg.isPending)) {
                                                         state.openContextMenu(msg, anchorBounds, touchOffset)
@@ -2859,6 +2862,7 @@ private fun MessageRow(
     msg: ChatMessage,
     state: PietoUiState,
     onLongPress: (Rect?, Offset?) -> Unit,
+    selectionActive: Boolean = false,
 ) {
     val c = LocalPietoColors.current
     val s = LocalPietoStrings.current
@@ -2873,7 +2877,7 @@ private fun MessageRow(
                         .widthIn(max = 304.dp)
                         .clip(RoundedCornerShape(24.dp))
                         .background(Brush.verticalGradient(listOf(c.accent.userTop, c.accent.userBottom)))
-                        .bubbleLongPressAnchor(msg.id, onLongPress)
+                        .then(if (selectionActive) Modifier else Modifier.bubbleLongPressAnchor(msg.id, onLongPress))
                         .padding(horizontal = 15.dp, vertical = 11.dp),
                 ) {
                     if (!quoteText.isNullOrBlank()) {
@@ -2884,7 +2888,29 @@ private fun MessageRow(
                             onClick = { msg.replyToMessageId?.let { state.jumpToMessage(it) } },
                         )
                     }
-                    if (msg.segments.isNotEmpty()) {
+                    if (selectionActive) {
+                        val selectableText = remember(msg) {
+                            if (msg.segments.isEmpty()) {
+                                msg.text
+                            } else {
+                                buildString {
+                                    msg.segments.forEach { seg ->
+                                        when (seg) {
+                                            is MessageSegment.Text -> append(seg.text)
+                                            is MessageSegment.Image -> append("[图片]")
+                                            is MessageSegment.File -> append("[文件]")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        NativeSelectableText(
+                            text = selectableText,
+                            textColor = Color.White,
+                            fontSizeSp = 15f,
+                            extraLineSpacingSp = 8f,
+                        )
+                    } else if (msg.segments.isNotEmpty()) {
                         InlineSegmentsBubbleContent(
                             segments = msg.segments,
                             textColor = Color.White,
@@ -2913,6 +2939,7 @@ private fun MessageRow(
                     msg = msg,
                     state = state,
                     onLongPress = onLongPress,
+                    selectionActive = selectionActive,
                 )
                 return
             }
@@ -2938,7 +2965,7 @@ private fun MessageRow(
                             )
                             .clip(RoundedCornerShape(24.dp))
                             .background(c.aiBubble)
-                            .bubbleLongPressAnchor(msg.id, onLongPress)
+                            .then(if (selectionActive) Modifier else Modifier.bubbleLongPressAnchor(msg.id, onLongPress))
                             .padding(horizontal = 15.dp, vertical = 11.dp),
                         verticalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
@@ -3007,11 +3034,18 @@ private fun MessageRow(
                         }
 
                         if (msg.text.isNotBlank()) {
-                            MarkdownBubbleText(
-                                markdown = msg.text,
-                                textColor = c.textBubble,
-                                selectable = false,
-                            )
+                            if (selectionActive) {
+                                MarkdownSelectableTextView(
+                                    markdown = msg.text,
+                                    textColor = c.textBubble,
+                                )
+                            } else {
+                                MarkdownBubbleText(
+                                    markdown = msg.text,
+                                    textColor = c.textBubble,
+                                    selectable = false,
+                                )
+                            }
                         }
 
                         // 派活首句气泡内联后台处理中 loading 态（非 phone_live 实时屏卡片时显示，任务完成后自动收起）
@@ -3239,6 +3273,7 @@ private fun ErrorAssistantBubble(
     msg: ChatMessage.AiPlain,
     state: PietoUiState,
     onLongPress: (Rect?, Offset?) -> Unit,
+    selectionActive: Boolean = false,
 ) {
     val c = LocalPietoColors.current
     var showDetail by remember(msg.id) { mutableStateOf(false) }
@@ -3257,7 +3292,7 @@ private fun ErrorAssistantBubble(
                 .clip(RoundedCornerShape(20.dp))
                 .background(cardBg)
                 .border(1.dp, accentColor.copy(alpha = 0.48f), RoundedCornerShape(20.dp))
-                .bubbleLongPressAnchor(msg.id, onLongPress)
+                .then(if (selectionActive) Modifier else Modifier.bubbleLongPressAnchor(msg.id, onLongPress))
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -3283,12 +3318,21 @@ private fun ErrorAssistantBubble(
                 )
             }
 
-            Text(
-                text = msg.text,
-                color = c.textPrimary,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-            )
+            if (selectionActive) {
+                NativeSelectableText(
+                    text = msg.text,
+                    textColor = c.textPrimary,
+                    fontSizeSp = 14f,
+                    extraLineSpacingSp = 6f,
+                )
+            } else {
+                Text(
+                    text = msg.text,
+                    color = c.textPrimary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

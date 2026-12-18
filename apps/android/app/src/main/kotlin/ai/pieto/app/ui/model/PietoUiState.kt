@@ -857,6 +857,7 @@ class PietoUiState(
     var selectTextMsg by mutableStateOf<ChatMessage?>(null)
 
     fun openContextMenu(msg: ChatMessage, anchorBounds: Rect?, touchOffset: Offset? = null) {
+        selectTextMsg = null
         contextMenuMsg = msg
         contextMenuAnchorBounds = anchorBounds
         contextMenuTouchOffset = touchOffset

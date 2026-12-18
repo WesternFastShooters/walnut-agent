@@ -8,13 +8,11 @@ import ai.pieto.app.settings.PietoAmbientAudioService
 import ai.pieto.app.settings.PietoAppLinkStore
 import ai.pieto.app.settings.PietoNotifications
 import ai.pieto.app.ui.chat.ChatHomeScreen
-import ai.pieto.app.ui.chat.MarkdownBubbleText
 import ai.pieto.app.ui.components.BubbleContextAction
 import ai.pieto.app.ui.components.BubbleContextMenuOverlay
 import ai.pieto.app.ui.components.FloatingToast
 import ai.pieto.app.ui.components.IconKind
 import ai.pieto.app.ui.components.PietoIcon
-import ai.pieto.app.ui.components.SelectTextOverlay
 import ai.pieto.app.ui.components.UsageAndBalanceSheet
 import ai.pieto.app.ui.components.openDeepSeekTopUp
 import ai.pieto.app.ui.drawer.PietoSideDrawer
@@ -448,35 +446,6 @@ fun PietoApp(
                     actions = actions,
                     onDismiss = { state.dismissContextMenu() },
                 )
-            }
-
-            // 4.5 Free Text Selection Sheet (conflict-free partial text copy)
-            val selectMsg = state.selectTextMsg
-            if (selectMsg != null) {
-                val colors = LocalPietoColors.current
-                SelectTextOverlay(
-                    onCopyAll = {
-                        clipboard.setText(AnnotatedString(selectMsg.previewText()))
-                        state.selectTextMsg = null
-                        state.showToast(strings.toastCopiedMessage)
-                    },
-                    onDismiss = { state.selectTextMsg = null },
-                ) {
-                    if (selectMsg is ChatMessage.AiPlain && !selectMsg.isError) {
-                        MarkdownBubbleText(
-                            markdown = selectMsg.text,
-                            textColor = colors.textBubble,
-                            selectable = false,
-                        )
-                    } else {
-                        Text(
-                            text = selectMsg.previewText(),
-                            color = colors.textPrimary,
-                            fontSize = 15.5.sp,
-                            lineHeight = 24.sp,
-                        )
-                    }
-                }
             }
 
             // 5. First-Launch 3-Step Quick Setup Onboarding Overlay

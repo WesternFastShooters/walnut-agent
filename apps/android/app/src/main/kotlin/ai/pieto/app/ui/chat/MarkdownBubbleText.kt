@@ -1,6 +1,18 @@
 package ai.pieto.app.ui.chat
 
 import ai.pieto.app.ui.components.IconKind
+import ai.pieto.app.ui.components.NativeSelectableText
+import android.graphics.Typeface
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StrikethroughSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
+import android.text.style.UnderlineSpan
+import androidx.compose.ui.graphics.toArgb
 import ai.pieto.app.ui.components.PietoIcon
 import ai.pieto.app.ui.theme.LocalPietoColors
 import androidx.compose.foundation.background
@@ -497,6 +509,292 @@ fun MarkdownBubbleText(
     } else {
         renderBlocks()
     }
+}
+
+/**
+ * 选取文字模式：把 Markdown 内容整理成带样式的整段文字，交给系统原生 TextView 显示并整段选中。
+ */
+@Composable
+fun MarkdownSelectableTextView(
+    markdown: String,
+    textColor: Color = LocalPietoColors.current.textBubble,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPietoColors.current
+    val headingColor = if (textColor == c.textBubble) c.textPrimary else textColor
+    val strikeColor = if (c.isDark) Color(0xFF9096A4) else c.textMuted
+    val linkColor = c.blueHighlight
+    val inlineCodeBg = if (c.isDark) Color(0xFF151820) else c.surfaceElevated
+    val inlineCodeFg = if (c.isDark) Color(0xFF9CD1FF) else c.blueHighlight
+    val dividerColor = if (c.isDark) Color(0xFF333742) else c.hairlineStrong
+    val quoteColor = if (c.isDark) Color(0xFFC8CDD8) else c.textSecondary
+    val boldColor = if (c.isDark) Color.White else c.textPrimary
+    val quoteAccent = if (c.isDark) c.accent.light.copy(alpha = 0.8f) else c.accent.primary.copy(alpha = 0.85f)
+    val bulletColor = if (c.isDark) c.accent.light else c.accent.primary
+
+    val spannable = remember(
+        markdown, textColor, headingColor, boldColor, strikeColor, linkColor,
+        inlineCodeBg, inlineCodeFg, dividerColor, quoteColor, quoteAccent, bulletColor,
+    ) {
+        buildSelectableMarkdown(
+            markdown = markdown,
+            textColor = textColor,
+            headingColor = headingColor,
+            boldColor = boldColor,
+            strikeColor = strikeColor,
+            linkColor = linkColor,
+            inlineCodeBg = inlineCodeBg,
+            inlineCodeFg = inlineCodeFg,
+            dividerColor = dividerColor,
+            quoteColor = quoteColor,
+            quoteAccent = quoteAccent,
+            bulletColor = bulletColor,
+        )
+    }
+    NativeSelectableText(
+        text = spannable,
+        textColor = textColor,
+        fontSizeSp = 15f,
+        extraLineSpacingSp = 6f,
+        modifier = modifier,
+    )
+}
+
+private fun SpannableStringBuilder.appendInlineMarkdown(
+    text: String,
+    linkColor: Color,
+    inlineCodeBg: Color,
+    inlineCodeFg: Color,
+    boldColor: Color,
+    strikeColor: Color,
+) {
+    fun appendStyled(content: String, vararg spans: Any) {
+        val start = length
+        append(content)
+        val end = length
+        spans.forEach { setSpan(it, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+    }
+
+    var cursor = 0
+    for (match in INLINE_TOKEN_REGEX.findAll(text)) {
+        val range = match.range
+        if (range.first > cursor) {
+            append(text.substring(cursor, range.first))
+        }
+        val codeGroup = match.groups[1]?.value
+        val mdLinkLabel = match.groups[3]?.value
+        val mdLinkUrl = match.groups[4]?.value
+        val boldItalic = match.groups[6]?.value
+        val boldStar = match.groups[8]?.value
+        val boldUnder = match.groups[10]?.value
+        val strike = match.groups[12]?.value
+        val italic = match.groups[14]?.value
+        val bareUrl = match.groups[15]?.value
+
+        when {
+            codeGroup != null -> {
+                val inner = codeGroup.removePrefix("`").removeSuffix("`")
+                appendStyled(
+                    " $inner ",
+                    BackgroundColorSpan(inlineCodeBg.toArgb()),
+                    ForegroundColorSpan(inlineCodeFg.toArgb()),
+                    TypefaceSpan("monospace"),
+                    AbsoluteSizeSpan(13, true),
+                )
+            }
+            mdLinkLabel != null && mdLinkUrl != null -> appendStyled(
+                mdLinkLabel,
+                ForegroundColorSpan(linkColor.toArgb()),
+                UnderlineSpan(),
+            )
+            boldItalic != null -> appendStyled(boldItalic, StyleSpan(Typeface.BOLD_ITALIC))
+            boldStar != null -> appendStyled(
+                boldStar,
+                StyleSpan(Typeface.BOLD),
+                ForegroundColorSpan(boldColor.toArgb()),
+            )
+            boldUnder != null -> appendStyled(
+                boldUnder,
+                StyleSpan(Typeface.BOLD),
+                ForegroundColorSpan(boldColor.toArgb()),
+            )
+            strike != null -> appendStyled(
+                strike,
+                StrikethroughSpan(),
+                ForegroundColorSpan(strikeColor.toArgb()),
+            )
+            italic != null -> appendStyled(italic, StyleSpan(Typeface.ITALIC))
+            bareUrl != null -> appendStyled(
+                bareUrl,
+                ForegroundColorSpan(linkColor.toArgb()),
+                UnderlineSpan(),
+            )
+            else -> append(match.value)
+        }
+        cursor = range.last + 1
+    }
+    if (cursor < text.length) {
+        append(text.substring(cursor))
+    }
+}
+
+private fun buildSelectableMarkdown(
+    markdown: String,
+    textColor: Color,
+    headingColor: Color,
+    boldColor: Color,
+    strikeColor: Color,
+    linkColor: Color,
+    inlineCodeBg: Color,
+    inlineCodeFg: Color,
+    dividerColor: Color,
+    quoteColor: Color,
+    quoteAccent: Color,
+    bulletColor: Color,
+): SpannableStringBuilder {
+    val blocks = parseMarkdownBlocks(markdown)
+    val sb = SpannableStringBuilder()
+    fun separate() {
+        if (sb.isNotEmpty()) sb.append("\n\n")
+    }
+    fun SpannableStringBuilder.appendInline(text: String, bold: Color = boldColor) {
+        appendInlineMarkdown(text, linkColor, inlineCodeBg, inlineCodeFg, bold, strikeColor)
+    }
+    blocks.forEach { block ->
+        when (block) {
+            is MdBlock.Heading -> {
+                separate()
+                val size = when (block.level) {
+                    1 -> 18
+                    2 -> 16.5f
+                    3 -> 15.5f
+                    else -> 14.5f
+                }
+                val start = sb.length
+                sb.appendInline(block.text, bold = headingColor)
+                val end = sb.length
+                sb.setSpan(StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(ForegroundColorSpan(headingColor.toArgb()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (block.level <= 3) {
+                    sb.setSpan(
+                        AbsoluteSizeSpan(size.toInt(), true),
+                        start,
+                        end,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                }
+            }
+
+            is MdBlock.Paragraph -> {
+                separate()
+                sb.appendInline(block.text)
+            }
+
+            is MdBlock.BlockQuote -> {
+                separate()
+                run {
+                    val start = sb.length
+                    sb.append("▎ ")
+                    sb.setSpan(
+                        ForegroundColorSpan(quoteAccent.toArgb()),
+                        start,
+                        sb.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                }
+                val start = sb.length
+                sb.appendInline(block.text, bold = quoteColor)
+                sb.setSpan(
+                    ForegroundColorSpan(quoteColor.toArgb()),
+                    start,
+                    sb.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
+
+            is MdBlock.BulletList -> {
+                separate()
+                block.items.forEachIndexed { idx, item ->
+                    if (idx > 0) sb.append("\n")
+                    val marker = when (item.checked) {
+                        true -> "☑ "
+                        false -> "☐ "
+                        null -> (item.marker.ifBlank { "•" }) + " "
+                    }
+                    run {
+                        val start = sb.length
+                        sb.append(marker)
+                        sb.setSpan(
+                            ForegroundColorSpan(if (item.checked == true) strikeColor.toArgb() else bulletColor.toArgb()),
+                            start,
+                            sb.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                    }
+                    val start = sb.length
+                    sb.appendInline(
+                        item.text,
+                        bold = if (item.checked == true) strikeColor else boldColor,
+                    )
+                    if (item.checked == true) {
+                        sb.setSpan(
+                            StrikethroughSpan(),
+                            start,
+                            sb.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                    }
+                }
+            }
+
+            is MdBlock.Table -> {
+                separate()
+                run {
+                    val start = sb.length
+                    sb.appendInline(block.headers.joinToString("  |  "), bold = headingColor)
+                    sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                block.rows.forEach { row ->
+                    sb.append("\n")
+                    sb.appendInline(row.joinToString("  |  "))
+                }
+            }
+
+            is MdBlock.Divider -> {
+                separate()
+                val start = sb.length
+                sb.append("────────")
+                sb.setSpan(
+                    ForegroundColorSpan(dividerColor.toArgb()),
+                    start,
+                    sb.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
+
+            is MdBlock.CodeFence -> {
+                separate()
+                val start = sb.length
+                sb.append(block.code)
+                val end = sb.length
+                sb.setSpan(TypefaceSpan("monospace"), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(AbsoluteSizeSpan(13, true), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(
+                    BackgroundColorSpan(inlineCodeBg.toArgb()),
+                    start,
+                    end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+                sb.setSpan(
+                    ForegroundColorSpan(inlineCodeFg.toArgb()),
+                    start,
+                    end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
+        }
+    }
+    return sb
 }
 
 @Composable
