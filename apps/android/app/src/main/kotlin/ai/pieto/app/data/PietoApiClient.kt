@@ -407,41 +407,15 @@ open class PietoApiClient(
         }
     }
 
+    /** 最近一次 `/api/bootstrap` 的原始响应，供本地快照缓存使用。 */
+    @Volatile
+    var lastBootstrapResponse: JSONObject? = null
+        internal set
+
     open suspend fun fetchBootstrap(): BootstrapPayload = withContext(ioDispatcher) {
         val json = requestJson("GET", "/api/bootstrap")
-        val runtime = json.optJSONObject("runtime") ?: JSONObject()
-        val channels = parseChannels(json.optJSONArray("channels"))
-        val messagesByChannel = json.optJSONObject("messagesByChannel") ?: JSONObject()
-        val allMsgs = mutableListOf<ServerMessageDto>()
-        for (ch in channels) {
-            allMsgs.addAll(parseMessages(messagesByChannel.optJSONArray(ch.id)))
-        }
-        allMsgs.sortBy { it.id }
-
-        val parsedMode = runtime.optString("mode", "unconfigured")
-        val runningArr = json.optJSONArray("runningChannels")
-        val runningChannels = buildList {
-            if (runningArr != null) {
-                for (i in 0 until runningArr.length()) {
-                    val cid = runningArr.optString(i, "")
-                    if (cid.isNotEmpty()) add(cid)
-                }
-            }
-        }
-        BootstrapPayload(
-            mode = parsedMode,
-            configured = runtime.optBoolean("configured", parsedMode != "unconfigured"),
-            provider = runtime.optString("provider", ""),
-            model = runtime.optString("model", ""),
-            channels = channels,
-            messages = allMsgs,
-            tasks = parseTasks(json.optJSONArray("tasks")),
-            schedules = parseSchedules(json.optJSONArray("schedules")),
-            summaries = parseSummaries(json.optJSONArray("summaries")),
-            approvals = parseApprovals(json.optJSONArray("approvals")),
-            pendingConnects = parseConnectCards(json.optJSONArray("pendingConnects")),
-            runningChannels = runningChannels,
-        )
+        lastBootstrapResponse = json
+        parseBootstrap(json)
     }
 
     open suspend fun createChannel(name: String, description: String): Pair<ServerChannelDto, ServerMessageDto?> =
@@ -809,6 +783,42 @@ open class PietoApiClient(
             description = obj.optString("description", ""),
             isRoot = obj.isNull("parentId") || obj.optString("id") == "everything",
         )
+
+        fun parseBootstrap(json: JSONObject): BootstrapPayload {
+            val runtime = json.optJSONObject("runtime") ?: JSONObject()
+            val channels = parseChannels(json.optJSONArray("channels"))
+            val messagesByChannel = json.optJSONObject("messagesByChannel") ?: JSONObject()
+            val allMsgs = mutableListOf<ServerMessageDto>()
+            for (ch in channels) {
+                allMsgs.addAll(parseMessages(messagesByChannel.optJSONArray(ch.id)))
+            }
+            allMsgs.sortBy { it.id }
+
+            val parsedMode = runtime.optString("mode", "unconfigured")
+            val runningArr = json.optJSONArray("runningChannels")
+            val runningChannels = buildList {
+                if (runningArr != null) {
+                    for (i in 0 until runningArr.length()) {
+                        val cid = runningArr.optString(i, "")
+                        if (cid.isNotEmpty()) add(cid)
+                    }
+                }
+            }
+            return BootstrapPayload(
+                mode = parsedMode,
+                configured = runtime.optBoolean("configured", parsedMode != "unconfigured"),
+                provider = runtime.optString("provider", ""),
+                model = runtime.optString("model", ""),
+                channels = channels,
+                messages = allMsgs,
+                tasks = parseTasks(json.optJSONArray("tasks")),
+                schedules = parseSchedules(json.optJSONArray("schedules")),
+                summaries = parseSummaries(json.optJSONArray("summaries")),
+                approvals = parseApprovals(json.optJSONArray("approvals")),
+                pendingConnects = parseConnectCards(json.optJSONArray("pendingConnects")),
+                runningChannels = runningChannels,
+            )
+        }
 
         fun parseChannels(arr: JSONArray?): List<ServerChannelDto> {
             if (arr == null) return emptyList()

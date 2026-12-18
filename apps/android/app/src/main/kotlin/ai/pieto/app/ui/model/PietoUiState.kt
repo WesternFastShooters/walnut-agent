@@ -10,6 +10,7 @@ import ai.pieto.app.data.PhoneLiveStateDto
 import ai.pieto.app.data.PhonePendingPromptDto
 import ai.pieto.app.data.PhoneStepDto
 import ai.pieto.app.data.PietoApiClient
+import ai.pieto.app.data.PietoBootstrapCache
 import ai.pieto.app.data.PietoApiException
 import ai.pieto.app.data.ServerApprovalDto
 import ai.pieto.app.data.ServerConnectCardDto
@@ -447,6 +448,7 @@ fun resolveEngineStateFromBootstrap(mode: String, configured: Boolean): EngineSt
 }
 
 const val PENDING_AI_MESSAGE_ID = -9_876_543_210L
+private const val CACHED_CHANNEL_MESSAGES = 100
 
 fun ChatMessage.previewText(): String = when (this) {
     is ChatMessage.User -> text
@@ -734,6 +736,7 @@ class PietoUiState(
     private val summaryDebounceMs: Long = 350L,
     val balanceClient: DeepSeekBalanceClient = DeepSeekBalanceClient(),
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val cacheIoDispatcher: CoroutineDispatcher = Dispatchers.IO,
     /** 手机操控确认/接管的进程内通道（不经 Node / HTTP，Agent 无法伪造）。 */
     private val phoneGate: () -> ai.pieto.app.phone.PietoBubbleGate? = {
         ai.pieto.app.phone.PietoPhoneEnv.peek()?.bubbleGate ?: ai.pieto.app.phone.PietoBubbleGate.shared
@@ -813,6 +816,14 @@ class PietoUiState(
         get() = engineState == EngineState.NeedsApiKey
     private var sseStarted = false
     private var bootstrapJob: Job? = null
+
+    // 本地快照：引擎冷启动期间先渲染上次会话，连上后再以服务端数据为准
+    internal var bootstrapCacheLoader: (() -> org.json.JSONObject?)? = null
+    internal var bootstrapCacheWriter: ((String) -> Unit)? = null
+    private var cachedBootstrapJson: org.json.JSONObject? = null
+    private var cachedSnapshotRestored = false
+    private var cachedSnapshotMessageIds: Set<Long> = emptySet()
+    private var cachePersistJob: Job? = null
     private val summarySaveJobs = mutableMapOf<String, Job>()
     private val summaryBaselineSnapshots = mutableMapOf<String, LivingSummaryItem>()
     private val summaryPinJobs = mutableMapOf<String, Job>()
@@ -967,6 +978,8 @@ class PietoUiState(
         onboardingCompleted = PietoPreferences.isOnboardingCompleted(context)
         skipSummaryDeleteConfirm = PietoPreferences.getSkipSummaryDeleteConfirm(context)
         apiKeyProvider = { PietoRuntimeController.getApiKey(app) }
+        bootstrapCacheLoader = { PietoBootstrapCache.load(app) }
+        bootstrapCacheWriter = { text -> PietoBootstrapCache.save(app, text) }
         persistLowBalanceThreshold = { PietoPreferences.setLowBalanceThreshold(app, it) }
         balanceState = balanceState.copy(threshold = PietoPreferences.getLowBalanceThreshold(app))
         ambientEnabled = PietoAppLinkStore.loadConfig(app).ambientListeningEnabled
@@ -1206,6 +1219,8 @@ class PietoUiState(
                 }
             }
         }
+        restoreCachedBootstrap()
+
         // 1. 等待机内 Node/DSH 引擎冷启动完成并拉取初始快照（未连接或重启时允许触发重试）
         if (forceRestart || engineState == EngineState.Starting || engineState == EngineState.Offline) {
             engineState = EngineState.Starting
@@ -1249,6 +1264,99 @@ class PietoUiState(
         }
     }
 
+    private fun restoreCachedBootstrap() {
+        if (cachedSnapshotRestored) return
+        val loader = bootstrapCacheLoader ?: return
+        cachedSnapshotRestored = true
+        scope.launch(mainDispatcher) {
+            val raw = withContext(cacheIoDispatcher) { runCatching { loader.invoke() }.getOrNull() } ?: return@launch
+            if (messages.isNotEmpty() || engineState != EngineState.Starting) return@launch
+            val boot = runCatching { PietoApiClient.parseBootstrap(raw) }.getOrNull() ?: return@launch
+            cachedBootstrapJson = raw
+            cachedSnapshotMessageIds = boot.messages.map { it.id }.toSet()
+            applyBootstrap(boot)
+        }
+    }
+
+    private fun adoptBootstrapCache(boot: BootstrapPayload, raw: org.json.JSONObject) {
+        if (cachedSnapshotMessageIds.isNotEmpty()) {
+            val freshIds = boot.messages.map { it.id }.toSet()
+            val staleIds = cachedSnapshotMessageIds - freshIds
+            if (staleIds.isNotEmpty()) {
+                messages.removeAll { it.id in staleIds }
+            }
+            cachedSnapshotMessageIds = emptySet()
+        }
+        cachedBootstrapJson = raw
+        scheduleCachePersist()
+    }
+
+    private fun scheduleCachePersist() {
+        if (bootstrapCacheWriter == null) return
+        cachePersistJob?.cancel()
+        cachePersistJob = scope.launch(mainDispatcher) {
+            delay(600L)
+            val raw = cachedBootstrapJson ?: return@launch
+            val text = raw.toString()
+            withContext(cacheIoDispatcher) {
+                runCatching { bootstrapCacheWriter?.invoke(text) }
+            }
+        }
+    }
+
+    private fun cacheRawMessage(raw: org.json.JSONObject) {
+        val cache = cachedBootstrapJson ?: return
+        val channelId = raw.optString("channelId", "")
+        val msgId = raw.optLong("id", 0L)
+        if (channelId.isBlank() || msgId <= 0L) return
+        val byChannel = cache.optJSONObject("messagesByChannel")
+            ?: org.json.JSONObject().also { cache.put("messagesByChannel", it) }
+        val existing = byChannel.optJSONArray(channelId) ?: org.json.JSONArray()
+        val merged = org.json.JSONArray()
+        var inserted = false
+        for (i in 0 until existing.length()) {
+            val item = existing.optJSONObject(i) ?: continue
+            val id = item.optLong("id", 0L)
+            when {
+                id == msgId -> {
+                    merged.put(raw)
+                    inserted = true
+                }
+                !inserted && id > msgId -> {
+                    merged.put(raw)
+                    merged.put(item)
+                    inserted = true
+                }
+                else -> merged.put(item)
+            }
+        }
+        if (!inserted) merged.put(raw)
+        // 与服务端 /api/bootstrap 保持一致：每个频道最多保留最近 100 条
+        val capped = org.json.JSONArray()
+        val start = (merged.length() - CACHED_CHANNEL_MESSAGES).coerceAtLeast(0)
+        for (i in start until merged.length()) capped.put(merged.opt(i))
+        byChannel.put(channelId, capped)
+        scheduleCachePersist()
+    }
+
+    private fun cacheRawChannel(rawChannel: org.json.JSONObject, welcome: org.json.JSONObject?) {
+        val cache = cachedBootstrapJson ?: return
+        val channelId = rawChannel.optString("id", "")
+        if (channelId.isNotBlank()) {
+            val channelsArr = cache.optJSONArray("channels") ?: org.json.JSONArray().also { cache.put("channels", it) }
+            var replaced = false
+            for (i in 0 until channelsArr.length()) {
+                if (channelsArr.optJSONObject(i)?.optString("id") == channelId) {
+                    channelsArr.put(i, rawChannel)
+                    replaced = true
+                    break
+                }
+            }
+            if (!replaced) channelsArr.put(rawChannel)
+        }
+        welcome?.let { cacheRawMessage(it) }
+    }
+
     internal suspend fun handleSseConnected() {
         if (engineState == EngineState.Starting || engineState == EngineState.Offline) {
             val showConnectToast = engineState == EngineState.Starting && bootstrapJob?.isActive == true
@@ -1270,6 +1378,7 @@ class PietoUiState(
             result.fold(
                 onSuccess = { boot ->
                     applyBootstrap(boot)
+                    api.lastBootstrapResponse?.let { raw -> adoptBootstrapCache(boot, raw) }
                     PietoRuntimeController.clearRuntimeError()
                     runtimeErrorMessage = null
                     val nextState = resolveEngineStateFromBootstrap(boot.mode, boot.configured)
@@ -1486,6 +1595,7 @@ class PietoUiState(
         when (eventType) {
             "message.created" -> {
                 val msgObj = payload.optJSONObject("message") ?: return
+                cacheRawMessage(msgObj)
                 val uiMsg = PietoApiClient.parseMessage(msgObj).toUi(currentStrings)
                 val existed = messages.any { it.id == uiMsg.id }
                 upsertMessage(uiMsg)
@@ -1501,11 +1611,13 @@ class PietoUiState(
             }
             "channel.created" -> {
                 val chObj = payload.optJSONObject("channel") ?: return
+                val welcome = payload.optJSONObject("welcome")
+                cacheRawChannel(chObj, welcome)
                 val ch = PietoApiClient.parseChannel(chObj).toUi(currentStrings)
                 if (channels.none { it.id == ch.id }) {
                     channels.add(ch)
                 }
-                payload.optJSONObject("welcome")?.let {
+                welcome?.let {
                     upsertMessage(PietoApiClient.parseMessage(it).toUi(currentStrings))
                 }
             }

@@ -26,6 +26,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -187,6 +188,7 @@ class PietoUiStateTest {
             summaryDebounceMs = summaryDebounceMs,
             balanceClient = balanceClient,
             clockMs = clockMs,
+            cacheIoDispatcher = dispatcher,
         )
         state.currentStrings = PietoStrings.ZH_HANS
         return state to api
@@ -1195,5 +1197,104 @@ class PietoUiStateTest {
         state.currentStrings = PietoStrings.EN
         assertEquals("everything", state.channels[0].id)
         assertEquals("Everything", state.channels[0].name)
+    }
+
+    private fun sampleBootstrapJson(messageIds: List<Long>): JSONObject {
+        val messages = JSONArray()
+        for (id in messageIds) {
+            messages.put(
+                JSONObject()
+                    .put("id", id)
+                    .put("channelId", "everything")
+                    .put("role", "user")
+                    .put("content", "缓存消息$id")
+                    .put("createdAt", 1000L + id),
+            )
+        }
+        return JSONObject()
+            .put("runtime", JSONObject().put("mode", "deepseek").put("configured", true))
+            .put(
+                "channels",
+                JSONArray().put(
+                    JSONObject().put("id", "everything").put("name", "Everything").put("description", "").put("isRoot", true),
+                ),
+            )
+            .put("messagesByChannel", JSONObject().put("everything", messages))
+            .put("tasks", JSONArray())
+            .put("schedules", JSONArray())
+            .put("summaries", JSONArray())
+            .put("approvals", JSONArray())
+            .put("pendingConnects", JSONArray())
+            .put("runningChannels", JSONArray())
+    }
+
+    @Test
+    fun cachedSnapshotShowsHistoryWhileEngineStillStarting() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher, retryCount = 3, retryDelayMs = 60_000L)
+        state.bootstrapCacheLoader = { sampleBootstrapJson(listOf(1L, 2L)) }
+        api.bootstrapHandler = { throw ConnectException("starting") }
+
+        state.startBackendSync()
+        runCurrent()
+
+        assertEquals(EngineState.Starting, state.engineState)
+        assertEquals(listOf(1L, 2L), state.messages.map { it.id })
+        assertEquals("缓存消息2", (state.messages.last() as ChatMessage.User).text)
+    }
+
+    @Test
+    fun freshBootstrapDropsStaleCachedMessagesAndSseUpdatesCache() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        state.bootstrapCacheLoader = { sampleBootstrapJson(listOf(1L, 2L)) }
+        val writes = mutableListOf<String>()
+        state.bootstrapCacheWriter = { writes.add(it) }
+        val bootstrapGate = CompletableDeferred<BootstrapPayload>()
+        api.bootstrapHandler = { bootstrapGate.await() }
+        state.startBackendSync()
+        runCurrent()
+        assertEquals(listOf(1L, 2L), state.messages.map { it.id })
+
+        api.lastBootstrapResponse = sampleBootstrapJson(listOf(2L, 3L))
+        bootstrapGate.complete(
+            BootstrapPayload(
+                mode = "deepseek",
+                configured = true,
+                provider = "deepseek-official",
+                model = "deepseek-chat",
+                channels = listOf(ServerChannelDto("everything", "Everything", "", isRoot = true)),
+                messages = listOf(
+                    ServerMessageDto(2L, "everything", "user", "服务器消息2", 1002L),
+                    ServerMessageDto(3L, "everything", "user", "服务器消息3", 1003L),
+                ),
+                tasks = emptyList(),
+                summaries = emptyList(),
+            ),
+        )
+        runCurrent()
+        assertEquals(listOf(2L, 3L), state.messages.map { it.id })
+
+        api.sseOnEvent?.invoke(
+            "message.created",
+            JSONObject().put(
+                "message",
+                JSONObject()
+                    .put("id", 4L)
+                    .put("channelId", "everything")
+                    .put("role", "user")
+                    .put("content", "新消息")
+                    .put("createdAt", 1004L),
+            ),
+        )
+        runCurrent()
+        advanceTimeBy(700L)
+        runCurrent()
+
+        assertTrue(writes.isNotEmpty())
+        val persisted = JSONObject(writes.last())
+        val arr = persisted.getJSONObject("messagesByChannel").getJSONArray("everything")
+        val ids = (0 until arr.length()).map { arr.getJSONObject(it).getLong("id") }
+        assertEquals(listOf(2L, 3L, 4L), ids)
     }
 }
