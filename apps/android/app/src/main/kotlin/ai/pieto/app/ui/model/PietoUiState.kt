@@ -982,6 +982,7 @@ class PietoUiState(
         apiKeyProvider = { PietoRuntimeController.getApiKey(app) }
         chatCacheLoader = { PietoChatCache.load(app) }
         chatCacheWriter = { text -> PietoChatCache.save(app, text) }
+        restoreCachedChatSync()
         persistLowBalanceThreshold = { PietoPreferences.setLowBalanceThreshold(app, it) }
         balanceState = balanceState.copy(threshold = PietoPreferences.getLowBalanceThreshold(app))
         ambientEnabled = PietoAppLinkStore.loadConfig(app).ambientListeningEnabled
@@ -1266,46 +1267,68 @@ class PietoUiState(
         }
     }
 
+    private data class CachedChat(
+        val raw: org.json.JSONObject,
+        val channels: List<ServerChannelDto>,
+        val byChannel: Map<String, List<ServerMessageDto>>,
+        val idsByChannel: Map<String, Set<Long>>,
+    )
+
+    private fun parseCachedChat(raw: org.json.JSONObject): CachedChat {
+        val chs = PietoApiClient.parseChannels(raw.optJSONArray("channels"))
+        val byChannel = mutableMapOf<String, List<ServerMessageDto>>()
+        val idsByChannel = mutableMapOf<String, Set<Long>>()
+        val msgObj = raw.optJSONObject("messagesByChannel") ?: org.json.JSONObject()
+        for (ch in chs) {
+            val msgs = PietoApiClient.parseMessages(msgObj.optJSONArray(ch.id))
+            byChannel[ch.id] = msgs
+            idsByChannel[ch.id] = msgs.map { it.id }.toSet()
+        }
+        return CachedChat(raw, chs, byChannel, idsByChannel)
+    }
+
+    private fun applyCachedChat(parsed: CachedChat) {
+        if (messages.isNotEmpty() || engineState != EngineState.Starting) return
+        if (parsed.channels.isEmpty()) return
+        chatCacheJson = parsed.raw
+        cachedIdsByChannel.clear()
+        cachedIdsByChannel.putAll(parsed.idsByChannel)
+        channels.clear()
+        channels.addAll(parsed.channels.map { it.toUi(currentStrings) })
+        if (channels.none { it.id == activeChannelId } && channels.isNotEmpty()) {
+            activeChannelId = channels.first().id
+        }
+        val cachedMsgs = parsed.byChannel[activeChannelId].orEmpty()
+        for (dto in cachedMsgs) {
+            upsertMessage(dto.toUi(currentStrings))
+        }
+        if (cachedMsgs.isNotEmpty()) {
+            loadedChannelIds.add(activeChannelId)
+        }
+    }
+
+    /** 首帧前同步恢复缓存，保证打开应用第一屏就带历史记录。 */
+    internal fun restoreCachedChatSync() {
+        if (chatCacheRestored) return
+        val loader = chatCacheLoader ?: return
+        chatCacheRestored = true
+        if (messages.isNotEmpty() || engineState != EngineState.Starting) return
+        val raw = runCatching { loader() }.getOrNull() ?: return
+        val parsed = runCatching { parseCachedChat(raw) }.getOrNull() ?: return
+        applyCachedChat(parsed)
+    }
+
     private fun restoreCachedChat() {
         if (chatCacheRestored) return
         val loader = chatCacheLoader ?: return
         chatCacheRestored = true
         scope.launch(mainDispatcher) {
-            val raw = withContext(cacheIoDispatcher) {
-                runCatching { loader() }.getOrNull()
-            } ?: return@launch
             val parsed = withContext(cacheIoDispatcher) {
-                val chs = PietoApiClient.parseChannels(raw.optJSONArray("channels"))
-                val byChannel = mutableMapOf<String, List<ServerMessageDto>>()
-                val idsByChannel = mutableMapOf<String, Set<Long>>()
-                val msgObj = raw.optJSONObject("messagesByChannel") ?: org.json.JSONObject()
-                for (ch in chs) {
-                    val arr = msgObj.optJSONArray(ch.id)
-                    val msgs = PietoApiClient.parseMessages(arr)
-                    byChannel[ch.id] = msgs
-                    idsByChannel[ch.id] = msgs.map { it.id }.toSet()
-                }
-                Triple(chs, byChannel, idsByChannel)
-            }
+                val raw = runCatching { loader() }.getOrNull() ?: return@withContext null
+                runCatching { parseCachedChat(raw) }.getOrNull()
+            } ?: return@launch
             withContext(mainDispatcher) {
-                if (messages.isNotEmpty() || engineState != EngineState.Starting) return@withContext
-                val (chs, byChannel, idsByChannel) = parsed
-                if (chs.isEmpty()) return@withContext
-                chatCacheJson = raw
-                cachedIdsByChannel.clear()
-                cachedIdsByChannel.putAll(idsByChannel)
-                channels.clear()
-                channels.addAll(chs.map { it.toUi(currentStrings) })
-                if (channels.none { it.id == activeChannelId } && channels.isNotEmpty()) {
-                    activeChannelId = channels.first().id
-                }
-                val cachedMsgs = byChannel[activeChannelId].orEmpty()
-                for (dto in cachedMsgs) {
-                    upsertMessage(dto.toUi(currentStrings))
-                }
-                if (cachedMsgs.isNotEmpty()) {
-                    loadedChannelIds.add(activeChannelId)
-                }
+                applyCachedChat(parsed)
             }
         }
     }
@@ -2277,6 +2300,7 @@ class PietoUiState(
                 channelQuoteDrafts.remove(channelId)
                 val uiMsg = sentDto.toUi(currentStrings)
                 upsertMessage(uiMsg)
+                sentDto.raw?.let { cacheRawMessages(channelId, listOf(it)) }
                 val replyAlreadyArrived = messages.any {
                     it is ChatMessage.AiPlain && it.channelId == channelId && it.id > uiMsg.id
                 }

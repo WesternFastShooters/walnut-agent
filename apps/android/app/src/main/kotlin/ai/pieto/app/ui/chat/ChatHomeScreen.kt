@@ -563,7 +563,10 @@ fun ChatHomeScreen(
                     Box(modifier = Modifier.fillMaxSize()) {
                         val showStartupLoading =
                             state.engineState == EngineState.Starting && visibleMsgs.isEmpty()
-                        if (state.engineState != EngineState.Ready && !showStartupLoading) {
+                        val showStartingBanner = state.engineState != EngineState.Ready &&
+                            state.engineState != EngineState.Starting &&
+                            !showStartupLoading
+                        if (showStartingBanner) {
                             Column(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)

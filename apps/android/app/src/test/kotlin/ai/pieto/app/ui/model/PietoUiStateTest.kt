@@ -1354,6 +1354,46 @@ class PietoUiStateTest {
     }
 
     @Test
+    fun cachedChatRestoresSynchronouslyBeforeFirstFrame() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, _) = createState(this, dispatcher)
+        val cache = JSONObject()
+            .put(
+                "channels",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "everything")
+                        .put("name", "Everything")
+                        .put("description", "")
+                        .put("isRoot", true),
+                ),
+            )
+            .put(
+                "messagesByChannel",
+                JSONObject().put(
+                    "everything",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", 11)
+                            .put("channelId", "everything")
+                            .put("role", "assistant")
+                            .put("content", "缓存消息")
+                            .put("createdAt", 3000L),
+                    ),
+                ),
+            )
+        state.chatCacheLoader = { cache }
+        state.chatCacheWriter = {}
+
+        state.restoreCachedChatSync()
+
+        assertEquals(EngineState.Starting, state.engineState)
+        assertEquals("everything", state.activeChannelId)
+        assertEquals(listOf(11L), state.visibleMessages.map { it.id })
+        assertEquals("缓存消息", (state.visibleMessages[0] as ChatMessage.AiPlain).text)
+    }
+
+    @Test
     fun cachedChatRestoresImmediatelyWhileEngineStillStarting() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val (state, api) = createState(this, dispatcher)
