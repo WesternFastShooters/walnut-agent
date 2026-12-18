@@ -902,6 +902,9 @@ class PietoUiState(
     private var appContext: Context? = null
 
     var latestAmbientCue by mutableStateOf<AmbientCueItem?>(null)
+    // Locally deleted task ids (tombstones) so deleted tasks do not reappear on sync
+    private val deletedTaskIds = mutableSetOf<String>()
+
     var ambientEnabled by mutableStateOf(false)
     var ambientMode by mutableStateOf(AmbientMode.Passive)
     var ambientBucketCount by mutableIntStateOf(0)
@@ -972,6 +975,9 @@ class PietoUiState(
         if (!savedAmbient.isNullOrBlank()) {
             ambientMode = AmbientMode.parse(savedAmbient)
         }
+        val deletedPrefs = app.getSharedPreferences(AMBIENT_PREFS_NAME, Context.MODE_PRIVATE)
+        deletedTaskIds.clear()
+        deletedTaskIds.addAll(deletedPrefs.getStringSet(KEY_DELETED_TASK_IDS, emptySet()).orEmpty())
         PietoAmbientAudioService.updateCurrentMode(app, ambientMode)
         PietoNoticeListenerService.syncBinding(context, true)
     }
@@ -1404,7 +1410,11 @@ class PietoUiState(
         }
 
         activeTasks.clear()
-        activeTasks.addAll(boot.tasks.map { it.toUi(currentStrings) })
+        activeTasks.addAll(
+            boot.tasks
+                .filter { it.id !in deletedTaskIds }
+                .map { it.toUi(currentStrings) },
+        )
 
         scheduledTasks.clear()
         scheduledTasks.addAll(boot.schedules.map { it.toUi() })
@@ -1645,6 +1655,7 @@ class PietoUiState(
     }
 
     private fun upsertTask(task: ActiveTaskItem) {
+        if (task.id in deletedTaskIds) return
         val idx = activeTasks.indexOfFirst { it.id == task.id }
         if (idx >= 0) activeTasks[idx] = task else activeTasks.add(0, task)
         if (expandedTask?.id == task.id) expandedTask = task
@@ -2188,6 +2199,62 @@ class PietoUiState(
         }
     }
 
+    fun resumeTask(
+        taskId: String,
+        onSuccess: () -> Unit = {},
+        onFailure: () -> Unit = {},
+    ) {
+        when (engineState) {
+            EngineState.NeedsApiKey -> {
+                showToast(currentStrings.toastApiKeyRequired)
+                openApiKeySettings()
+                onFailure()
+                return
+            }
+            EngineState.Starting -> {
+                showToast(currentStrings.toastSendFailedEngineStarting)
+                onFailure()
+                return
+            }
+            EngineState.Offline -> {
+                showToast(currentStrings.toastTaskResumeFailed)
+                onFailure()
+                return
+            }
+            EngineState.Ready -> Unit
+        }
+        scope.launch(mainDispatcher) {
+            runCatching { api.resumeTask(taskId) }
+                .onSuccess { dto ->
+                    upsertTask(dto.toUi(currentStrings))
+                    showToast(currentStrings.toastTaskResumed)
+                    onSuccess()
+                }
+                .onFailure {
+                    if (it is CancellationException && it !is TimeoutCancellationException) throw it
+                    showToast(currentStrings.toastTaskResumeFailed)
+                    onFailure()
+                }
+        }
+    }
+
+    private fun persistDeletedTasks() {
+        val ctx = appContext ?: return
+        ctx.getSharedPreferences(AMBIENT_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_DELETED_TASK_IDS, deletedTaskIds.toSet())
+            .apply()
+    }
+
+    fun deleteTask(taskId: String) {
+        if (taskId.isBlank()) return
+        deletedTaskIds.add(taskId)
+        activeTasks.removeAll { it.id == taskId }
+        if (expandedTask?.id == taskId) expandedTask = null
+        persistDeletedTasks()
+        showToast(currentStrings.toastTaskDeleted)
+    }
+
     private fun upsertSchedule(item: ScheduledTaskItem) {
         val idx = scheduledTasks.indexOfFirst { it.id == item.id }
         if (idx >= 0) scheduledTasks[idx] = item else scheduledTasks.add(0, item)
@@ -2573,6 +2640,7 @@ class PietoUiState(
     companion object {
         private const val AMBIENT_PREFS_NAME = "pieto_ui_prefs"
         private const val KEY_AMBIENT_MODE = "ambient_mode"
+        private const val KEY_DELETED_TASK_IDS = "deleted_task_ids"
         private const val OLDER_HISTORY_PAGE_SIZE = 50
     }
 }

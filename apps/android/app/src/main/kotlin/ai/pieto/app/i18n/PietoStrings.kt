@@ -326,6 +326,10 @@ interface PietoStrings {
     val todoWorkerWaiting: String
     val todoReplyWorkerPlaceholder: String
     val todoStopTask: String
+    val todoMenuReply: String
+    val todoRetryTask: String
+    val todoResumeTask: String
+    val todoDeleteTask: String
     val taskStatusReady: String
     val taskStatusNeedsInput: String
     val taskStatusFailed: String
@@ -338,6 +342,9 @@ interface PietoStrings {
     val toastTaskReplyFailed: (String) -> String
     val toastTaskStopped: String
     val toastTaskStopFailed: String
+    val toastTaskDeleted: String
+    val toastTaskResumed: String
+    val toastTaskResumeFailed: String
     val toastTaskHandback: String
     // Phone Live Control Card
     val phoneControlTitle: String
@@ -968,6 +975,10 @@ interface PietoStrings {
             override val todoWorkerWaiting = "后台助手正在等你拍板："
             override val todoReplyWorkerPlaceholder = "直接回复后台助手（不打扰主聊天）"
             override val todoStopTask = "停止此任务"
+            override val todoMenuReply = "回复"
+            override val todoRetryTask = "重新执行"
+            override val todoResumeTask = "恢复任务"
+            override val todoDeleteTask = "删除任务"
             override val taskStatusReady = "待查看"
             override val taskStatusNeedsInput = "等你确认"
             override val taskStatusFailed = "失败"
@@ -980,6 +991,9 @@ interface PietoStrings {
             override val toastTaskReplyFailed: (String) -> String = { "回复任务失败：$it" }
             override val toastTaskStopped = "已停止任务"
             override val toastTaskStopFailed = "停止任务失败"
+            override val toastTaskDeleted = "已删除任务"
+            override val toastTaskResumed = "已恢复任务"
+            override val toastTaskResumeFailed = "恢复任务失败"
             override val phoneControlTitle = "手机操控"
             override val phoneStatusConfirm = "待确认"
             override val phoneStatusHandoff = "待接管"
@@ -1545,6 +1559,10 @@ interface PietoStrings {
             override val todoWorkerWaiting = "背景助手正在等你決定："
             override val todoReplyWorkerPlaceholder = "直接回覆背景助手（不打擾主聊天）"
             override val todoStopTask = "停止此任務"
+            override val todoMenuReply = "回覆"
+            override val todoRetryTask = "重新執行"
+            override val todoResumeTask = "恢復任務"
+            override val todoDeleteTask = "刪除任務"
             override val taskStatusReady = "待查看"
             override val taskStatusNeedsInput = "等你確認"
             override val taskStatusFailed = "失敗"
@@ -1557,6 +1575,9 @@ interface PietoStrings {
             override val toastTaskReplyFailed: (String) -> String = { "回覆任務失敗：$it" }
             override val toastTaskStopped = "已停止任務"
             override val toastTaskStopFailed = "停止任務失敗"
+            override val toastTaskDeleted = "已刪除任務"
+            override val toastTaskResumed = "已恢復任務"
+            override val toastTaskResumeFailed = "恢復任務失敗"
             override val phoneControlTitle = "手機操控"
             override val phoneStatusConfirm = "待確認"
             override val phoneStatusHandoff = "待接管"
@@ -2122,6 +2143,10 @@ interface PietoStrings {
             override val todoWorkerWaiting = "Background assistant needs your decision:"
             override val todoReplyWorkerPlaceholder = "Reply to background assistant…"
             override val todoStopTask = "Stop Task"
+            override val todoMenuReply = "Reply"
+            override val todoRetryTask = "Retry"
+            override val todoResumeTask = "Resume task"
+            override val todoDeleteTask = "Delete task"
             override val taskStatusReady = "Ready"
             override val taskStatusNeedsInput = "Needs Input"
             override val taskStatusFailed = "Failed"
@@ -2134,6 +2159,9 @@ interface PietoStrings {
             override val toastTaskReplyFailed: (String) -> String = { "Failed to reply: $it" }
             override val toastTaskStopped = "Task stopped"
             override val toastTaskStopFailed = "Failed to stop task"
+            override val toastTaskDeleted = "Task deleted"
+            override val toastTaskResumed = "Task resumed"
+            override val toastTaskResumeFailed = "Failed to resume task"
             override val phoneControlTitle = "Phone Control"
             override val phoneStatusConfirm = "Confirm"
             override val phoneStatusHandoff = "Takeover"

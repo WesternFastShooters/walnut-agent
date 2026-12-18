@@ -598,6 +598,12 @@ open class PietoApiClient(
         parseTask(res.getJSONObject("task"))
     }
 
+    open suspend fun resumeTask(taskId: String): ServerTaskDto = withContext(ioDispatcher) {
+        val encoded = URLEncoder.encode(taskId, "UTF-8")
+        val res = requestJson("POST", "/api/tasks/$encoded/resume", JSONObject())
+        parseTask(res.getJSONObject("task"))
+    }
+
     open suspend fun fetchSchedules(): List<ServerScheduleDto> = withContext(ioDispatcher) {
         val res = requestJson("GET", "/api/schedules")
         parseSchedules(res.optJSONArray("schedules"))

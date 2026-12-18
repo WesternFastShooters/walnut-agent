@@ -6,6 +6,8 @@ import ai.pieto.app.runtime.PietoRuntimeController
 import ai.pieto.app.settings.AmbientMode
 import ai.pieto.app.settings.PietoAmbientAudioService
 import ai.pieto.app.settings.PietoAppLinkStore
+import ai.pieto.app.ui.components.BubbleContextAction
+import ai.pieto.app.ui.components.BubbleContextMenuOverlay
 import ai.pieto.app.ui.components.IconKind
 import ai.pieto.app.ui.components.LowBalanceBanner
 import ai.pieto.app.ui.components.PietoIcon
@@ -1720,6 +1722,7 @@ private fun TodoBoardView(state: PietoUiState) {
     }
     val scheduled = state.visibleSchedules
     val stopped = state.visibleTasks.filter { it.rawStatus == "stopped" }
+    var todoMenu by remember { mutableStateOf<TodoMenuState?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -1771,6 +1774,9 @@ private fun TodoBoardView(state: PietoUiState) {
                         task = task,
                         channelName = state.channelNameOf(task.channelId),
                         onClick = { state.expandedTask = task },
+                        onLongPress = { offset ->
+                            todoMenu = TodoMenuState(task = task, touchOffset = offset)
+                        },
                     )
                 }
             }
@@ -1792,6 +1798,9 @@ private fun TodoBoardView(state: PietoUiState) {
                         task = task,
                         channelName = state.channelNameOf(task.channelId),
                         onClick = { state.expandedTask = task },
+                        onLongPress = { offset ->
+                            todoMenu = TodoMenuState(task = task, touchOffset = offset)
+                        },
                     )
                 }
             }
@@ -1812,6 +1821,9 @@ private fun TodoBoardView(state: PietoUiState) {
                     ScheduleTaskCard(
                         schedule = sched,
                         channelName = sched.channelName.ifBlank { state.channelNameOf(sched.channelId) },
+                        onLongPress = { offset ->
+                            todoMenu = TodoMenuState(schedule = sched, touchOffset = offset)
+                        },
                         onTogglePause = {
                             if (sched.status == "active") {
                                 state.pauseSchedule(sched.id)
@@ -1857,6 +1869,9 @@ private fun TodoBoardView(state: PietoUiState) {
                         task = task,
                         channelName = state.channelNameOf(task.channelId),
                         onClick = { state.expandedTask = task },
+                        onLongPress = { offset ->
+                            todoMenu = TodoMenuState(task = task, touchOffset = offset)
+                        },
                     )
                 }
             }
@@ -1912,14 +1927,149 @@ private fun TodoBoardView(state: PietoUiState) {
                 }
             }
         }
+
+        val activeMenu = todoMenu
+        if (activeMenu != null) {
+            val c = LocalPietoColors.current
+            val s = LocalPietoStrings.current
+            val dismiss = { todoMenu = null }
+            val actions = buildList {
+                val task = activeMenu.task
+                val schedule = activeMenu.schedule
+                if (task != null) {
+                    when (task.rawStatus) {
+                        "needs_input" -> add(
+                            BubbleContextAction(IconKind.Reply, s.todoMenuReply) {
+                                dismiss()
+                                state.expandedTask = task
+                            },
+                        )
+                        "failed" -> add(
+                            BubbleContextAction(IconKind.Refresh, s.todoRetryTask) {
+                                dismiss()
+                                state.retryFailedTask(task.id)
+                            },
+                        )
+                        "stopped" -> add(
+                            BubbleContextAction(IconKind.Refresh, s.todoResumeTask) {
+                                dismiss()
+                                state.resumeTask(task.id)
+                            },
+                        )
+                    }
+                    if (task.rawStatus != "stopped") {
+                        add(
+                            BubbleContextAction(IconKind.Close, s.todoStopTask) {
+                                dismiss()
+                                state.stopTask(task.id)
+                            },
+                        )
+                    }
+                    add(
+                        BubbleContextAction(
+                            icon = IconKind.Trash,
+                            label = s.todoDeleteTask,
+                            tint = c.danger,
+                            dividerBefore = true,
+                        ) {
+                            dismiss()
+                            state.deleteTask(task.id)
+                        },
+                    )
+                } else if (schedule != null) {
+                    if (schedule.status != "ended") {
+                        add(
+                            BubbleContextAction(IconKind.SendUp, s.scheduleRunNow) {
+                                dismiss()
+                                state.runScheduleNow(schedule.id)
+                            },
+                        )
+                        add(
+                            BubbleContextAction(
+                                icon = if (schedule.status == "active") IconKind.Close else IconKind.Refresh,
+                                label = if (schedule.status == "active") s.schedulePause else s.scheduleResume,
+                            ) {
+                                dismiss()
+                                if (schedule.status == "active") {
+                                    state.pauseSchedule(schedule.id)
+                                } else {
+                                    state.resumeSchedule(schedule.id)
+                                }
+                            },
+                        )
+                    }
+                    add(
+                        BubbleContextAction(
+                            icon = IconKind.Trash,
+                            label = s.scheduleDelete,
+                            tint = c.danger,
+                            dividerBefore = schedule.status != "ended",
+                        ) {
+                            dismiss()
+                            state.deleteSchedule(schedule.id)
+                        },
+                    )
+                }
+            }
+            BubbleContextMenuOverlay(
+                anchorBounds = null,
+                touchOffset = activeMenu.touchOffset,
+                alignEnd = false,
+                actions = actions,
+                onDismiss = dismiss,
+            )
+        }
     }
 }
 
+private data class TodoMenuState(
+    val task: ActiveTaskItem? = null,
+    val schedule: ScheduledTaskItem? = null,
+    val touchOffset: Offset? = null,
+)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.todoLongPressAnchor(
+    key: Any,
+    onClick: () -> Unit,
+    onLongPress: (Offset?) -> Unit,
+): Modifier {
+    val haptic = LocalHapticFeedback.current
+    var bounds by remember(key) { mutableStateOf<Rect?>(null) }
+    var lastTouchInRoot by remember(key) { mutableStateOf<Offset?>(null) }
+    return this
+        .onGloballyPositioned { bounds = it.boundsInRoot() }
+        .pointerInput(key) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                bounds?.topLeft?.let { lastTouchInRoot = it + down.position }
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    bounds?.topLeft?.let { lastTouchInRoot = it + change.position }
+                }
+            }
+        }
+        .combinedClickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onClick,
+            onLongClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onLongPress(lastTouchInRoot)
+            },
+        )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TodoTaskCard(
     task: ActiveTaskItem,
     channelName: String,
     onClick: () -> Unit,
+    onLongPress: (Offset?) -> Unit,
 ) {
     val c = LocalPietoColors.current
     val s = LocalPietoStrings.current
@@ -1936,7 +2086,11 @@ private fun TodoTaskCard(
             .clip(RoundedCornerShape(18.dp))
             .background(if (c.isDark) Color(0xFF14161A) else c.surfaceCard)
             .border(1.dp, if (c.isDark) Color(0xFF23262F) else c.hairlineStrong, RoundedCornerShape(18.dp))
-            .clickable { onClick() }
+            .todoLongPressAnchor(
+                key = task.id,
+                onClick = onClick,
+                onLongPress = onLongPress,
+            )
             .padding(horizontal = 15.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2323,10 +2477,12 @@ private fun TaskDetailOverlay(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ScheduleTaskCard(
     schedule: ScheduledTaskItem,
     channelName: String,
+    onLongPress: (Offset?) -> Unit,
     onTogglePause: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -2352,7 +2508,11 @@ private fun ScheduleTaskCard(
             .clip(RoundedCornerShape(18.dp))
             .background(cardBg)
             .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
-            .clickable { onClick() }
+            .todoLongPressAnchor(
+                key = schedule.id,
+                onClick = onClick,
+                onLongPress = onLongPress,
+            )
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
