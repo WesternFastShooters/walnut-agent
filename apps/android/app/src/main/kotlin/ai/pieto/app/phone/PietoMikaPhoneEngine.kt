@@ -50,8 +50,10 @@ import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
 import android.view.KeyEvent
 import android.view.WindowManager
 import kotlinx.coroutines.CoroutineScope
@@ -60,14 +62,19 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
@@ -112,7 +119,12 @@ class PietoMikaPhoneEngine(
         var latestOcr: List<VisibleTextLine> = emptyList(),
         val usedPackages: MutableSet<String> = mutableSetOf(),
         @Volatile var lastUsedAtMs: Long = System.currentTimeMillis(),
-    )
+    ) {
+        var watchJob: Job? = null
+        val moveLock = Any()
+        @Volatile var moveHandoffFuture: CompletableFuture<HandoffResult>? = null
+        @Volatile var moveAwayExhausted: Boolean = false
+    }
 
     private data class IndexedNode(
         val index: Int,
@@ -212,6 +224,9 @@ class PietoMikaPhoneEngine(
         sessions[taskId]?.lastUsedAtMs = System.currentTimeMillis()
         return try {
             runBlocking {
+                if (canonicalTool !in NON_DISPLAY_GUARD_TOOLS) {
+                    guardTargetOnAgentDisplay(taskId)?.let { return@runBlocking it }
+                }
                 when (canonicalTool) {
                     PhoneToolCatalog.APPS -> handleApps(args)
                     PhoneToolCatalog.NOTIFY -> handleNotify(args)
@@ -239,7 +254,10 @@ class PietoMikaPhoneEngine(
             ToolOutput("工具 $canonicalTool 执行失败：${t.message ?: t.javaClass.simpleName}", isError = true)
         } finally {
             counter.decrementAndGet()
-            sessions[taskId]?.lastUsedAtMs = System.currentTimeMillis()
+            sessions[taskId]?.let {
+                it.lastUsedAtMs = System.currentTimeMillis()
+                it.screen.agentActAt = SystemClock.uptimeMillis()
+            }
         }
     }
 
@@ -517,6 +535,7 @@ class PietoMikaPhoneEngine(
             )
             sessions[taskId] = sessionRef
             latestTaskId = taskId
+            startSessionWatch(sessionRef)
             return Result.success(sessionRef)
         }
     }
@@ -537,6 +556,11 @@ class PietoMikaPhoneEngine(
     private fun closeSession(session: TaskSession, reason: String) {
         Log.i(TAG, "Closing VirtualDisplay session task=${session.taskId} reason=$reason")
         runCatching { session.frameJob?.cancel() }
+        runCatching { session.watchJob?.cancel() }
+        synchronized(session.moveLock) {
+            session.moveHandoffFuture?.complete(HandoffResult.STOP)
+            session.moveHandoffFuture = null
+        }
         val display = session.lazyDisplay.current ?: return
         runCatching {
             val id = display.displayId
@@ -558,6 +582,186 @@ class PietoMikaPhoneEngine(
                 .also { list -> list.forEach { sessions.remove(it.taskId) } }
         }
         expired.forEach { closeSession(it, "idle_timeout") }
+    }
+
+    /**
+     * 应用被用户拿到主屏后，如果屏幕动作继续执行就会操作错应用或被系统把任务抢走。
+     * 与 Mika 一致：发现目标应用到了用户主屏 / 用户正在主屏用它时，任务停住并在 Todo 卡片上请用户退出该应用、
+     * 点「好了，继续」；用户确认后把应用任务挪回后台虚拟屏（任务已不在时重新在后台打开），再继续原来的动作。
+     */
+    private suspend fun guardTargetOnAgentDisplay(taskId: String): ToolOutput? {
+        val session = sessions[taskId] ?: return null
+        if (!isTargetAppOnMainScreen(session)) return null
+        if (session.moveAwayExhausted) {
+            return ToolOutput("应用「${appLabelOf(session)}」被移到了你的手机上，请先退出它后重新发起任务。", isError = true)
+        }
+        val future = ensureMoveAwayHandoff(session)
+        val result = try {
+            SerialWorker.runUserWait { future.get(MOVE_AWAY_HANDOFF_TIMEOUT_MS + 10_000L, TimeUnit.MILLISECONDS) }
+        } catch (_: TimeoutException) {
+            HandoffResult.TIMEOUT
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            HandoffResult.STOP
+        } catch (_: Exception) {
+            HandoffResult.STOP
+        }
+        return when (result) {
+            HandoffResult.CONTINUE -> null
+            HandoffResult.STOP -> ToolOutput("应用已不在后台执行环境，任务已停止。", isError = true)
+            HandoffResult.TIMEOUT -> ToolOutput("等待你把「${appLabelOf(session)}」交还超时（10 分钟），请重新发起任务。", isError = true)
+        }
+    }
+
+    private fun appLabelOf(session: TaskSession): String =
+        session.currentAppLabel?.takeIf { it.isNotBlank() }
+            ?: session.screen.target.value?.packageName
+            ?: "应用"
+
+    /** 目标应用此刻是否在用户主屏（任务被挪到主屏、或主屏上可见同一应用的窗口）。 */
+    private fun isTargetAppOnMainScreen(session: TaskSession): Boolean {
+        val target = session.screen.target.value ?: return false
+        val agentDisplayId = session.lazyDisplay.current?.displayId ?: return false
+        val shell = session.shell
+        if (target.taskId >= 0) {
+            val taskDisplay = runCatching { shell.displayOfTask(target.taskId) }.getOrDefault(-1)
+            if (taskDisplay >= 0 && taskDisplay != agentDisplayId) return true
+        }
+        val user = target.userId.takeIf { it >= 0 } ?: AndroidScreen.myUser
+        val visibleOnMain = runCatching { shell.visibleOnMainScreen(target.packageName, user) }.getOrDefault(false)
+        if (visibleOnMain) return true
+        val mainTask = runCatching { shell.findTaskForPackage(target.packageName, user, Display.DEFAULT_DISPLAY) }.getOrNull()
+        if (mainTask != null && mainTask.size >= 2 && mainTask[1] == Display.DEFAULT_DISPLAY) return true
+        return false
+    }
+
+    /** 取得当前任务的「应用被移到主屏」暂停；已有等待时共用同一个 future，避免重复弹接管卡片。 */
+    private fun ensureMoveAwayHandoff(session: TaskSession): CompletableFuture<HandoffResult> {
+        synchronized(session.moveLock) {
+            session.moveHandoffFuture?.let { return it }
+            val future = CompletableFuture<HandoffResult>()
+            session.moveHandoffFuture = future
+            scope.launch(Dispatchers.IO) {
+                var result = HandoffResult.STOP
+                var restoreFailed = false
+                try {
+                    while (isActive) {
+                        val label = appLabelOf(session)
+                        val reason = if (restoreFailed) {
+                            "还没能把「$label」收回后台。请先退出「$label」，再点「好了，继续」。"
+                        } else {
+                            "「$label」正在你的手机上打开。请先退出它，再点「好了，继续」，Pieto 会接着操作。"
+                        }
+                        val r = bubbleGate.handoff(
+                            reason = reason,
+                            timeoutMs = MOVE_AWAY_HANDOFF_TIMEOUT_MS,
+                            taskId = session.taskId,
+                        )
+                        if (r != HandoffResult.CONTINUE) {
+                            result = r
+                            break
+                        }
+                        restoreFailed = !restoreTargetToAgent(session)
+                        if (!restoreFailed) {
+                            result = HandoffResult.CONTINUE
+                            break
+                        }
+                        delay(300L)
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "move-away handoff failed task=${session.taskId}: ${t.message}")
+                    result = HandoffResult.STOP
+                } finally {
+                    if (result != HandoffResult.CONTINUE) session.moveAwayExhausted = true
+                    synchronized(session.moveLock) {
+                        if (session.moveHandoffFuture === future) session.moveHandoffFuture = null
+                    }
+                    future.complete(result)
+                }
+            }
+            return future
+        }
+    }
+
+    /** 把被用户拿到主屏的目标应用挪回后台虚拟屏；任务没了就重新打开。成功返回 true。 */
+    private suspend fun restoreTargetToAgent(session: TaskSession): Boolean = withContext(Dispatchers.IO) {
+        val target = session.screen.target.value ?: return@withContext true
+        val displayId = session.lazyDisplay.current?.displayId ?: return@withContext false
+        val shell = session.shell
+        if (target.taskId >= 0) {
+            val currentDisplay = runCatching { shell.displayOfTask(target.taskId) }.getOrDefault(-1)
+            if (currentDisplay == displayId) {
+                // 系统有时会在主屏另开一个同应用的任务：不留在主屏，挪回后台（接着用户那一页）。
+                val user = target.userId.takeIf { it >= 0 } ?: AndroidScreen.myUser
+                val mainTask = runCatching { shell.findTaskForPackage(target.packageName, user, Display.DEFAULT_DISPLAY) }.getOrNull()
+                val mainTaskId = mainTask?.takeIf { it.size >= 2 && it[1] == Display.DEFAULT_DISPLAY }?.get(0)
+                if (mainTaskId != null && mainTaskId != target.taskId) {
+                    if (!runCatching { shell.moveTask(mainTaskId, displayId) }.getOrDefault(false)) return@withContext false
+                    session.screen._target.value = target.copy(taskId = mainTaskId)
+                    runCatching { session.screen.awaitContent() }
+                }
+                return@withContext true
+            }
+            if (currentDisplay >= 0 && runCatching { shell.moveTask(target.taskId, displayId) }.getOrDefault(false)) {
+                runCatching { session.screen.awaitContent() }
+                return@withContext true
+            }
+            val after = runCatching { shell.displayOfTask(target.taskId) }.getOrDefault(-1)
+            if (after >= 0) return@withContext after == displayId
+        }
+        val found = runCatching { shell.findTaskForPackage(target.packageName, target.userId, displayId) }.getOrNull()
+        if (found != null && found.isNotEmpty()) {
+            val id = found[0]
+            val taskDisplay = found[1]
+            if (taskDisplay != displayId) {
+                if (taskDisplay != Display.DEFAULT_DISPLAY) return@withContext false
+                if (!runCatching { shell.moveTask(id, displayId) }.getOrDefault(false)) return@withContext false
+                runCatching { session.screen.awaitContent() }
+            }
+            session.screen._target.value = target.copy(taskId = id)
+            return@withContext true
+        }
+        val res = try {
+            if (target.userId >= 0 && target.userId != AndroidScreen.myUser) {
+                session.screen.openAppCopy(target.packageName, target.userId, cold = false)
+            } else {
+                session.screen.openApp(target.packageName, cold = false)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "restore target reopen failed task=${session.taskId} pkg=${target.packageName}: ${t.message}")
+            ActionResult.Failed("launch_failed")
+        }
+        res is ActionResult.Ok
+    }
+
+    /** 盯住每个后台会话：用户点通知/桌面图标误落到后台屏的 App 送回主屏；目标应用被用户挪到主屏时立刻在 Todo 卡片上暂停。 */
+    private fun startSessionWatch(session: TaskSession) {
+        session.watchJob?.cancel()
+        session.watchJob = scope.launch(Dispatchers.IO) {
+            launch {
+                runCatching {
+                    session.screen.foregroundApps().collect { t ->
+                        if (sessions[session.taskId] !== session) return@collect
+                        if (session.screen.openedByUser(t) && session.screen.sendToMain(t)) {
+                            Log.i(TAG, "user-opened ${t.packageName} moved back to main screen task=${session.taskId}")
+                        }
+                    }
+                }.onFailure {
+                    Log.w(TAG, "foreground watch failed task=${session.taskId}: ${it.message}")
+                }
+            }
+            while (isActive) {
+                if (sessions[session.taskId] !== session) break
+                if (!session.moveAwayExhausted &&
+                    session.screen.target.value != null &&
+                    session.lazyDisplay.current != null &&
+                    isTargetAppOnMainScreen(session)
+                ) {
+                    ensureMoveAwayHandoff(session)
+                }
+                delay(RESTORE_POLL_MS)
+            }
+        }
     }
 
     private fun computeViewport() = run {
@@ -953,6 +1157,16 @@ class PietoMikaPhoneEngine(
     companion object {
         private const val TAG = "PietoMikaEngine"
         private const val IDLE_SESSION_MS = 120_000L
+        private const val RESTORE_POLL_MS = 500L
+        private const val MOVE_AWAY_HANDOFF_TIMEOUT_MS = 600_000L
+
+        private val NON_DISPLAY_GUARD_TOOLS = setOf(
+            PhoneToolCatalog.APPS,
+            PhoneToolCatalog.NOTIFY,
+            PhoneToolCatalog.CLIPBOARD,
+            PhoneToolCatalog.CALENDAR_LIST,
+            PhoneToolCatalog.ANDROID_SHELL,
+        )
 
         private fun isDeviceUnattended(context: Context): Boolean = runCatching {
             val pm = context.getSystemService(PowerManager::class.java)

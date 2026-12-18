@@ -54,7 +54,7 @@ internal object SafetyRules {
 
 /**
  * Pieto's [UserGate] implementation bridging Phone Use safety checks directly into
- * Pieto's fixed embedded `PhoneLiveBubbleCard` plus high-priority background notifications.
+ * Pieto's Todo live screen entry plus high-priority background notifications.
  *
  * 安全边界：确认（[resolveConfirmation]）与接管恢复（[resolveHandoff]）**只能在 App 进程内**由用户界面直接调用。
  * HTTP 桥的 `/confirm`、`/resume` 已一律拒绝——桥 token 会注入 Node 运行时环境，被注入的 Agent 可能读到，

@@ -137,7 +137,7 @@ interface PietoStrings {
     val notifProgressSubtitle: String
     val toastNotifPermissionDenied: String
     val toastNotifSettingsUnavailable: String
-    // Quick Setup Onboarding (4 Steps)
+    // Quick Setup Onboarding (5 Steps)
     val onboardTitle: String
     val onboardSubtitle: String
     val onboardStep1Title: String
@@ -148,6 +148,26 @@ interface PietoStrings {
     val onboardStep3Desc: String
     val onboardStep4Title: String
     val onboardStep4Desc: String
+    val onboardStep5Title: String
+    val onboardStep5Desc: String
+    val onboardStep5Action: String
+    val onboardStep5Repair: String
+    val onboardPairPreparing: String
+    val onboardPairConfirm: String
+    val onboardPairWaiting: String
+    val onboardPairPairing: String
+    val onboardPairConnecting: String
+    val onboardPairManual: String
+    val onboardPairCodeHint: String
+    val onboardPairPortHint: String
+    val onboardPairSubmit: String
+    val onboardPairInvalid: String
+    val onboardPairFailA11y: String
+    val onboardPairFailOld: String
+    val onboardPairFailSettings: String
+    val onboardPairFailPairing: String
+    val onboardPairFailConnect: String
+    val onboardPairFailTimeout: String
     val onboardGoEnable: String
     val onboardEnabled: String
     val onboardAutoEffective: String
@@ -331,6 +351,8 @@ interface PietoStrings {
     val todoRetryTask: String
     val todoResumeTask: String
     val todoDeleteTask: String
+    val todoCollapse: String
+    val todoLiveScreen: String
     val taskStatusReady: String
     val taskStatusNeedsInput: String
     val taskStatusFailed: String
@@ -370,6 +392,7 @@ interface PietoStrings {
     val phoneDoneContinue: String
     val phoneLiveScreenTitle: String
     val phoneLiveScreenHeader: String
+    val phoneLiveScreenBack: String
     val phoneScreenLive: String
     val phoneScreenFrozen: String
     val phoneTapToZoom: String
@@ -787,7 +810,7 @@ interface PietoStrings {
             override val toastNotifPermissionDenied = "未授予通知权限，可在系统设置中开启"
             override val toastNotifSettingsUnavailable = "无法打开系统通知设置"
             override val onboardTitle = "快速启用"
-            override val onboardSubtitle = "开启以下 4 项即进入满血状态；原生基础能力安装即默认可用，任一项也可先跳过。"
+            override val onboardSubtitle = "开启以下 5 项即进入满血状态；原生基础能力安装即默认可用，任一项也可先跳过。"
             override val onboardStep1Title = "允许发送通知"
             override val onboardStep1Desc = "有重要提醒或需确认时，在系统通知栏通知你。"
             override val onboardStep2Title = "开启短信监听"
@@ -796,6 +819,26 @@ interface PietoStrings {
             override val onboardStep3Desc = "读取允许列表内的应用通知，验证码绝不记录。"
             override val onboardStep4Title = "开启跨应用操作"
             override val onboardStep4Desc = "允许后台操作其他应用；发消息与付款仍需你确认。"
+            override val onboardStep5Title = "开启后台手机操作（配对一次）"
+            override val onboardStep5Desc = "让你刷别的 App 时，Pieto 也能自己在后台操作手机。点下面按钮后，跟着提示点一下系统弹窗就行。配对一次就好，需要先连上一个 Wi-Fi（不用能上网）。"
+            override val onboardStep5Action = "开始配对"
+            override val onboardStep5Repair = "重新配对"
+            override val onboardPairPreparing = "正在打开设置…"
+            override val onboardPairConfirm = "请在系统弹窗上点确认"
+            override val onboardPairWaiting = "正在打开无线调试和配对窗口，请按提示点确认…"
+            override val onboardPairPairing = "已读到配对码，正在配对…"
+            override val onboardPairConnecting = "配对成功，正在启动后台手机操作…"
+            override val onboardPairManual = "没自动读到配对码。请打开系统设置里的「使用配对码配对设备」窗口，把上面的 6 位配对码和端口填在下面。"
+            override val onboardPairCodeHint = "6 位配对码"
+            override val onboardPairPortHint = "端口（IP 后面的数字）"
+            override val onboardPairSubmit = "确认配对"
+            override val onboardPairInvalid = "配对码或端口格式不对，请重新输入"
+            override val onboardPairFailA11y = "请先完成第 4 步「开启跨应用操作」"
+            override val onboardPairFailOld = "这台手机系统版本太旧，无法开启后台手机操作"
+            override val onboardPairFailSettings = "没能自动打开系统设置，请手动打开「无线调试」后再试"
+            override val onboardPairFailPairing = "配对没成功，请再试一次"
+            override val onboardPairFailConnect = "配对成功，但后台手机操作没启动起来，请再试一次"
+            override val onboardPairFailTimeout = "没读到配对码，请重新开始，或手动填配对码和端口"
             override val onboardGoEnable = "去开启"
             override val onboardEnabled = "已开启"
             override val onboardAutoEffective = "返回后自动生效"
@@ -981,6 +1024,8 @@ interface PietoStrings {
             override val todoRetryTask = "重新执行"
             override val todoResumeTask = "恢复任务"
             override val todoDeleteTask = "删除任务"
+            override val todoCollapse = "收起"
+            override val todoLiveScreen = "实时画面"
             override val taskStatusReady = "待查看"
             override val taskStatusNeedsInput = "等你确认"
             override val taskStatusFailed = "失败"
@@ -1025,6 +1070,7 @@ interface PietoStrings {
             override val phoneDoneContinue = "好了，继续"
             override val phoneLiveScreenTitle = "手机实时画面"
             override val phoneLiveScreenHeader = "实时手机画面"
+            override val phoneLiveScreenBack = "返回"
             override val phoneScreenLive = "实时"
             override val phoneScreenFrozen = "画面已定格"
             override val phoneTapToZoom = "点击放大"
@@ -1379,7 +1425,7 @@ interface PietoStrings {
             override val toastNotifPermissionDenied = "未授予通知權限，可在系統設定中開啟"
             override val toastNotifSettingsUnavailable = "無法開啟系統通知設定"
             override val onboardTitle = "快速啟用"
-            override val onboardSubtitle = "開啟以下 4 項即進入滿血狀態；原生基礎能力安裝即預設可用，任一項也可先跳過。"
+            override val onboardSubtitle = "開啟以下 5 項即進入滿血狀態；原生基礎能力安裝即預設可用，任一項也可先跳過。"
             override val onboardStep1Title = "允許傳送通知"
             override val onboardStep1Desc = "有重要提醒或需確認時，在系統通知欄通知你。"
             override val onboardStep2Title = "開啟簡訊監聽"
@@ -1388,6 +1434,26 @@ interface PietoStrings {
             override val onboardStep3Desc = "讀取允許清單內的應用通知，驗證碼絕不記錄。"
             override val onboardStep4Title = "開啟跨應用操作"
             override val onboardStep4Desc = "允許背景操作其他應用；傳訊息與付款仍需你確認。"
+            override val onboardStep5Title = "開啟背景手機操作（配對一次）"
+            override val onboardStep5Desc = "讓你在用其他 App 時，Pieto 也能自己在背景操作手機。點下面按鈕後，跟著提示點一下系統彈窗即可。配對一次就好，需要先連上一個 Wi-Fi（不用能上網）。"
+            override val onboardStep5Action = "開始配對"
+            override val onboardStep5Repair = "重新配對"
+            override val onboardPairPreparing = "正在開啟設定…"
+            override val onboardPairConfirm = "請在系統彈窗上點確認"
+            override val onboardPairWaiting = "正在開啟無線偵錯和配對視窗，請按提示點確認…"
+            override val onboardPairPairing = "已讀到配對碼，正在配對…"
+            override val onboardPairConnecting = "配對成功，正在啟動背景手機操作…"
+            override val onboardPairManual = "沒有自動讀到配對碼。請開啟系統設定裡的「使用配對碼配對裝置」視窗，把上面的 6 位配對碼和連接埠填在下面。"
+            override val onboardPairCodeHint = "6 位配對碼"
+            override val onboardPairPortHint = "連接埠（IP 後面的數字）"
+            override val onboardPairSubmit = "確認配對"
+            override val onboardPairInvalid = "配對碼或連接埠格式不對，請重新輸入"
+            override val onboardPairFailA11y = "請先完成第 4 步「開啟跨應用操作」"
+            override val onboardPairFailOld = "這台手機系統版本太舊，無法開啟背景手機操作"
+            override val onboardPairFailSettings = "沒能自動開啟系統設定，請手動開啟「無線偵錯」後再試"
+            override val onboardPairFailPairing = "配對沒成功，請再試一次"
+            override val onboardPairFailConnect = "配對成功，但背景手機操作沒啟動起來，請再試一次"
+            override val onboardPairFailTimeout = "沒讀到配對碼，請重新開始，或手動填配對碼和連接埠"
             override val onboardGoEnable = "去開啟"
             override val onboardEnabled = "已開啟"
             override val onboardAutoEffective = "返回後自動生效"
@@ -1573,6 +1639,8 @@ interface PietoStrings {
             override val todoRetryTask = "重新執行"
             override val todoResumeTask = "恢復任務"
             override val todoDeleteTask = "刪除任務"
+            override val todoCollapse = "收合"
+            override val todoLiveScreen = "即時畫面"
             override val taskStatusReady = "待查看"
             override val taskStatusNeedsInput = "等你確認"
             override val taskStatusFailed = "失敗"
@@ -1617,6 +1685,7 @@ interface PietoStrings {
             override val phoneDoneContinue = "好了，繼續"
             override val phoneLiveScreenTitle = "手機即時畫面"
             override val phoneLiveScreenHeader = "即時手機畫面"
+            override val phoneLiveScreenBack = "返回"
             override val phoneScreenLive = "即時"
             override val phoneScreenFrozen = "畫面已定格"
             override val phoneTapToZoom = "點擊放大"
@@ -1971,7 +2040,7 @@ interface PietoStrings {
             override val toastNotifPermissionDenied = "Notification permission denied; enable it in System Settings"
             override val toastNotifSettingsUnavailable = "Unable to open system notification settings"
             override val onboardTitle = "Quick Setup"
-            override val onboardSubtitle = "Enable these 4 items for full capabilities; native capabilities work out of the box, and any step can be skipped."
+            override val onboardSubtitle = "Enable these 5 items for full capabilities; native capabilities work out of the box, and any step can be skipped."
             override val onboardStep1Title = "Allow Notifications"
             override val onboardStep1Desc = "Alert you in the notification shade for important updates or approvals."
             override val onboardStep2Title = "Enable SMS Listening"
@@ -1980,6 +2049,26 @@ interface PietoStrings {
             override val onboardStep3Desc = "Read notifications from allowed apps; verification codes are never stored."
             override val onboardStep4Title = "Enable Cross-App Control"
             override val onboardStep4Desc = "Operate other apps in the background; messages and payments still need confirmation."
+            override val onboardStep5Title = "Enable Background Phone Control (pair once)"
+            override val onboardStep5Desc = "Lets Pieto operate your phone in the background while you use other apps. Tap the button below and confirm the system prompts. Pairing is needed once, and requires a Wi-Fi connection (internet not required)."
+            override val onboardStep5Action = "Start Pairing"
+            override val onboardStep5Repair = "Pair Again"
+            override val onboardPairPreparing = "Opening Settings…"
+            override val onboardPairConfirm = "Tap Confirm on the system prompt"
+            override val onboardPairWaiting = "Opening Wireless debugging and the pairing window; confirm the prompts…"
+            override val onboardPairPairing = "Pairing code found, pairing…"
+            override val onboardPairConnecting = "Paired. Starting background phone control…"
+            override val onboardPairManual = "Could not read the pairing code automatically. Open \"Pair device with pairing code\" in Settings and enter the 6-digit code and port below."
+            override val onboardPairCodeHint = "6-digit pairing code"
+            override val onboardPairPortHint = "Port (digits after the IP)"
+            override val onboardPairSubmit = "Pair"
+            override val onboardPairInvalid = "Invalid pairing code or port"
+            override val onboardPairFailA11y = "Complete step 4 first: Enable Cross-App Control"
+            override val onboardPairFailOld = "This Android version is too old for background phone control"
+            override val onboardPairFailSettings = "Could not open Settings automatically; open Wireless debugging manually and try again"
+            override val onboardPairFailPairing = "Pairing failed. Please try again."
+            override val onboardPairFailConnect = "Paired, but background phone control did not start. Please try again."
+            override val onboardPairFailTimeout = "No pairing code was read. Try again, or enter the code and port manually"
             override val onboardGoEnable = "Enable"
             override val onboardEnabled = "Enabled"
             override val onboardAutoEffective = "Auto-updates when you return"
@@ -2165,6 +2254,8 @@ interface PietoStrings {
             override val todoRetryTask = "Retry"
             override val todoResumeTask = "Resume task"
             override val todoDeleteTask = "Delete task"
+            override val todoCollapse = "Collapse"
+            override val todoLiveScreen = "Live Screen"
             override val taskStatusReady = "Ready"
             override val taskStatusNeedsInput = "Needs Input"
             override val taskStatusFailed = "Failed"
@@ -2209,6 +2300,7 @@ interface PietoStrings {
             override val phoneDoneContinue = "Done, Resume"
             override val phoneLiveScreenTitle = "Live Phone Screen"
             override val phoneLiveScreenHeader = "Live Screen"
+            override val phoneLiveScreenBack = "Back"
             override val phoneScreenLive = "LIVE"
             override val phoneScreenFrozen = "Frozen"
             override val phoneTapToZoom = "Tap to zoom"

@@ -876,6 +876,7 @@ class PietoUiState(
     }
     var expandedSummary by mutableStateOf<LivingSummaryItem?>(null)
     var expandedTask by mutableStateOf<ActiveTaskItem?>(null)
+    var livePhoneTaskId by mutableStateOf<String?>(null)
     var expandedSchedule by mutableStateOf<ScheduledTaskItem?>(null)
     var highlightedMsgId by mutableStateOf<Long?>(null)
     var scrollToMsgId by mutableStateOf<Long?>(null)
@@ -1666,6 +1667,10 @@ class PietoUiState(
 
     fun selectHomeTab(tab: HomeTab) {
         activeHomeTab = tab
+        if (tab != HomeTab.Todo) {
+            expandedTask = null
+            livePhoneTaskId = null
+        }
         if (engineState != EngineState.Ready) return
         when (tab) {
             HomeTab.Todo -> {
@@ -2584,6 +2589,7 @@ class PietoUiState(
         deletedTaskIds.add(taskId)
         activeTasks.removeAll { it.id == taskId }
         if (expandedTask?.id == taskId) expandedTask = null
+        if (livePhoneTaskId == taskId) livePhoneTaskId = null
         persistDeletedTasks()
         showToast(currentStrings.toastTaskDeleted)
     }

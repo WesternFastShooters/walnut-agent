@@ -2,6 +2,7 @@ package ai.pieto.app.phone.shell
 
 import android.content.Context
 import android.content.pm.PackageManager
+import ai.pieto.app.phone.setup.PietoPhoneSetupManager
 import android.os.Build
 import rikka.shizuku.Shizuku
 
@@ -77,6 +78,7 @@ class AndroidShellController(private val context: Context) {
         hub.writeUsbScript()
         if (hub.isConnected()) return linkedMapOf("ok" to true, "reason" to "后台助手已连接")
         if (hub.tryBindShizuku()) return linkedMapOf("ok" to true, "reason" to "手机操作助手已连接")
+        PietoPhoneSetupManager.ensureHelper(app)
         return linkedMapOf(
             "ok" to false,
             "reason" to "手机操作助手需要用户按提示完成授权",
@@ -87,6 +89,7 @@ class AndroidShellController(private val context: Context) {
         hub.writeUsbScript()
         if (hub.isConnected()) return linkedMapOf("ok" to true, "reason" to "后台助手已连接")
         if (hub.tryBindShizuku()) return linkedMapOf("ok" to true, "reason" to "手机操作助手已连接")
+        PietoPhoneSetupManager.ensureHelper(app)
         return linkedMapOf(
             "ok" to false,
             "reason" to "手机操作助手还没准备好，需要用户按提示完成授权",

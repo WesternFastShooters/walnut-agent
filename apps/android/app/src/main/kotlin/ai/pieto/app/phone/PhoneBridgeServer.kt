@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - 直接将 `/tool` 路由到移植自 Mika Agent 的 [PietoMikaPhoneEngine]（独立 VirtualDisplay、
  *   [Ai/AndroidScreen]、ML Kit OCR、开屏广告跳过与不可逆操作安全检查）；
  * - 通过 [PietoBubbleGate] + [PietoPreviewTap] 将确认卡、人工接管、实时状态与虚拟屏画面
- *   无缝桥接到 Pieto 气泡内嵌 `PhoneLiveBubbleCard`，绝不绘制悬浮球/胶囊；
+ *   无缝桥接到 Pieto 待办任务的全屏实时画面，绝不绘制悬浮球/胶囊；
  * - 保留 `/health`、`/state`、`/frame`、`/tool`、`/stop` HTTP 契约；`/confirm`、`/resume` 路由保留但一律 403：
  *   桥 token 会注入 Node 运行时环境，确认/恢复只能由 App 进程内的用户界面直接调用 [PietoBubbleGate]。
  */

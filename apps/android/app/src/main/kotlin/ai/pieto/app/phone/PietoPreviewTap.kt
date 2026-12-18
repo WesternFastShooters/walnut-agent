@@ -15,7 +15,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Lightweight live preview frame store feeding Pieto's embedded `PhoneLiveBubbleCard` via
+ * Lightweight live preview frame store feeding Pieto's full-screen `PhoneLiveScreen` via
  * in-process [liveFrames] StateFlow (Mika-style zero-latency) and `PhoneBridgeServer` (`GET /frame`).
  *
  * Protected / password / FLAG_SECURE pages are always replaced by a dark redacted placeholder

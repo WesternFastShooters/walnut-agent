@@ -209,6 +209,7 @@ fun PietoApp(
     BackHandler(
         enabled = state.showUsageSheet ||
             state.expandedSummary != null ||
+            state.livePhoneTaskId != null ||
             state.expandedTask != null ||
             state.selectTextMsg != null ||
             state.contextMenuMsg != null ||
@@ -220,6 +221,7 @@ fun PietoApp(
         when {
             state.showUsageSheet -> state.showUsageSheet = false
             state.expandedSummary != null -> state.expandedSummary = null
+            state.livePhoneTaskId != null -> state.livePhoneTaskId = null
             state.expandedTask != null -> state.expandedTask = null
             state.selectTextMsg != null -> state.selectTextMsg = null
             state.contextMenuMsg != null -> state.dismissContextMenu()

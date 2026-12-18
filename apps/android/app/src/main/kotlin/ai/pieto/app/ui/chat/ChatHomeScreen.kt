@@ -22,6 +22,7 @@ import ai.pieto.app.ui.model.EngineState
 import ai.pieto.app.ui.model.HomeTab
 import ai.pieto.app.ui.model.MessageSegment
 import ai.pieto.app.ui.model.PendingApprovalItem
+import ai.pieto.app.ui.model.PhoneLiveCardState
 import ai.pieto.app.ui.model.PietoUiState
 import ai.pieto.app.ui.model.QuoteRef
 import ai.pieto.app.ui.model.ScheduledTaskItem
@@ -487,7 +488,6 @@ fun ChatHomeScreen(
         state.contextMenuMsg == null &&
         !state.showUsageSheet &&
         state.expandedSummary == null &&
-        state.expandedTask == null &&
         !isVoiceHoldPressed
 
     val canSwipeOpenDrawerState = androidx.compose.runtime.rememberUpdatedState(canSwipeOpenDrawer)
@@ -1065,7 +1065,11 @@ fun ChatHomeScreen(
                                     onFailure = onFailure,
                                 )
                             },
-                            onOpenDetail = { task -> state.expandedTask = task },
+                            onOpenDetail = { task ->
+                                dismissKeyboard()
+                                state.selectHomeTab(HomeTab.Todo)
+                                state.expandedTask = task
+                            },
                         )
                     }
                 }
@@ -1416,37 +1420,6 @@ fun ChatHomeScreen(
             )
         }
 
-        // Direct Human-to-Worker Todo Task Detail & Reply Sheet
-        val taskDetail = state.expandedTask
-        if (taskDetail != null) {
-            TaskDetailOverlay(
-                task = taskDetail,
-                channelName = state.channelNameOf(taskDetail.channelId),
-                onReply = { reply, onSuccess, onFailure ->
-                    state.replyToTask(
-                        taskId = taskDetail.id,
-                        replyText = reply,
-                        onSuccess = {
-                            onSuccess()
-                            state.expandedTask = null
-                        },
-                        onFailure = onFailure,
-                    )
-                },
-                onStop = { onSuccess, onFailure ->
-                    state.stopTask(
-                        taskId = taskDetail.id,
-                        onSuccess = {
-                            onSuccess()
-                            state.expandedTask = null
-                        },
-                        onFailure = onFailure,
-                    )
-                },
-                onDismiss = { state.expandedTask = null },
-            )
-        }
-
         // Scheduled Reminder / Routine Detail & Control Sheet
         val scheduleDetail = state.expandedSchedule
         if (scheduleDetail != null) {
@@ -1474,6 +1447,18 @@ fun ChatHomeScreen(
                     )
                 },
                 onDismiss = { state.expandedSchedule = null },
+            )
+        }
+
+        // 全屏手机实时画面：从待办任务的「实时画面」打开，返回时回到待办列表
+        val liveTaskId = state.livePhoneTaskId
+        if (liveTaskId != null) {
+            PhoneLiveScreen(
+                taskId = liveTaskId,
+                liveState = state.phoneLiveStates[liveTaskId],
+                api = state.api,
+                onBack = { state.livePhoneTaskId = null },
+                modifier = Modifier.zIndex(20f),
             )
         }
     }
@@ -1874,9 +1859,12 @@ private fun TodoBoardView(state: PietoUiState) {
                 }
                 items(attention, key = { it.id }) { task ->
                     TodoTaskCard(
+                        state = state,
                         task = task,
-                        channelName = state.channelNameOf(task.channelId),
-                        onClick = { state.expandedTask = task },
+                        expanded = state.expandedTask?.id == task.id,
+                        onToggleExpand = {
+                            state.expandedTask = if (state.expandedTask?.id == task.id) null else task
+                        },
                         onLongPress = { offset ->
                             todoMenu = TodoMenuState(task = task, touchOffset = offset)
                         },
@@ -1898,9 +1886,12 @@ private fun TodoBoardView(state: PietoUiState) {
                 }
                 items(running, key = { it.id }) { task ->
                     TodoTaskCard(
+                        state = state,
                         task = task,
-                        channelName = state.channelNameOf(task.channelId),
-                        onClick = { state.expandedTask = task },
+                        expanded = state.expandedTask?.id == task.id,
+                        onToggleExpand = {
+                            state.expandedTask = if (state.expandedTask?.id == task.id) null else task
+                        },
                         onLongPress = { offset ->
                             todoMenu = TodoMenuState(task = task, touchOffset = offset)
                         },
@@ -1969,9 +1960,12 @@ private fun TodoBoardView(state: PietoUiState) {
                 }
                 items(stopped, key = { it.id }) { task ->
                     TodoTaskCard(
+                        state = state,
                         task = task,
-                        channelName = state.channelNameOf(task.channelId),
-                        onClick = { state.expandedTask = task },
+                        expanded = state.expandedTask?.id == task.id,
+                        onToggleExpand = {
+                            state.expandedTask = if (state.expandedTask?.id == task.id) null else task
+                        },
                         onLongPress = { offset ->
                             todoMenu = TodoMenuState(task = task, touchOffset = offset)
                         },
@@ -2168,418 +2162,551 @@ private fun Modifier.todoLongPressAnchor(
         )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun TodoTaskCard(
+    state: PietoUiState,
     task: ActiveTaskItem,
-    channelName: String,
-    onClick: () -> Unit,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onLongPress: (Offset?) -> Unit,
 ) {
     val c = LocalPietoColors.current
     val s = LocalPietoStrings.current
+    val phoneState = state.phoneLiveStates[task.id]
+    val isPhoneTask = task.cardType == "phone_live" ||
+        (phoneState != null && phoneState.status != "idle")
     val toneColor = when (task.tone) {
         TaskTone.Amber -> c.amber
         TaskTone.Emerald -> c.emerald
         TaskTone.Blue -> c.accent.light
         TaskTone.Rose -> c.redDot
     }
-    Row(
+
+    LaunchedEffect(task.id, expanded, isPhoneTask) {
+        if (expanded && isPhoneTask) state.refreshPhoneState(task.id)
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (task.done) 0.55f else 1f)
             .clip(RoundedCornerShape(18.dp))
             .background(if (c.isDark) Color(0xFF14161A) else c.surfaceCard)
-            .border(1.dp, if (c.isDark) Color(0xFF23262F) else c.hairlineStrong, RoundedCornerShape(18.dp))
-            .todoLongPressAnchor(
-                key = task.id,
-                onClick = onClick,
-                onLongPress = onLongPress,
-            )
-            .padding(horizontal = 15.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .border(1.dp, if (c.isDark) Color(0xFF23262F) else c.hairlineStrong, RoundedCornerShape(18.dp)),
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(20.dp)
-                .clip(CircleShape)
-                .border(2.dp, toneColor, CircleShape),
-        )
-
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = task.title,
-                    color = c.textPrimary,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    textDecoration = if (task.done) TextDecoration.LineThrough else TextDecoration.None,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                .fillMaxWidth()
+                .todoLongPressAnchor(
+                    key = task.id,
+                    onClick = onToggleExpand,
+                    onLongPress = onLongPress,
                 )
-                Spacer(Modifier.width(8.dp))
-                Text(task.updatedLabel, color = c.textMuted, fontSize = 11.sp)
-            }
+                .padding(horizontal = 15.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .border(2.dp, toneColor, CircleShape),
+            )
 
-            val checklistSummary = remember(task.checklist, task.latestReport) {
-                if (task.checklist.isEmpty()) {
-                    null
-                } else {
-                    val doneCount = task.checklist.count { it.isDone }
-                    val total = task.checklist.size
-                    val activeStep = task.checklist.firstOrNull { it.isInProgress }
-                        ?: task.checklist.firstOrNull { !it.isDone }
-                    when {
-                        activeStep != null -> "$doneCount/$total · ${activeStep.content}"
-                        task.latestReport.isNotBlank() -> "$doneCount/$total · ${task.latestReport}"
-                        else -> "$doneCount/$total"
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = task.title,
+                        color = c.textPrimary,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        textDecoration = if (task.done) TextDecoration.LineThrough else TextDecoration.None,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(task.updatedLabel, color = c.textMuted, fontSize = 11.sp)
+                }
+
+                val checklistSummary = remember(task.checklist, task.latestReport) {
+                    if (task.checklist.isEmpty()) {
+                        null
+                    } else {
+                        val doneCount = task.checklist.count { it.isDone }
+                        val total = task.checklist.size
+                        val activeStep = task.checklist.firstOrNull { it.isInProgress }
+                            ?: task.checklist.firstOrNull { !it.isDone }
+                        when {
+                            activeStep != null -> "$doneCount/$total · ${activeStep.content}"
+                            task.latestReport.isNotBlank() -> "$doneCount/$total · ${task.latestReport}"
+                            else -> "$doneCount/$total"
+                        }
                     }
                 }
+                val detailLine = task.questionText
+                    ?: checklistSummary
+                    ?: task.latestReport.ifBlank { s.todoFromChannelHint(state.channelNameOf(task.channelId)) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = s.taskStatusLabel(task.rawStatus),
+                        color = toneColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text("·", color = c.textMuted, fontSize = 12.sp)
+                    Text(
+                        text = detailLine,
+                        color = c.textSecondary,
+                        fontSize = 12.sp,
+                        maxLines = if (expanded) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            val detailLine = task.questionText
-                ?: checklistSummary
-                ?: task.latestReport.ifBlank { s.todoFromChannelHint(channelName) }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Text(
-                    text = s.taskStatusLabel(task.rawStatus),
-                    color = toneColor,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text("·", color = c.textMuted, fontSize = 12.sp)
-                Text(
-                    text = detailLine,
-                    color = c.textSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(200)) + fadeOut(tween(140)),
+        ) {
+            TodoTaskExpandedContent(
+                state = state,
+                task = task,
+                toneColor = toneColor,
+                isPhoneTask = isPhoneTask,
+                phoneState = phoneState,
+                onCollapse = { state.expandedTask = null },
+                onOpenLive = {
+                    state.refreshPhoneState(task.id)
+                    state.livePhoneTaskId = task.id
+                },
+            )
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TaskDetailOverlay(
+private fun TodoTaskExpandedContent(
+    state: PietoUiState,
     task: ActiveTaskItem,
-    channelName: String,
-    onReply: (String, onSuccess: () -> Unit, onFailure: () -> Unit) -> Unit,
-    onStop: (onSuccess: () -> Unit, onFailure: () -> Unit) -> Unit,
-    onDismiss: () -> Unit,
+    toneColor: Color,
+    isPhoneTask: Boolean,
+    phoneState: PhoneLiveCardState?,
+    onCollapse: () -> Unit,
+    onOpenLive: () -> Unit,
 ) {
     val c = LocalPietoColors.current
     val s = LocalPietoStrings.current
+    val context = LocalContext.current
     var replyText by remember(task.id) { mutableStateOf("") }
     var submitting by remember(task.id) { mutableStateOf(false) }
 
     fun submitReply(text: String) {
         if (submitting || text.isBlank()) return
         submitting = true
-        onReply(
-            text,
-            { submitting = false },
-            { submitting = false },
+        state.replyToTask(
+            taskId = task.id,
+            replyText = text,
+            onSuccess = {
+                submitting = false
+                replyText = ""
+            },
+            onFailure = { submitting = false },
         )
     }
 
     fun submitStop() {
         if (submitting) return
         submitting = true
-        onStop(
-            { submitting = false },
-            { submitting = false },
+        state.stopTask(
+            taskId = task.id,
+            onSuccess = { submitting = false },
+            onFailure = { submitting = false },
         )
     }
-    val toneColor = when (task.tone) {
-        TaskTone.Amber -> c.amber
-        TaskTone.Emerald -> c.emerald
-        TaskTone.Blue -> c.accent.light
-        TaskTone.Rose -> c.redDot
-    }
 
-    Box(
+    val innerBg = if (c.isDark) Color(0xFF101216) else c.surfaceInner
+    val inputBorder = if (c.isDark) Color(0xFF2A2E38) else c.hairlineStrong
+
+    Column(
         modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f))
-            .statusBarsPadding()
-            .imePadding()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            )
-            .padding(16.dp),
-        contentAlignment = Alignment.BottomCenter,
+            .fillMaxWidth()
+            .padding(start = 15.dp, end = 15.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        val sheetBg = if (c.isDark) Color(0xFF15171C) else c.surfaceCard
-        val sheetBorder = if (c.isDark) Color(0xFF262A34) else c.hairlineStrong
-        val innerBg = if (c.isDark) Color(0xFF101216) else c.surfaceInner
-        val inputBorder = if (c.isDark) Color(0xFF2A2E38) else c.hairlineStrong
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .clip(RoundedCornerShape(24.dp))
-                .background(sheetBg)
-                .border(1.dp, sheetBorder, RoundedCornerShape(24.dp))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
+                .height(1.dp)
+                .background(if (c.isDark) Color(0xFF23262F) else c.hairlineStrong),
+        )
+
+        if (task.checklist.isNotEmpty()) {
+            val doneCount = task.checklist.count { it.isDone }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(innerBg)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(task.title, color = c.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(s.taskStatusLabel(task.rawStatus), color = toneColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        Text("· $channelName · ${task.updatedLabel}", color = c.textMuted, fontSize = 12.sp)
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(if (c.isDark) Color(0xFF20232B) else c.surfaceElevated)
-                        .clickable { onDismiss() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PietoIcon(IconKind.Close, tint = c.textSecondary, size = 12.dp)
-                }
-            }
-
-            val hasBodyContent = task.checklist.isNotEmpty() ||
-                task.latestReport.isNotBlank() ||
-                !task.questionText.isNullOrBlank()
-            if (hasBodyContent) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (task.checklist.isNotEmpty()) {
-                        val doneCount = task.checklist.count { it.isDone }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(innerBg)
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "$doneCount / ${task.checklist.size}",
-                                color = c.textMuted,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            task.checklist.forEach { step ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Text(
+                    text = "$doneCount / ${task.checklist.size}",
+                    color = c.textMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                task.checklist.forEach { step ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        when {
+                            step.isDone -> {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(c.emerald.copy(alpha = 0.2f)),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    when {
-                                        step.isDone -> {
-                                            Box(
-                                                modifier = Modifier
-                                                    .padding(top = 2.dp)
-                                                    .size(14.dp)
-                                                    .clip(CircleShape)
-                                                    .background(c.emerald.copy(alpha = 0.2f)),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                PietoIcon(IconKind.Check, tint = c.emerald, size = 9.dp, strokeWidth = 2.dp)
-                                            }
-                                        }
-                                        step.isInProgress -> {
-                                            Box(
-                                                modifier = Modifier
-                                                    .padding(top = 4.dp, start = 2.dp, end = 2.dp)
-                                                    .size(10.dp)
-                                                    .clip(CircleShape)
-                                                    .background(c.accent.light),
-                                            )
-                                        }
-                                        else -> {
-                                            Box(
-                                                modifier = Modifier
-                                                    .padding(top = 4.dp, start = 2.dp, end = 2.dp)
-                                                    .size(10.dp)
-                                                    .clip(CircleShape)
-                                                    .border(1.5.dp, c.textMuted.copy(alpha = 0.55f), CircleShape),
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = step.content,
-                                        color = when {
-                                            step.isDone -> c.textMuted
-                                            step.isInProgress -> c.textPrimary
-                                            else -> c.textSecondary
-                                        },
-                                        fontSize = 13.sp,
-                                        lineHeight = 18.sp,
-                                        fontWeight = if (step.isInProgress) FontWeight.Medium else FontWeight.Normal,
-                                        textDecoration = if (step.isDone) TextDecoration.LineThrough else TextDecoration.None,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                    PietoIcon(IconKind.Check, tint = c.emerald, size = 9.dp, strokeWidth = 2.dp)
                                 }
                             }
-                        }
-                    }
-
-                    if (task.latestReport.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(innerBg)
-                                .padding(12.dp),
-                        ) {
-                            MarkdownBubbleText(
-                                markdown = task.latestReport,
-                                textColor = c.textBubble,
-                            )
-                        }
-                    }
-
-                    if (!task.questionText.isNullOrBlank()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (c.isDark) Color(0xFF221C14) else c.amberTint)
-                                .border(1.dp, c.amber.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(s.todoWorkerWaiting, color = c.amber, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                            Text(task.questionText, color = c.textPrimary, fontSize = 13.5.sp, lineHeight = 19.sp)
-                            if (task.questionOptions.isNotEmpty()) {
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    task.questionOptions.forEach { opt ->
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(16.dp))
-                                                .alpha(if (submitting) 0.5f else 1f)
-                                                .background(c.accent.primary)
-                                                .clickable(enabled = !submitting) { submitReply(opt) }
-                                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                                        ) {
-                                            Text(
-                                                text = opt,
-                                                color = Color.White,
-                                                fontSize = 12.sp,
-                                                lineHeight = 16.sp,
-                                                fontWeight = FontWeight.Medium,
-                                            )
-                                        }
-                                    }
-                                }
+                            step.isInProgress -> {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 4.dp, start = 2.dp, end = 2.dp)
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(c.accent.light),
+                                )
+                            }
+                            else -> {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 4.dp, start = 2.dp, end = 2.dp)
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .border(1.5.dp, c.textMuted.copy(alpha = 0.55f), CircleShape),
+                                )
                             }
                         }
+                        Text(
+                            text = step.content,
+                            color = when {
+                                step.isDone -> c.textMuted
+                                step.isInProgress -> c.textPrimary
+                                else -> c.textSecondary
+                            },
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = if (step.isInProgress) FontWeight.Medium else FontWeight.Normal,
+                            textDecoration = if (step.isDone) TextDecoration.LineThrough else TextDecoration.None,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
-                }
-            }
-
-            if (task.rawStatus != "stopped") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(innerBg)
-                        .border(1.dp, inputBorder, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PietoTextField(
-                        value = replyText,
-                        onValueChange = { replyText = it },
-                        placeholder = s.todoReplyWorkerPlaceholder,
-                        fontSize = 13.5.sp,
-                        lineHeight = 18.sp,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { submitReply(replyText) }),
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (replyText.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .alpha(if (submitting) 0.5f else 1f)
-                                .background(c.accent.primary)
-                                .clickable(enabled = !submitting) { submitReply(replyText) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            PietoIcon(IconKind.SendUp, tint = Color.White, size = 13.dp, strokeWidth = 2.2.dp)
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (task.rawStatus == "failed") {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .alpha(if (submitting) 0.5f else 1f)
-                                .background(c.accent.primary)
-                                .clickable(enabled = !submitting) {
-                                    submitReply("请重新尝试执行该任务。")
-                                }
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = "重新执行",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                    }
-                    Text(
-                        text = s.todoStopTask,
-                        color = c.danger,
-                        fontSize = 12.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .alpha(if (submitting) 0.5f else 1f)
-                            .clickable(enabled = !submitting) { submitStop() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
                 }
             }
         }
+
+        if (task.latestReport.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(innerBg)
+                    .padding(12.dp),
+            ) {
+                MarkdownBubbleText(
+                    markdown = task.latestReport,
+                    textColor = c.textBubble,
+                )
+            }
+        }
+
+        if (!task.questionText.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (c.isDark) Color(0xFF221C14) else c.amberTint)
+                    .border(1.dp, c.amber.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(s.todoWorkerWaiting, color = c.amber, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                Text(task.questionText, color = c.textPrimary, fontSize = 13.5.sp, lineHeight = 19.sp)
+                if (task.questionOptions.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        task.questionOptions.forEach { opt ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .alpha(if (submitting) 0.5f else 1f)
+                                    .background(c.accent.primary)
+                                    .clickable(enabled = !submitting) { submitReply(opt) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = opt,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val pendingPrompt = phoneState?.pendingPrompt
+        val handoffReason = phoneState?.handoffReason
+        if (pendingPrompt != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF281F12))
+                    .border(1.dp, c.amber.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val summary = buildString {
+                    if (pendingPrompt.appName.isNotBlank()) append("[${pendingPrompt.appName}] ")
+                    append(pendingPrompt.reason.ifBlank { s.phoneSensitiveConfirmTitle })
+                    if (pendingPrompt.target.isNotBlank() && !pendingPrompt.reason.contains(pendingPrompt.target)) {
+                        append(": ${pendingPrompt.target}")
+                    }
+                }
+                Text(
+                    text = summary,
+                    color = Color(0xFFFFEAC4),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.amber)
+                            .clickable { state.confirmPhonePrompt(task.id, pendingPrompt.promptId, true) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = s.phoneAllowOnce,
+                            color = Color(0xFF1A1205),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF2C2620))
+                            .border(0.8.dp, Color(0xFF4D4236), RoundedCornerShape(10.dp))
+                            .clickable { state.confirmPhonePrompt(task.id, pendingPrompt.promptId, false) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = s.deny,
+                            color = Color(0xFFE5DFD5),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        } else if (!handoffReason.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF281F12))
+                    .border(1.dp, c.amber.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = s.phoneHandoffNeeded(handoffReason),
+                    color = Color(0xFFFFEAC4),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF2F281E))
+                            .border(0.8.dp, c.amber.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                val pkg = phoneState.packageName
+                                if (pkg.isNotBlank()) {
+                                    runCatching {
+                                        val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+                                        if (launch != null) {
+                                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            context.startActivity(launch)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = s.phoneIWillHandle,
+                            color = c.amber,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.emerald)
+                            .clickable { state.resumePhoneHandoff(task.id) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = s.phoneDoneContinue,
+                            color = Color(0xFF062117),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (task.rawStatus != "stopped") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(innerBg)
+                    .border(1.dp, inputBorder, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PietoTextField(
+                    value = replyText,
+                    onValueChange = { replyText = it },
+                    placeholder = s.todoReplyWorkerPlaceholder,
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitReply(replyText) }),
+                    modifier = Modifier.weight(1f),
+                )
+                if (replyText.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .alpha(if (submitting) 0.5f else 1f)
+                            .background(c.accent.primary)
+                            .clickable(enabled = !submitting) { submitReply(replyText) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PietoIcon(IconKind.SendUp, tint = Color.White, size = 13.dp, strokeWidth = 2.2.dp)
+                    }
+                }
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (isPhoneTask) {
+                TodoMenuAction(
+                    label = s.todoLiveScreen,
+                    color = c.accent.light,
+                    onClick = onOpenLive,
+                )
+            }
+            if (task.rawStatus == "failed") {
+                TodoMenuAction(
+                    label = "重新执行",
+                    color = c.accent.primary,
+                    enabled = !submitting,
+                    onClick = { submitReply("请重新尝试执行该任务。") },
+                )
+            }
+            if (task.rawStatus != "stopped") {
+                TodoMenuAction(
+                    label = s.todoStopTask,
+                    color = c.danger,
+                    enabled = !submitting,
+                    onClick = { submitStop() },
+                )
+            }
+            TodoMenuAction(
+                label = s.todoCollapse,
+                color = c.textSecondary,
+                onClick = onCollapse,
+            )
+        }
     }
+}
+
+@Composable
+private fun TodoMenuAction(
+    label: String,
+    color: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        color = color,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .alpha(if (enabled) 1f else 0.5f)
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3046,9 +3173,7 @@ private fun MessageRow(
             }
 
             val quoteText = replyTarget?.previewText()?.take(48) ?: msg.quote
-            val hasPhoneCard = msg.cardType == "phone_live" && !msg.phoneTaskId.isNullOrBlank()
-            val hasRichBlock = hasPhoneCard ||
-                msg.text.contains("```") ||
+            val hasRichBlock = msg.text.contains("```") ||
                 msg.text.contains("|---") ||
                 msg.text.contains("| ---") ||
                 msg.artifacts.isNotEmpty()
@@ -3060,10 +3185,7 @@ private fun MessageRow(
                 ) {
                     Column(
                         modifier = Modifier
-                            .then(
-                                if (hasPhoneCard) Modifier.fillMaxWidth(0.95f)
-                                else Modifier.widthIn(max = if (hasRichBlock) 336.dp else 312.dp),
-                            )
+                            .widthIn(max = if (hasRichBlock) 336.dp else 312.dp)
                             .clip(RoundedCornerShape(24.dp))
                             .background(c.aiBubble)
                             .then(if (selectionActive) Modifier else Modifier.bubbleLongPressAnchor(msg.id, onLongPress))
@@ -3150,8 +3272,8 @@ private fun MessageRow(
                             }
                         }
 
-                        // 派活首句气泡内联后台处理中 loading 态（非 phone_live 实时屏卡片时显示，任务完成后自动收起）
-                        val dispatchedTask = if (!hasPhoneCard && !msg.dispatchedTaskId.isNullOrBlank()) {
+                        // 派活首句气泡内联后台处理中 loading 态（任务完成后自动收起）
+                        val dispatchedTask = if (!msg.dispatchedTaskId.isNullOrBlank()) {
                             state.activeTasks.firstOrNull { it.id == msg.dispatchedTaskId && !it.done }
                         } else {
                             null
@@ -3177,7 +3299,11 @@ private fun MessageRow(
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(accentTint.copy(alpha = 0.11f))
                                         .border(0.8.dp, accentTint.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
-                                        .clickable { state.expandedTask = dispatchedTask }
+                                        .clickable {
+                                            state.selectHomeTab(HomeTab.Todo)
+                                            state.expandedTask = dispatchedTask
+                                            state.refreshPhoneState(dispatchedTask.id)
+                                        }
                                         .padding(horizontal = 9.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -3247,39 +3373,6 @@ private fun MessageRow(
                             }
                         }
 
-                        // Embedded Live Phone Control Card (pinned inside AI reply bubble, scrolls with chat)
-                        if (hasPhoneCard) {
-                            val taskId = msg.phoneTaskId!!
-                            val phoneState = state.phoneLiveStates[taskId]
-                            PhoneLiveBubbleCard(
-                                taskId = taskId,
-                                liveState = phoneState,
-                                api = state.api,
-                                onConfirm = { promptId, allow ->
-                                    state.confirmPhonePrompt(taskId, promptId, allow)
-                                },
-                                onResume = {
-                                    state.resumePhoneHandoff(taskId)
-                                },
-                                onStop = {
-                                    state.stopPhoneTask(taskId)
-                                },
-                                onRetry = {
-                                    state.retryFailedTask(taskId)
-                                },
-                            )
-
-                            // Inline approval bar if a general DSH approval targets this same phoneTaskId
-                            val matchedApproval = state.pendingApprovals.firstOrNull { it.taskId == taskId }
-                            if (matchedApproval != null) {
-                                AgentApprovalDockCard(
-                                    approval = matchedApproval,
-                                    totalCount = 1,
-                                    onApprove = { state.respondApproval(matchedApproval.id, approved = true) },
-                                    onReject = { state.respondApproval(matchedApproval.id, approved = false) },
-                                )
-                            }
-                        }
                     }
 
                     if (msg.text.isNotBlank()) {

@@ -7,6 +7,7 @@ import ai.pieto.app.i18n.LocalPietoStrings
 import ai.pieto.app.phone.PietoPhoneEnv
 import ai.pieto.app.phone.a11y.PhoneA11yService
 import ai.pieto.app.phone.background.BackgroundControl
+import ai.pieto.app.phone.setup.PietoPhoneSetupManager
 import ai.pieto.app.runtime.PietoRuntimeController
 import ai.pieto.app.settings.AmbientMode
 import ai.pieto.app.settings.AppLinkConfig
@@ -1269,6 +1270,11 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
     var smsReady by remember { mutableStateOf(PietoAppLinkStore.hasSmsPermission(context)) }
     var listenReady by remember { mutableStateOf(PietoAppLinkStore.isNotificationAccessGranted(context)) }
     var crossAppReady by remember { mutableStateOf(false) }
+    var backgroundReady by remember { mutableStateOf(false) }
+    var codeDraft by remember { mutableStateOf("") }
+    var portDraft by remember { mutableStateOf("") }
+    var codeError by remember { mutableStateOf(false) }
+    val setupState by PietoPhoneSetupManager.state.collectAsState()
 
     fun refreshAll() {
         notifyReady = PietoNotifications.readOverview(context).appAllowed
@@ -1280,6 +1286,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
         scope.launch {
             val snap = withContext(Dispatchers.IO) { readCrossAppReadiness(context) }
             crossAppReady = snap.isReady
+            backgroundReady = snap.bgReady
             state.phoneControlReady = snap.isReady
         }
     }
@@ -1314,6 +1321,13 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
         refreshAll()
     }
 
+    LaunchedEffect(setupState.phase) {
+        if (setupState.phase == PietoPhoneSetupManager.Phase.Ready) {
+            backgroundReady = true
+            refreshAll()
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -1327,7 +1341,8 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
     val doneCount = (if (notifyReady) 1 else 0) +
         (if (smsReady) 1 else 0) +
         (if (listenReady) 1 else 0) +
-        (if (crossAppReady) 1 else 0)
+        (if (crossAppReady) 1 else 0) +
+        (if (backgroundReady) 1 else 0)
 
     Column(
         modifier = Modifier
@@ -1367,7 +1382,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
                     if (doneCount > 0) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(doneCount / 4f)
+                                .fillMaxWidth(doneCount / 5f)
                                 .height(6.dp)
                                 .clip(CircleShape)
                                 .background(c.accent.primary),
@@ -1375,7 +1390,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
                     }
                 }
                 Text(
-                    text = "$doneCount/4",
+                    text = "$doneCount/5",
                     color = c.textMuted,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
@@ -1458,9 +1473,111 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
             },
         )
 
+        val pairBusy = setupState.phase == PietoPhoneSetupManager.Phase.Preparing ||
+            setupState.phase == PietoPhoneSetupManager.Phase.AwaitingConfirm ||
+            setupState.phase == PietoPhoneSetupManager.Phase.WaitingForWindow ||
+            setupState.phase == PietoPhoneSetupManager.Phase.Pairing ||
+            setupState.phase == PietoPhoneSetupManager.Phase.Connecting
+        val pairStatus = when (setupState.phase) {
+            PietoPhoneSetupManager.Phase.Preparing -> s.onboardPairPreparing
+            PietoPhoneSetupManager.Phase.AwaitingConfirm -> s.onboardPairConfirm
+            PietoPhoneSetupManager.Phase.WaitingForWindow -> s.onboardPairWaiting
+            PietoPhoneSetupManager.Phase.Pairing -> s.onboardPairPairing
+            PietoPhoneSetupManager.Phase.Connecting -> s.onboardPairConnecting
+            PietoPhoneSetupManager.Phase.Manual -> when (setupState.failure) {
+                PietoPhoneSetupManager.Failure.PairingFailed -> s.onboardPairFailPairing
+                PietoPhoneSetupManager.Failure.ConnectFailed -> s.onboardPairFailConnect
+                else -> s.onboardPairManual
+            }
+            PietoPhoneSetupManager.Phase.Failed -> when (setupState.failure) {
+                PietoPhoneSetupManager.Failure.A11yMissing -> s.onboardPairFailA11y
+                PietoPhoneSetupManager.Failure.AndroidTooOld -> s.onboardPairFailOld
+                PietoPhoneSetupManager.Failure.SettingsUnavailable -> s.onboardPairFailSettings
+                else -> s.onboardPairFailPairing
+            }
+            else -> null
+        }
+
+        OnboardingStepCard(
+            stepNum = "5",
+            title = s.onboardStep5Title,
+            desc = s.onboardStep5Desc,
+            done = backgroundReady,
+            enableLabel = if (PietoPhoneSetupManager.isPaired(context)) s.onboardStep5Repair else s.onboardStep5Action,
+            enabledLabel = s.onboardEnabled,
+            autoHint = s.onboardAutoEffective,
+            onEnable = {
+                if (!pairBusy && !backgroundReady) {
+                    codeError = false
+                    codeDraft = ""
+                    portDraft = ""
+                    PietoPhoneSetupManager.startPairing(context)
+                }
+            },
+        )
+
+        if (!backgroundReady && pairStatus != null) {
+            Text(
+                text = pairStatus,
+                color = c.textSecondary,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
+
+        if (!backgroundReady && setupState.phase == PietoPhoneSetupManager.Phase.Manual) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(c.surfaceCard)
+                    .border(1.dp, c.hairline, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PietoTextField(
+                    value = codeDraft,
+                    onValueChange = { codeDraft = it.filter { ch -> ch.isDigit() }.take(6); codeError = false },
+                    placeholder = s.onboardPairCodeHint,
+                )
+                PietoTextField(
+                    value = portDraft,
+                    onValueChange = { portDraft = it.filter { ch -> ch.isDigit() }.take(5); codeError = false },
+                    placeholder = s.onboardPairPortHint,
+                )
+                if (codeError) {
+                    Text(s.onboardPairInvalid, color = c.amber, fontSize = 12.sp)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.accent.primary)
+                        .clickable {
+                            if (codeDraft.isBlank()) {
+                                codeError = true
+                            } else {
+                                codeError = false
+                                PietoPhoneSetupManager.submitCode(context, codeDraft, portDraft) { codeError = true }
+                            }
+                        }
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = s.onboardPairSubmit,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(6.dp))
 
-        val allDone = doneCount == 4
+        val allDone = doneCount == 5
         Box(
             modifier = Modifier
                 .fillMaxWidth()

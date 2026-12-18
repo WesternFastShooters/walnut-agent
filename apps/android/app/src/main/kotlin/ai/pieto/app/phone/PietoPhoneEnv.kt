@@ -3,6 +3,7 @@ package ai.pieto.app.phone
 import ai.pieto.app.phone.a11y.PhoneA11yService
 import ai.pieto.app.phone.background.BackgroundControl
 import ai.pieto.app.phone.shell.AndroidShellController
+import ai.pieto.app.phone.setup.PietoPhoneSetupManager
 import ai.pieto.app.phone.shell.HelperHub
 import android.app.KeyguardManager
 import android.content.Context
@@ -46,6 +47,7 @@ class PietoPhoneEnv(context: Context) {
 
     init {
         instance = this
+        PietoPhoneSetupManager.start(app)
     }
 
     fun backgroundStatus(): Map<String, Any?> = background.status()
