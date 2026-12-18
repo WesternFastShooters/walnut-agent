@@ -1,15 +1,24 @@
 package ai.pieto.app.ui.settings
 
 import ai.pieto.app.BuildConfig
+import ai.pieto.app.data.BalanceStatus
 import ai.pieto.app.i18n.AppLanguage
 import ai.pieto.app.i18n.LocalPietoStrings
 import ai.pieto.app.phone.PietoPhoneEnv
 import ai.pieto.app.phone.a11y.PhoneA11yService
 import ai.pieto.app.phone.background.BackgroundControl
 import ai.pieto.app.runtime.PietoRuntimeController
+import ai.pieto.app.settings.AmbientMode
+import ai.pieto.app.settings.AppLinkConfig
 import ai.pieto.app.settings.BackupException
 import ai.pieto.app.settings.InstalledAppEntry
+import ai.pieto.app.ambient.AmbientModelManager
+import ai.pieto.app.ambient.ModelDownloadState
+import ai.pieto.app.ambient.VoiceEnrollmentDialog
+import ai.pieto.app.ambient.VoiceprintStore
+import ai.pieto.app.settings.PietoAmbientAudioService
 import ai.pieto.app.settings.PietoAppLinkStore
+import androidx.compose.material3.LinearProgressIndicator
 import ai.pieto.app.settings.PietoBackupEngine
 import ai.pieto.app.settings.PietoBackupManifest
 import ai.pieto.app.settings.PietoNoticeListenerService
@@ -24,14 +33,17 @@ import ai.pieto.app.ui.components.PietoTextField
 import ai.pieto.app.ui.components.SectionLabel
 import ai.pieto.app.ui.components.SubpageTopBar
 import ai.pieto.app.ui.components.TonalGroupCard
+import ai.pieto.app.ui.model.EngineState
 import ai.pieto.app.ui.model.PietoUiState
 import ai.pieto.app.ui.model.Subpage
+import ai.pieto.app.ui.model.formatTokenCount
 import ai.pieto.app.ui.theme.AccentOption
 import ai.pieto.app.ui.theme.LocalPietoColors
 import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -61,6 +73,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,6 +98,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.time.LocalDate
 import java.time.LocalTime
@@ -103,7 +117,10 @@ fun SubpageHost(
     ) {
         when (page) {
             Subpage.Settings -> SettingsCenterPage(state)
-            Subpage.Listen -> ListenCapabilityPage(state)
+            Subpage.UsageBalance -> UsageBalancePage(state)
+            Subpage.EventListening -> EventListeningPage(state)
+            Subpage.AmbientListening -> AmbientListeningPage(state)
+            Subpage.VoiceprintManagement -> VoiceprintManagementPage(state)
             Subpage.CrossApp -> CrossAppPage(state)
             Subpage.Reminders -> RemindersPage(state)
             Subpage.Appearance -> AppearancePage(state)
@@ -117,8 +134,9 @@ private data class CrossAppReadiness(
     val a11yEnabled: Boolean = false,
     val bgReady: Boolean = false,
 ) {
+    /** 与后端 PietoMikaPhoneEngine 严格对齐：只有无障碍真实连接（且后台通道就绪或无障碍可用）才算已就绪，绝不在无障碍断开时假报已开启。 */
     val isReady: Boolean
-        get() = a11yConnected || a11yEnabled || bgReady
+        get() = a11yConnected
 }
 
 private fun resolveBackgroundControl(context: Context): BackgroundControl? {
@@ -135,6 +153,7 @@ private fun readCrossAppReadiness(context: Context): CrossAppReadiness {
     val rawStatus = runCatching { bg?.status() }.getOrNull().orEmpty()
     val priv = rawStatus["privileged"] as? Map<*, *>
     val bgReady = (priv?.get("ready") as? Boolean) ?: (rawStatus["ready"] == true)
+
     return CrossAppReadiness(
         a11yConnected = a11yConnected,
         a11yEnabled = a11yEnabled,
@@ -152,6 +171,11 @@ private fun openSystemSettingsIntent(context: Context, action: String, fallbackA
     return false
 }
 
+private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+    return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
+}
+
 @Composable
 private fun SettingsCenterPage(state: PietoUiState) {
     val c = LocalPietoColors.current
@@ -160,24 +184,39 @@ private fun SettingsCenterPage(state: PietoUiState) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
-    val appLinkCfg = state.appLinkConfig
-    var editingKey by remember { mutableStateOf(false) }
-    var keyDraft by remember { mutableStateOf(PietoRuntimeController.getApiKey(context)) }
-    val savedKey = remember(editingKey, state.serverMode) { PietoRuntimeController.getApiKey(context) }
     var notifOverview by remember { mutableStateOf(PietoNotifications.readOverview(context)) }
+    var listenConfig by remember { mutableStateOf(PietoAppLinkStore.loadConfig(context)) }
+    val ambientRuntimeState by PietoAmbientAudioService.runtimeState.collectAsState()
+    var editingKey by remember { mutableStateOf(state.autoOpenApiKeyEditor) }
+    var keyDraft by remember { mutableStateOf(PietoRuntimeController.getApiKey(context)) }
+    val savedKey = remember(editingKey, state.engineState) { PietoRuntimeController.getApiKey(context) }
 
-    val engineStatus = when (state.serverMode) {
-        "deepseek" -> s.engineStatusLive
-        "local-demo" -> s.engineStatusDemo
-        else -> s.engineStatusBooting
+    LaunchedEffect(state.autoOpenApiKeyEditor) {
+        if (state.autoOpenApiKeyEditor) {
+            keyDraft = PietoRuntimeController.getApiKey(context)
+            editingKey = true
+            state.autoOpenApiKeyEditor = false
+        }
+    }
+
+    val engineStatus = when (state.engineState) {
+        EngineState.Ready -> s.engineStatusLive
+        EngineState.NeedsApiKey -> s.engineStatusUnconfigured
+        EngineState.Starting -> s.engineStatusBooting
+        EngineState.Offline -> s.engineStatusOffline
     }
 
     fun refreshStatus() {
         notifOverview = PietoNotifications.readOverview(context)
+        listenConfig = PietoAppLinkStore.loadConfig(context)
         scope.launch {
             val snap = withContext(Dispatchers.IO) { readCrossAppReadiness(context) }
             state.phoneControlReady = snap.isReady
         }
+        state.refreshTodayUsage {
+            withContext(Dispatchers.IO) { PietoAppLinkStore.readTodayUsage(context) }
+        }
+        state.refreshBalance()
     }
 
     LaunchedEffect(Unit) {
@@ -195,8 +234,16 @@ private fun SettingsCenterPage(state: PietoUiState) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val listenCount = appLinkCfg.activeListenCount
-    val listenSummary = if (listenCount == 0) s.listenSummaryAllOff else s.listenSummaryCount(listenCount)
+    val listenSummary = when (val active = listenConfig.activeEventListenCount) {
+        0 -> s.listenSummaryAllOff
+        else -> s.listenSummaryCount(active)
+    }
+
+    val ambientSummary = if (listenConfig.ambientListeningEnabled) {
+        s.ambientRuntimeStateLabel(ambientRuntimeState)
+    } else {
+        s.ambientSummaryOff
+    }
 
     val crossAppSummary = when {
         !state.crossAppEnabled -> s.crossAppSummaryOff
@@ -213,7 +260,7 @@ private fun SettingsCenterPage(state: PietoUiState) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        SubpageTopBar(title = s.settingsTitle, trailingText = "v0.1.0", onBack = { state.popSubpage() })
+        SubpageTopBar(title = s.settingsTitle, onBack = { state.popSubpage() })
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -221,14 +268,18 @@ private fun SettingsCenterPage(state: PietoUiState) {
                 .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // 1. 模型与引擎
+            // 1. 模型与引擎（内联编辑 API Key）
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SectionLabel(s.sectionEngine)
                 TonalGroupCard {
                     NavRow(
-                        icon = IconKind.Settings,
+                        icon = IconKind.Brain,
                         title = s.engineApiKey,
                         value = if (savedKey.length > 8) "${savedKey.take(5)}…${savedKey.takeLast(4)} · $engineStatus" else engineStatus,
+                        valueColor = when (state.engineState) {
+                            EngineState.NeedsApiKey, EngineState.Offline -> c.amber
+                            else -> c.textSecondary
+                        },
                         onClick = {
                             keyDraft = PietoRuntimeController.getApiKey(context)
                             editingKey = !editingKey
@@ -279,25 +330,52 @@ private fun SettingsCenterPage(state: PietoUiState) {
                                         .clickable {
                                             PietoRuntimeController.saveApiKey(context, keyDraft)
                                             editingKey = false
-                                            state.showToast(s.toastApiKeySaved)
+                                            state.restartBackendSync()
+                                            state.refreshBalance(force = true, explicitApiKey = keyDraft)
+                                            state.showToast(if (keyDraft.isBlank()) s.toastApiKeyCleared else s.toastApiKeySaved)
                                         }
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                 )
                             }
                         }
                     }
+                    HairlineDivider()
+                    val balState = state.balanceState
+                    val bal = balState.balance
+                    val usageTokenText = formatTokenCount(state.todayUsage.tokensUsed)
+                    val usageSummaryText = when {
+                        balState.status == BalanceStatus.InvalidKey -> "${s.balanceInvalidKeyShort} · $usageTokenText Token"
+                        bal != null -> "${s.balancePrefix}${bal.formatAmount()} · $usageTokenText Token"
+                        else -> s.engineAgentUsageDetail(usageTokenText)
+                    }
+                    val usageSummaryColor = if (balState.status == BalanceStatus.InvalidKey || balState.isLow) {
+                        c.amber
+                    } else {
+                        c.textSecondary
+                    }
+                    NavRow(
+                        icon = IconKind.Layers,
+                        title = s.engineUsageAndBalance,
+                        value = usageSummaryText,
+                        valueColor = usageSummaryColor,
+                        onClick = {
+                            state.openUsageSheet {
+                                withContext(Dispatchers.IO) { PietoAppLinkStore.readTodayUsage(context) }
+                            }
+                        },
+                    )
                 }
             }
 
-            // 2. 智能与隐私（监听能力 + 跨应用操作；首版隐藏记忆管理入口）
+            // 2. 智能与隐私（事件监听 + 操作手机）
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SectionLabel(s.sectionSmartPrivacy)
                 TonalGroupCard {
                     NavRow(
-                        icon = IconKind.Link,
+                        icon = IconKind.Volume,
                         title = s.listenTitle,
                         value = listenSummary,
-                        onClick = { state.openSubpage(Subpage.Listen) },
+                        onClick = { state.openSubpage(Subpage.EventListening) },
                     )
                     HairlineDivider()
                     NavRow(
@@ -310,7 +388,20 @@ private fun SettingsCenterPage(state: PietoUiState) {
                 }
             }
 
-            // 3. 通用（消息提醒 + 外观与语言 + 数据与备份）
+            // 3. 具身（听你所听）
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SectionLabel(s.sectionEmbodiment)
+                TonalGroupCard {
+                    NavRow(
+                        icon = IconKind.Mic,
+                        title = s.ambientTitle,
+                        value = ambientSummary,
+                        onClick = { state.openSubpage(Subpage.AmbientListening) },
+                    )
+                }
+            }
+
+            // 4. 通用（消息提醒 + 外观与语言 + 数据与备份）
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SectionLabel(s.sectionGeneral)
                 TonalGroupCard {
@@ -341,80 +432,96 @@ private fun SettingsCenterPage(state: PietoUiState) {
 }
 
 @Composable
-private fun ListenCapabilityPage(state: PietoUiState) {
+private fun UsageBalancePage(state: PietoUiState) {
+    val context = LocalContext.current
+    ai.pieto.app.ui.components.UsageAndBalanceSubpage(
+        usage = state.todayUsage,
+        balanceState = state.balanceState,
+        onBack = { state.popSubpage() },
+        onRefresh = {
+            state.refreshTodayUsage {
+                withContext(Dispatchers.IO) { PietoAppLinkStore.readTodayUsage(context) }
+            }
+            state.refreshBalance(force = true)
+        },
+        onTopUp = { ai.pieto.app.ui.components.openDeepSeekTopUp(context, state) },
+        onSelectThreshold = { state.setLowBalanceThreshold(it) },
+    )
+}
+
+@Composable
+private fun EventListeningPage(state: PietoUiState) {
     val c = LocalPietoColors.current
     val s = LocalPietoStrings.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val config = state.appLinkConfig
+    val scope = rememberCoroutineScope()
 
-    var accessGranted by remember { mutableStateOf(PietoAppLinkStore.isNotificationAccessGranted(context)) }
-    var smsGranted by remember { mutableStateOf(PietoAppLinkStore.hasSmsPermission(context)) }
+    var config by remember { mutableStateOf(PietoAppLinkStore.loadConfig(context)) }
     var installedApps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
     var loadingApps by remember { mutableStateOf(true) }
+    var searchQuery by remember { mutableStateOf("") }
+    var noticeAccessGranted by remember { mutableStateOf(PietoAppLinkStore.isNotificationAccessGranted(context)) }
 
-    val smsPermissionLauncher = rememberLauncherForActivityResult(
+    fun saveAndApply(next: AppLinkConfig) {
+        config = next
+        PietoAppLinkStore.saveConfig(context, next)
+    }
+
+    val smsPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { result ->
-        val ok = result.values.all { it } || PietoAppLinkStore.hasSmsPermission(context)
-        smsGranted = ok
-        if (!ok) {
+    ) { results ->
+        val granted = results.values.all { it } || PietoAppLinkStore.hasSmsPermission(context)
+        if (granted) {
+            saveAndApply(config.withListenTargets(smsEnabled = true))
+        } else {
             state.showToast(s.listenToastSmsDenied)
         }
     }
 
-    fun requestSmsPermissionIfNeeded() {
-        if (!PietoAppLinkStore.hasSmsPermission(context)) {
-            smsPermissionLauncher.launch(
-                arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS),
-            )
-        }
-    }
-
-    fun refreshAccess() {
-        accessGranted = PietoAppLinkStore.isNotificationAccessGranted(context)
-        smsGranted = PietoAppLinkStore.hasSmsPermission(context)
-        if (state.appLinkConfig.shouldBindNoticeListener && accessGranted) {
-            PietoNoticeListenerService.syncBinding(context, true)
+    fun reloadThirdPartyApps(allowed: Set<String>) {
+        scope.launch {
+            loadingApps = true
+            val apps = withContext(Dispatchers.IO) {
+                PietoAppLinkStore.loadInstalledApps(
+                    context = context,
+                    allowedPackages = allowed,
+                    thirdPartyOnly = true,
+                    notificationCapableOnly = true,
+                )
+            }
+            installedApps = apps
+            loadingApps = false
         }
     }
 
     LaunchedEffect(Unit) {
-        val loaded = withContext(Dispatchers.IO) {
-            PietoAppLinkStore.loadInstalledApps(context, state.appLinkConfig.allowedPackages)
-        }
-        installedApps = loaded
-        loadingApps = false
-        refreshAccess()
-    }
-
-    LaunchedEffect(config.allowedPackages, config.smsEnabled) {
-        if (!loadingApps) {
-            installedApps = installedApps.map { it.copy(enabled = it.pkg in config.allowedPackages) }
-        }
+        noticeAccessGranted = PietoAppLinkStore.isNotificationAccessGranted(context)
+        reloadThirdPartyApps(config.allowedPackages)
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                refreshAccess()
+                noticeAccessGranted = PietoAppLinkStore.isNotificationAccessGranted(context)
+                if (noticeAccessGranted && config.shouldBindNoticeListener) {
+                    PietoNoticeListenerService.syncBinding(context, true)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val totalCount = 1 + installedApps.size
-    val enabledCount = (if (config.smsEnabled) 1 else 0) + installedApps.count { it.enabled }
-    val allOn = !loadingApps && totalCount > 0 && enabledCount == totalCount
-
-    val q = state.appLinkSearch.trim()
-    val showSmsRow = q.isEmpty() ||
-        s.listenSmsName.contains(q, ignoreCase = true) ||
-        s.listenSmsTag.contains(q, ignoreCase = true) ||
-        "sms".contains(q, ignoreCase = true)
-    val filteredApps = installedApps.filter {
-        q.isEmpty() || it.name.contains(q, ignoreCase = true) || it.pkg.contains(q, ignoreCase = true)
+    val filteredApps = remember(installedApps, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            installedApps
+        } else {
+            installedApps.filter {
+                it.name.contains(q, ignoreCase = true) || it.pkg.contains(q, ignoreCase = true)
+            }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -424,219 +531,468 @@ private fun ListenCapabilityPage(state: PietoUiState) {
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 顶部快捷操作栏：已允许 X / Y + 一键全部开启 / 全部关闭
-            TonalGroupCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = s.listenAllowedRatio(enabledCount, totalCount),
-                        color = c.textSecondary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = s.listenEnableAll,
-                            color = if (allOn) c.textSecondary else Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (allOn) c.surfaceElevated else c.accent.primary)
-                                .clickable {
-                                    val allPkgs = installedApps.map { it.pkg }.toSet()
-                                    state.setAllListenTargets(context, smsEnabled = true, allowedPackages = allPkgs)
-                                    state.showToast(s.listenToastAllOn)
-                                    if (!smsGranted) {
-                                        requestSmsPermissionIfNeeded()
-                                    }
-                                    if (allPkgs.isNotEmpty() && !accessGranted) {
-                                        PietoAppLinkStore.openNotificationListenerSettings(context)
-                                    }
-                                }
-                                .padding(horizontal = 11.dp, vertical = 7.dp),
-                        )
-                        Text(
-                            text = s.listenDisableAll,
-                            color = c.textPrimary,
-                            fontSize = 12.sp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(c.surfaceElevated)
-                                .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
-                                .clickable {
-                                    state.setAllListenTargets(context, smsEnabled = false, allowedPackages = emptySet())
-                                    state.showToast(s.listenToastAllOff)
-                                }
-                                .padding(horizontal = 11.dp, vertical = 7.dp),
-                        )
-                    }
-                }
-            }
+            Text(
+                text = s.listenPageIntro,
+                color = c.textSecondary,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
 
-            // 仅当存在已勾选应用且未授予系统通知使用权时，给出 1 张简洁跳转卡
-            if (config.allowedPackages.isNotEmpty() && !accessGranted) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(c.surfaceCard)
-                        .border(1.dp, c.amber.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = s.listenNoticeAccessTitle,
-                        color = c.amber,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = s.listenNoticeAccessBody,
-                        color = c.textSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                    )
-                    Text(
-                        text = s.listenGoGrant,
-                        color = Color.White,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.accent.primary)
-                            .clickable {
-                                if (!PietoAppLinkStore.openNotificationListenerSettings(context)) {
-                                    state.showToast(s.toastNotifSettingsUnavailable)
-                                }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
-                }
-            }
-
-            // 搜索框
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(c.inputPill)
-                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PietoIcon(IconKind.Search, tint = c.textMuted, size = 15.dp)
-                PietoTextField(
-                    value = state.appLinkSearch,
-                    onValueChange = { state.appLinkSearch = it },
-                    placeholder = s.listenSearchPlaceholder,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            // 统一列表：系统短信 + 手机已安装应用
-            TonalGroupCard {
-                if (showSmsRow) {
+            if (!noticeAccessGranted && config.allowedPackages.isNotEmpty()) {
+                TonalGroupCard {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = s.listenNoticeAccessTitle,
+                                color = c.amber,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = s.listenNoticeAccessBody,
+                                color = c.textSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                        }
+                        Text(
+                            text = s.listenGoGrant,
+                            color = c.accent.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.accent.primary.copy(alpha = 0.14f))
+                                .clickable {
+                                    PietoAppLinkStore.openNotificationListenerSettings(context)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+
+            if (!loadingApps && installedApps.size > 6) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.surfaceCard)
+                        .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PietoIcon(IconKind.Search, tint = c.textMuted, size = 16.dp)
+                    PietoTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = s.listenSearchPlaceholder,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // 统一事件监听列表：每项仅展示「名称 + Switch」
+            TonalGroupCard {
+                // 1. 原生事件源：短信
+                ToggleRow(
+                    title = s.listenSmsName,
+                    checked = config.smsEnabled,
+                ) { on ->
+                    if (on && !PietoAppLinkStore.hasSmsPermission(context)) {
+                        smsPermLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.RECEIVE_SMS,
+                                Manifest.permission.READ_SMS,
+                            ),
+                        )
+                    } else {
+                        saveAndApply(config.withListenTargets(smsEnabled = on))
+                    }
+                }
+                // 2. 具备通知能力的第三方已安装应用
+                when {
+                    loadingApps -> {
+                        HairlineDivider()
+                        Text(
+                            text = s.listenLoadingApps,
+                            color = c.textMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        )
+                    }
+
+                    filteredApps.isNotEmpty() -> {
+                        filteredApps.forEach { app ->
+                            HairlineDivider()
+                            ToggleRow(
+                                title = app.name,
+                                checked = app.pkg in config.allowedPackages,
+                            ) { on ->
+                                val nextPkgs = if (on) {
+                                    config.allowedPackages + app.pkg
+                                } else {
+                                    config.allowedPackages - app.pkg
+                                }
+                                saveAndApply(config.withListenTargets(allowedPackages = nextPkgs))
+                                noticeAccessGranted = PietoAppLinkStore.isNotificationAccessGranted(context)
+                            }
+                        }
+                    }
+
+                    searchQuery.isNotBlank() -> {
+                        HairlineDivider()
+                        Text(
+                            text = s.listenNoMatchingApps,
+                            color = c.textMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AmbientListeningPage(state: PietoUiState) {
+    val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+
+    var config by remember { mutableStateOf(PietoAppLinkStore.loadConfig(context)) }
+    val ambientRuntimeState by PietoAmbientAudioService.runtimeState.collectAsState()
+    val modelManager = remember(context) { AmbientModelManager(context) }
+    val voiceprintStore = remember(modelManager) { modelManager.voiceprintStore }
+    val modelDownloadState by modelManager.downloadState.collectAsState()
+    val storeRevision by VoiceprintStore.revision.collectAsState()
+    var hasVoiceprint by remember { mutableStateOf(voiceprintStore.hasUserVoiceprint()) }
+    var knownCount by remember { mutableStateOf(0) }
+    var pendingCount by remember { mutableStateOf(0) }
+    var showVoiceEnrollDialog by remember { mutableStateOf(false) }
+    var batteryUnrestricted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+
+    fun saveAndApply(next: AppLinkConfig) {
+        config = next
+        state.ambientEnabled = next.ambientListeningEnabled
+        PietoAppLinkStore.saveConfig(context, next)
+        if (next.ambientListeningEnabled) {
+            state.updateAmbientMode(state.ambientMode)
+        }
+        PietoAmbientAudioService.syncWithConfig(context, next)
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted || PietoAppLinkStore.hasAudioPermission(context)) {
+            saveAndApply(config.withListenTargets(ambientListeningEnabled = true))
+        } else {
+            state.showToast(s.listenToastMicDenied)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (modelManager.hasBundledModels() &&
+            (!modelManager.isVadModelReady() || !modelManager.isSpeakerModelReady() || !modelManager.isAsrModelReady())
+        ) {
+            modelManager.ensureBundledModelsReady()
+        }
+        batteryUnrestricted = isIgnoringBatteryOptimizations(context)
+    }
+
+    LaunchedEffect(storeRevision) {
+        val (u, k, p) = withContext(Dispatchers.IO) {
+            Triple(
+                voiceprintStore.hasUserVoiceprint(),
+                voiceprintStore.listKnown().size,
+                voiceprintStore.listPending().size,
+            )
+        }
+        hasVoiceprint = u
+        knownCount = k
+        pendingCount = p
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryUnrestricted = isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SubpageTopBar(title = s.ambientTitle, onBack = { state.popSubpage() })
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TonalGroupCard {
+                ToggleRow(
+                    title = s.listenAmbientName,
+                    subtitle = if (config.ambientListeningEnabled) s.ambientRuntimeStateLabel(ambientRuntimeState) else null,
+                    checked = config.ambientListeningEnabled,
+                ) { on ->
+                    if (on && !PietoAppLinkStore.hasAudioPermission(context)) {
+                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        saveAndApply(config.withListenTargets(ambientListeningEnabled = on))
+                    }
+                }
+                if (config.ambientListeningEnabled) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(s.listenSmsName, color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 Text(
-                                    text = s.listenSmsTag,
+                                    text = s.ambientModeLabel,
                                     color = c.textSecondary,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 12.5.sp,
+                                )
+                                if (state.ambientBucketCount > 0) {
+                                    Text(
+                                        text = s.ambientBucketHint(state.ambientBucketCount),
+                                        color = c.textMuted,
+                                        fontSize = 11.5.sp,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.background)
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                listOf(
+                                    AmbientMode.Passive to s.ambientModePassive,
+                                    AmbientMode.Tactical to s.ambientModeActive,
+                                ).forEach { (mode, label) ->
+                                    val selected = state.ambientMode == mode
+                                    Text(
+                                        text = label,
+                                        color = if (selected) Color.White else c.textSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (selected) c.accent.primary else Color.Transparent)
+                                            .clickable {
+                                                if (!selected) {
+                                                    state.updateAmbientMode(mode)
+                                                    state.showToast(s.ambientModeSwitched(label))
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                        when (val dl = modelDownloadState) {
+                            is ModelDownloadState.Downloading -> {
+                                val progressText = if (dl.currentFile.startsWith("正在")) {
+                                    "${dl.currentFile}（${dl.percent}%）"
+                                } else {
+                                    s.ambientModelPreparing(dl.currentFile, dl.percent)
+                                }
+                                Text(
+                                    text = progressText,
+                                    color = c.textSecondary,
+                                    fontSize = 12.sp,
+                                )
+                                LinearProgressIndicator(
+                                    progress = { (dl.percent / 100f).coerceIn(0f, 1f) },
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(c.surfaceElevated)
-                                        .border(0.8.dp, c.hairlineStrong, RoundedCornerShape(6.dp))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp)),
+                                    color = c.accent.primary,
+                                    trackColor = c.background,
                                 )
                             }
-                            Text(
-                                text = s.listenSmsTip,
-                                color = c.textMuted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        DotToggle(
-                            checked = config.smsEnabled,
-                            onCheckedChange = { on ->
-                                state.setSmsListenEnabled(context, on)
-                                if (on && !smsGranted) {
-                                    requestSmsPermissionIfNeeded()
+                            is ModelDownloadState.NotDownloaded, is ModelDownloadState.Error -> {
+                                if (dl is ModelDownloadState.Error) {
+                                    Text(text = dl.message, color = c.accent.primary, fontSize = 12.sp)
                                 }
-                            },
-                        )
-                    }
-                    if (loadingApps || filteredApps.isNotEmpty()) {
-                        HairlineDivider()
-                    }
-                }
-
-                when {
-                    loadingApps -> {
-                        Text(
-                            text = s.appLinkLoadingApps,
-                            color = c.textMuted,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                        )
-                    }
-                    filteredApps.isEmpty() && !showSmsRow -> {
-                        Text(
-                            text = s.appLinkNoAppsFound,
-                            color = c.textMuted,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                        )
-                    }
-                    else -> {
-                        filteredApps.forEachIndexed { idx, app ->
-                            ToggleRow(
-                                title = app.name,
-                                subtitle = app.pkg,
-                                checked = app.enabled,
-                            ) { on ->
-                                state.toggleAppLinkPackage(context, app.pkg)
-                                if (on && !accessGranted) {
-                                    PietoAppLinkStore.openNotificationListenerSettings(context)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = s.ambientModelDownloadWifi,
+                                        color = c.accent.primary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.clickable {
+                                            scope.launch {
+                                                val ok = modelManager.downloadDefaultModels(allowMetered = false)
+                                                if (ok) {
+                                                    PietoAmbientAudioService.syncWithConfig(context, config)
+                                                    if (!modelManager.hasUserVoiceprint()) {
+                                                        showVoiceEnrollDialog = true
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                    if (dl is ModelDownloadState.Error) {
+                                        Text(
+                                            text = s.ambientModelDownloadCellular,
+                                            color = c.textSecondary,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.clickable {
+                                                scope.launch {
+                                                    val ok = modelManager.downloadDefaultModels(allowMetered = true)
+                                                    if (ok) {
+                                                        PietoAmbientAudioService.syncWithConfig(context, config)
+                                                        if (!modelManager.hasUserVoiceprint()) {
+                                                            showVoiceEnrollDialog = true
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             }
-                            if (idx < filteredApps.lastIndex) HairlineDivider()
+                            is ModelDownloadState.Ready -> Unit
                         }
+                    }
+                }
+                if (showVoiceEnrollDialog) {
+                    VoiceEnrollmentDialog(
+                        modelManager = modelManager,
+                        onCompleted = {
+                            showVoiceEnrollDialog = false
+                            hasVoiceprint = true
+                            PietoAmbientAudioService.notifyVoiceprintUpdated(context)
+                            state.showToast(s.toastVoiceprintSaved)
+                        },
+                        onDismiss = { showVoiceEnrollDialog = false },
+                    )
+                }
+            }
+
+            // 后台防中断保障（开启旁听且语音模型就绪后展示，未设置时明确告知原因并给醒目按钮）
+            if (config.ambientListeningEnabled && modelDownloadState is ModelDownloadState.Ready) {
+                if (batteryUnrestricted) {
+                    TonalGroupCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = s.ambientBatteryStatusLabel,
+                                color = c.textSecondary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = s.ambientBatteryReady,
+                                color = c.emerald,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(c.surfaceCard)
+                            .border(1.dp, c.amber.copy(alpha = 0.6f), RoundedCornerShape(22.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = s.ambientBatteryTitle,
+                            color = c.amber,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = s.ambientBatteryDesc,
+                            color = c.textSecondary,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                        )
+                        Text(
+                            text = s.ambientBatteryAction,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.accent.primary)
+                                .clickable {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                                Uri.parse("package:${context.packageName}"),
+                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }.onFailure {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                        )
                     }
                 }
             }
+
+            // 声纹管理直接内嵌在「听你所听」页面中，无需再多点一层子页面
+            Spacer(Modifier.height(4.dp))
+            VoiceprintManagementSection(
+                state = state,
+                sharedModelManager = modelManager,
+            )
         }
     }
 }
@@ -679,7 +1035,10 @@ private fun CrossAppPage(state: PietoUiState) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        SubpageTopBar(title = s.crossAppTitle, onBack = { state.popSubpage() })
+        SubpageTopBar(
+            title = s.crossAppTitle,
+            onBack = { state.popSubpage() },
+        )
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -707,15 +1066,23 @@ private fun CrossAppPage(state: PietoUiState) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(s.crossAppSystemAuthLabel, color = c.textSecondary, fontSize = 13.sp)
+                            Text(
+                                text = s.crossAppSystemAuthLabel,
+                                color = c.textSecondary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                             Text(
                                 text = s.crossAppSystemReady,
                                 color = c.emerald,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
+                                maxLines = 1,
                             )
                         }
                     }
@@ -763,30 +1130,30 @@ private fun CrossAppPage(state: PietoUiState) {
                 }
             }
 
-            // 底部安全底线说明
+            // 安全底线说明（不可关闭）
             TonalGroupCard {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
                         text = s.crossAppSafetyTitle,
                         color = c.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                     Text(
                         text = s.crossAppSafetyRule1,
-                        color = c.textMuted,
-                        fontSize = 12.sp,
+                        color = c.textSecondary,
+                        fontSize = 12.5.sp,
                         lineHeight = 18.sp,
                     )
                     Text(
                         text = s.crossAppSafetyRule2,
-                        color = c.textMuted,
-                        fontSize = 12.sp,
+                        color = c.textSecondary,
+                        fontSize = 12.5.sp,
                         lineHeight = 18.sp,
                     )
                 }
@@ -899,12 +1266,17 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
     val scope = rememberCoroutineScope()
 
     var notifyReady by remember { mutableStateOf(PietoNotifications.readOverview(context).appAllowed) }
+    var smsReady by remember { mutableStateOf(PietoAppLinkStore.hasSmsPermission(context)) }
     var listenReady by remember { mutableStateOf(PietoAppLinkStore.isNotificationAccessGranted(context)) }
     var crossAppReady by remember { mutableStateOf(false) }
 
     fun refreshAll() {
         notifyReady = PietoNotifications.readOverview(context).appAllowed
+        smsReady = PietoAppLinkStore.hasSmsPermission(context)
         listenReady = PietoAppLinkStore.isNotificationAccessGranted(context)
+        if (listenReady) {
+            PietoNoticeListenerService.syncBinding(context, true)
+        }
         scope.launch {
             val snap = withContext(Dispatchers.IO) { readCrossAppReadiness(context) }
             crossAppReady = snap.isReady
@@ -926,9 +1298,13 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
 
     val smsPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { result ->
-        if (result.values.all { it } || PietoAppLinkStore.hasSmsPermission(context)) {
-            state.setSmsListenEnabled(context, true)
+    ) { results ->
+        val granted = results.values.all { it } || PietoAppLinkStore.hasSmsPermission(context)
+        if (granted) {
+            val current = PietoAppLinkStore.loadConfig(context)
+            PietoAppLinkStore.saveConfig(context, current.withListenTargets(smsEnabled = true))
+        } else {
+            state.showToast(s.listenToastSmsDenied)
         }
         refreshAll()
     }
@@ -948,7 +1324,10 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val doneCount = (if (notifyReady) 1 else 0) + (if (listenReady) 1 else 0) + (if (crossAppReady) 1 else 0)
+    val doneCount = (if (notifyReady) 1 else 0) +
+        (if (smsReady) 1 else 0) +
+        (if (listenReady) 1 else 0) +
+        (if (crossAppReady) 1 else 0)
 
     Column(
         modifier = Modifier
@@ -988,7 +1367,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
                     if (doneCount > 0) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(doneCount / 3f)
+                                .fillMaxWidth(doneCount / 4f)
                                 .height(6.dp)
                                 .clip(CircleShape)
                                 .background(c.accent.primary),
@@ -996,7 +1375,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
                     }
                 }
                 Text(
-                    text = "$doneCount/3",
+                    text = "$doneCount/4",
                     color = c.textMuted,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
@@ -1026,7 +1405,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
             stepNum = "2",
             title = s.onboardStep2Title,
             desc = s.onboardStep2Desc,
-            done = listenReady,
+            done = smsReady,
             enableLabel = s.onboardGoEnable,
             enabledLabel = s.onboardEnabled,
             autoHint = s.onboardAutoEffective,
@@ -1036,8 +1415,22 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
                         arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS),
                     )
                 } else {
-                    state.setSmsListenEnabled(context, true)
+                    val current = PietoAppLinkStore.loadConfig(context)
+                    PietoAppLinkStore.saveConfig(context, current.withListenTargets(smsEnabled = true))
+                    refreshAll()
                 }
+            },
+        )
+
+        OnboardingStepCard(
+            stepNum = "3",
+            title = s.onboardStep3Title,
+            desc = s.onboardStep3Desc,
+            done = listenReady,
+            enableLabel = s.onboardGoEnable,
+            enabledLabel = s.onboardEnabled,
+            autoHint = s.onboardAutoEffective,
+            onEnable = {
                 if (!PietoAppLinkStore.isNotificationAccessGranted(context)) {
                     if (!PietoAppLinkStore.openNotificationListenerSettings(context)) {
                         state.showToast(s.toastNotifSettingsUnavailable)
@@ -1047,9 +1440,9 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
         )
 
         OnboardingStepCard(
-            stepNum = "3",
-            title = s.onboardStep3Title,
-            desc = s.onboardStep3Desc,
+            stepNum = "4",
+            title = s.onboardStep4Title,
+            desc = s.onboardStep4Desc,
             done = crossAppReady,
             enableLabel = s.onboardGoEnable,
             enabledLabel = s.onboardEnabled,
@@ -1067,7 +1460,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
 
         Spacer(Modifier.height(6.dp))
 
-        val allDone = doneCount == 3
+        val allDone = doneCount == 4
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1302,13 +1695,58 @@ private fun AppearancePage(state: PietoUiState) {
     }
 }
 
+private fun readBackupBytesChecked(
+    context: Context,
+    uri: Uri,
+    cannotReadMessage: String,
+    tooLargeMessage: (Long) -> String,
+    maxBytes: Long = PietoBackupEngine.MAX_BACKUP_BYTES,
+): ByteArray {
+    val maxMb = maxBytes / (1024L * 1024L)
+    val declaredLength = runCatching {
+        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+    }.getOrNull() ?: -1L
+    if (declaredLength > maxBytes) {
+        throw BackupException(tooLargeMessage(maxMb))
+    }
+    val input = context.contentResolver.openInputStream(uri)
+        ?: throw IOException(cannotReadMessage)
+    return input.use { stream ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                throw BackupException(tooLargeMessage(maxMb))
+            }
+            out.write(buf, 0, read)
+        }
+        out.toByteArray()
+    }
+}
+
 @Composable
 private fun BackupPage(state: PietoUiState) {
     val c = LocalPietoColors.current
     val s = LocalPietoStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val engine = remember(context) { PietoBackupEngine.create(context) }
+    val exportEngine = remember(context) {
+        PietoBackupEngine.create(
+            context = context,
+            beforeDataAccess = { PietoRuntimeController.stopAndWait(context) },
+        )
+    }
+    val importEngine = remember(context) {
+        PietoBackupEngine.create(
+            context = context,
+            beforeDataAccess = { PietoRuntimeController.stopAndWait(context) },
+            afterDataAccess = {},
+        )
+    }
 
     var busyLabel by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
@@ -1319,22 +1757,23 @@ private fun BackupPage(state: PietoUiState) {
     suspend fun performImport(uri: Uri, replace: Boolean) {
         try {
             val manifest = withContext(Dispatchers.IO) {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IOException("无法读取所选文件")
-                engine.import(ByteArrayInputStream(bytes), replace = replace)
+                val bytes = readBackupBytesChecked(context, uri, s.backupCannotReadFile, s.backupFileTooLarge)
+                importEngine.import(ByteArrayInputStream(bytes), replace = replace)
             }
-            state.loadPersistedPreferences(context)
-            PietoRuntimeController.restart(context)
             val msg = s.backupRestoredCount(manifest.entries.size)
             statusText = msg
             statusIsError = false
             state.showToast(msg)
+            delay(600L)
+            PietoBackupEngine.restartAppProcess(context)
         } catch (e: BackupException) {
+            runCatching { PietoRuntimeController.start(context) }
             val msg = e.message ?: s.backupRestoreFailed
             statusText = msg
             statusIsError = true
             state.showToast(msg)
         } catch (e: Exception) {
+            runCatching { PietoRuntimeController.start(context) }
             val msg = e.message?.takeIf { it.isNotBlank() } ?: s.backupRestoreFailed
             statusText = msg
             statusIsError = true
@@ -1353,8 +1792,8 @@ private fun BackupPage(state: PietoUiState) {
             try {
                 val manifest = withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { out ->
-                        engine.export(out)
-                    } ?: throw IOException("无法写入目标文件")
+                        exportEngine.export(out)
+                    } ?: throw IOException(s.backupCannotWriteFile)
                 }
                 val msg = s.backupExportedCount(manifest.entries.size)
                 statusText = msg
@@ -1382,9 +1821,8 @@ private fun BackupPage(state: PietoUiState) {
             statusIsError = false
             try {
                 val (manifest, hasExisting) = withContext(Dispatchers.IO) {
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IOException("无法读取所选文件")
-                    engine.inspect(ByteArrayInputStream(bytes)) to engine.hasExistingData()
+                    val bytes = readBackupBytesChecked(context, uri, s.backupCannotReadFile, s.backupFileTooLarge)
+                    importEngine.inspect(ByteArrayInputStream(bytes)) to importEngine.hasExistingData()
                 }
                 if (hasExisting) {
                     pendingImportUri = uri
@@ -1536,23 +1974,53 @@ private fun NavRow(
     onClick: () -> Unit,
 ) {
     val c = LocalPietoColors.current
+    val stackValueBelow = value != null && (
+        value.length > 14 || (title.length + value.length) > 24
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (icon != null) {
-                PietoIcon(icon, tint = c.textPrimary, size = 17.dp)
-            }
-            Text(title, color = c.textPrimary, fontSize = 15.sp)
+        if (icon != null) {
+            PietoIcon(icon, tint = c.textPrimary, size = 17.dp)
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (value != null) {
-                Text(value, color = valueColor ?: c.textSecondary, fontSize = 12.5.sp)
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                color = c.textPrimary,
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (stackValueBelow && value != null) {
+                Text(
+                    text = value,
+                    color = valueColor ?: c.textSecondary,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (!stackValueBelow && value != null) {
+                Text(
+                    text = value,
+                    color = valueColor ?: c.textSecondary,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             PietoIcon(IconKind.ChevronRight, tint = c.textMuted, size = 16.dp)
         }
@@ -1608,7 +2076,7 @@ private fun SegmentedRow(
                     .clip(RoundedCornerShape(15.dp))
                     .background(if (active) c.surfaceElevated else Color.Transparent)
                     .clickable { onSelect(opt) }
-                    .padding(vertical = 9.dp),
+                    .padding(horizontal = 6.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1616,6 +2084,9 @@ private fun SegmentedRow(
                     color = if (active) c.textPrimary else c.textSecondary,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

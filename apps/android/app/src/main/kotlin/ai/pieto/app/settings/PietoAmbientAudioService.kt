@@ -1,0 +1,827 @@
+package ai.pieto.app.settings
+
+import ai.pieto.app.MainActivity
+import ai.pieto.app.ambient.AmbientHealthMonitor
+import ai.pieto.app.ambient.AmbientModelManager
+import ai.pieto.app.ambient.AmbientPowerGovernor
+import ai.pieto.app.ambient.AmbientReplayHook
+import ai.pieto.app.ambient.AmbientRuntimeState
+import ai.pieto.app.ambient.KnownSpeakerProfile
+import ai.pieto.app.ambient.MicAudioCapture
+import ai.pieto.app.ambient.SherpaSenseVoiceTranscriber
+import ai.pieto.app.ambient.SherpaSileroVadSegmenter
+import ai.pieto.app.ambient.SherpaSpeakerExtractor
+import ai.pieto.app.ambient.SpeakerRouter
+import ai.pieto.app.ambient.SpeechTranscriber
+import ai.pieto.app.ambient.UtteranceSegment
+import ai.pieto.app.ambient.VadSegmenter
+import ai.pieto.app.ambient.VoiceprintStore
+import ai.pieto.app.runtime.PietoRuntimeController
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.Process
+import android.util.Log
+import java.time.LocalTime
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * 「听你所听」Android 前台监听服务（Spec Phase A）：
+ * - 合规 `microphone` 类型前台服务，通知栏常驻真实运行状态 +「暂停/恢复」「切换模式」快捷按钮；
+ * - 采集协程（AudioRecord + L1 门槛 + VAD）与推理协程（SenseVoice 转写 + 短持唤醒锁 + Outbox 投递）解耦；
+ * - 集成冲突避让（通话/微信语音）、外放避让（isMusicActive）、引擎探活与断线补发、10 分钟闲时/低内存卸载、连续 10s 全零假活检测；
+ * - 维护轻量后台 SSE 订阅，App 在后台时收到 `ambient.cue` 推送静默通知；
+ * - Debug 构建支持 `ai.pieto.app.AMBIENT_REPLAY` 广播注入 WAV 或文本进行回归测试。
+ */
+class PietoAmbientAudioService : Service() {
+    companion object {
+        private const val TAG = "PietoAmbientAudio"
+        private const val NOTIFICATION_ID = 8789
+        private const val CUE_NOTIFICATION_ID = 8790
+        private const val RESUME_NOTIFICATION_ID = 8791
+
+        private const val ACTION_START = "ai.pieto.app.ambient.START"
+        private const val ACTION_STOP = "ai.pieto.app.ambient.STOP"
+        private const val ACTION_TOGGLE_PAUSE = "ai.pieto.app.ambient.TOGGLE_PAUSE"
+        private const val ACTION_TOGGLE_MODE = "ai.pieto.app.ambient.TOGGLE_MODE"
+        private const val ACTION_MODE_UPDATED = "ai.pieto.app.ambient.MODE_UPDATED"
+        private const val ACTION_RELOAD_VOICEPRINT = "ai.pieto.app.ambient.RELOAD_VOICEPRINT"
+        private const val ACTION_CUE_FEEDBACK = "ai.pieto.app.ambient.CUE_FEEDBACK"
+        private const val UI_PREFS_NAME = "pieto_ui_prefs"
+        private const val KEY_AMBIENT_MODE = "ambient_mode"
+        private const val EXTRA_CUE_ID = "cueId"
+        private const val EXTRA_CUE_OUTCOME = "outcome"
+
+        fun notifyVoiceprintUpdated(context: Context) {
+            val app = context.applicationContext ?: context
+            if (_runtimeState.value == AmbientRuntimeState.Stopped) return
+            runCatching {
+                app.startService(Intent(app, PietoAmbientAudioService::class.java).setAction(ACTION_RELOAD_VOICEPRINT))
+            }
+        }
+
+        private const val ENGINE_PROBE_INTERVAL_MS = 15_000L
+        private const val INFERENCE_TIMEOUT_MS = 5_000L
+        private const val POWER_SIGNAL_POLL_MS = 5_000L
+
+        private val _runtimeState = MutableStateFlow(AmbientRuntimeState.Stopped)
+        val runtimeState: StateFlow<AmbientRuntimeState> = _runtimeState.asStateFlow()
+
+        private val _currentMode = MutableStateFlow(AmbientMode.Passive)
+        val currentMode: StateFlow<AmbientMode> = _currentMode.asStateFlow()
+
+        /** 最近一帧环境麦的响度（0..1），供聊天页顶部声波指示条使用。 */
+        private val _inputLevel = MutableStateFlow(0f)
+        val inputLevel: StateFlow<Float> = _inputLevel.asStateFlow()
+
+        fun updateCurrentMode(context: Context, mode: AmbientMode) {
+            if (_currentMode.value == mode) return
+            _currentMode.value = mode
+            if (_runtimeState.value == AmbientRuntimeState.Stopped) return
+            val app = context.applicationContext ?: context
+            runCatching {
+                app.startService(
+                    Intent(app, PietoAmbientAudioService::class.java).setAction(ACTION_MODE_UPDATED),
+                )
+            }
+        }
+
+        /** 必须由前台调用（Android 14+ 限制 microphone 前台服务仅可从前台启动）。 */
+        fun start(context: Context) {
+            val app = context.applicationContext ?: context
+            if (!PietoAppLinkStore.hasAudioPermission(app)) {
+                _runtimeState.value = AmbientRuntimeState.Stopped
+                return
+            }
+            val intent = Intent(app, PietoAmbientAudioService::class.java).setAction(ACTION_START)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    app.startForegroundService(intent)
+                } else {
+                    app.startService(intent)
+                }
+            }.onFailure { t ->
+                Log.w(TAG, "Failed to start PietoAmbientAudioService: ${t.message}")
+                _runtimeState.value = AmbientRuntimeState.NeedsUserResume
+            }
+        }
+
+        fun stop(context: Context) {
+            val app = context.applicationContext ?: context
+            runCatching {
+                app.stopService(Intent(app, PietoAmbientAudioService::class.java))
+            }
+            _runtimeState.value = AmbientRuntimeState.Stopped
+        }
+
+        internal fun shouldRun(config: AppLinkConfig, hasAudioPermission: Boolean): Boolean =
+            config.ambientListeningEnabled && hasAudioPermission
+
+        fun syncWithConfig(context: Context, config: AppLinkConfig) {
+            if (shouldRun(config, PietoAppLinkStore.hasAudioPermission(context))) {
+                start(context)
+            } else {
+                stop(context)
+            }
+        }
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private lateinit var modelManager: AmbientModelManager
+    private lateinit var voiceprintStore: VoiceprintStore
+    private lateinit var transcriber: SpeechTranscriber
+    private lateinit var speakerExtractor: SherpaSpeakerExtractor
+    private lateinit var speakerRouter: SpeakerRouter
+    private lateinit var powerGovernor: AmbientPowerGovernor
+    private lateinit var vad: VadSegmenter
+    private lateinit var healthMonitor: AmbientHealthMonitor
+    private var conflictMonitor: AmbientMicConflictMonitor? = null
+    private var audioManager: AudioManager? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private val segmentChannel = Channel<UtteranceSegment>(capacity = 8)
+    private var captureJob: Job? = null
+    private var inferenceJob: Job? = null
+    private var probeJob: Job? = null
+    private var sseJob: Job? = null
+    @Volatile
+    private var activeCapture: MicAudioCapture? = null
+    @Volatile
+    private var smoothedInputLevel = 0f
+
+    @Volatile
+    private var userPaused = false
+    @Volatile
+    private var micConflictBlocked = false
+    @Volatile
+    private var engineAvailable = true
+    @Volatile
+    private var lastPowerSignalPollMs: Long = 0L
+    @Volatile
+    private var cachedPowerSignals: AmbientPowerGovernor.Signals? = null
+
+    private var replayHook: AutoCloseable? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        _currentMode.value = AmbientMode.parse(
+            getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_AMBIENT_MODE, null),
+        )
+        PietoNotifications.ensureChannels(this)
+        modelManager = AmbientModelManager(this)
+        voiceprintStore = modelManager.voiceprintStore
+        transcriber = SherpaSenseVoiceTranscriber(modelManager = modelManager, numThreads = 2)
+        speakerExtractor = SherpaSpeakerExtractor(modelManager = modelManager, numThreads = 2)
+        speakerRouter = SpeakerRouter()
+        reloadVoiceprintsIntoRouter()
+        powerGovernor = AmbientPowerGovernor(this)
+        vad = SherpaSileroVadSegmenter(modelFile = modelManager.vadModelFile)
+        healthMonitor = AmbientHealthMonitor()
+        audioManager = getSystemService(AudioManager::class.java)
+        wakeLock = getSystemService(PowerManager::class.java)?.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "pieto:ambient-inference",
+        )?.apply { setReferenceCounted(false) }
+
+        serviceScope.launch {
+            healthMonitor.state.collect { st ->
+                _runtimeState.value = st
+                updateForegroundNotification()
+            }
+        }
+
+        conflictMonitor = AmbientMicConflictMonitor(
+            context = this,
+            ownSessionIdProvider = { activeCapture?.audioSessionId ?: -1 },
+        ) { blocked ->
+            micConflictBlocked = blocked
+            if (blocked) {
+                stopCaptureLoop()
+                if (healthMonitor.state.value == AmbientRuntimeState.Running) {
+                    healthMonitor.setState(AmbientRuntimeState.PausedConflict)
+                }
+            } else if (!userPaused && healthMonitor.state.value == AmbientRuntimeState.PausedConflict) {
+                healthMonitor.setState(AmbientRuntimeState.Running)
+                startCaptureLoop()
+            }
+        }
+
+        replayHook = AmbientReplayHook.register(this, serviceScope) { seg ->
+            segmentChannel.trySend(seg)
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundSafely()
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_PAUSE -> {
+                userPaused = !userPaused
+                if (userPaused) {
+                    stopCaptureLoop()
+                    healthMonitor.setState(AmbientRuntimeState.Stopped)
+                } else {
+                    healthMonitor.setState(AmbientRuntimeState.Running)
+                    startCaptureLoop()
+                }
+                return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_MODE -> {
+                val next = _currentMode.value.toggled()
+                _currentMode.value = next
+                PietoEventForwarder.syncAmbientMode(next)
+                updateForegroundNotification()
+                return START_NOT_STICKY
+            }
+            ACTION_MODE_UPDATED -> {
+                PietoEventForwarder.syncAmbientMode(_currentMode.value)
+                updateForegroundNotification()
+                return START_NOT_STICKY
+            }
+            ACTION_RELOAD_VOICEPRINT -> {
+                reloadVoiceprintsIntoRouter()
+                return START_NOT_STICKY
+            }
+            ACTION_CUE_FEEDBACK -> {
+                val cueId = intent.getStringExtra(EXTRA_CUE_ID).orEmpty()
+                val outcome = intent.getStringExtra(EXTRA_CUE_OUTCOME).orEmpty()
+                if (outcome != ProactiveCueFeedback.OUTCOME_IGNORED) {
+                    getSystemService(NotificationManager::class.java)?.cancel(CUE_NOTIFICATION_ID)
+                }
+                sendCueFeedback(cueId, outcome)
+                return START_NOT_STICKY
+            }
+        }
+
+        val config = PietoAppLinkStore.loadConfig(this)
+        if (!shouldRun(config, PietoAppLinkStore.hasAudioPermission(this))) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        conflictMonitor?.start()
+        PietoEventForwarder.syncAmbientMode(_currentMode.value)
+
+        startInferenceLoop()
+        micConflictBlocked = conflictMonitor?.isMicBusy() == true
+        if (!userPaused && !micConflictBlocked) {
+            healthMonitor.setState(AmbientRuntimeState.Running)
+            startCaptureLoop()
+        } else if (!userPaused && micConflictBlocked) {
+            healthMonitor.setState(AmbientRuntimeState.PausedConflict)
+        }
+        startEngineProbeLoop()
+        startBackgroundCueSseLoop()
+
+        return START_NOT_STICKY
+    }
+
+    private fun reloadVoiceprintsIntoRouter() {
+        speakerRouter.setUserVoiceprint(voiceprintStore.loadUserVoiceprint())
+        val known = voiceprintStore.listKnown().map {
+            KnownSpeakerProfile(
+                id = it.id,
+                name = it.name,
+                note = it.note,
+                embedding = it.embedding,
+            )
+        }
+        speakerRouter.setKnownVoiceprints(known)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            serviceScope.launch(Dispatchers.IO) {
+                runCatching { transcriber.unload() }
+                runCatching { speakerExtractor.unload() }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        runCatching { replayHook?.close() }
+        replayHook = null
+        conflictMonitor?.stop()
+        val pendingCaptureJob = captureJob
+        stopCaptureLoop()
+        probeJob?.cancel()
+        sseJob?.cancel()
+        inferenceJob?.cancel()
+        segmentChannel.close()
+        runCatching {
+            runBlocking {
+                withTimeoutOrNull(400L) {
+                    pendingCaptureJob?.join()
+                }
+            }
+        }
+        runCatching { vad.close() }
+        runCatching { transcriber.close() }
+        runCatching { speakerExtractor.unload() }
+        speakerRouter.resetOtherClusters()
+        powerGovernor.reset()
+        releaseWakeLock()
+        healthMonitor.reset()
+        _runtimeState.value = AmbientRuntimeState.Stopped
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun startForegroundSafely() {
+        runCatching {
+            val notif = buildForegroundNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
+        }.onFailure { t ->
+            Log.w(TAG, "startForegroundSafely failed: ${t.message}")
+        }
+    }
+
+    private fun startCaptureLoop() {
+        if (captureJob?.isActive == true) return
+        val capture = MicAudioCapture(
+            onDeadMic = {
+                Log.w(TAG, "Dead mic detected (10s all-zero PCM); requesting foreground user resume")
+                healthMonitor.reportDeadMic()
+                stopCaptureLoop()
+                postTapToResumeNotification()
+            },
+        )
+        activeCapture = capture
+        captureJob = serviceScope.launch(Dispatchers.IO) {
+            if (modelManager.hasBundledModels() &&
+                (!modelManager.isVadModelReady() || !modelManager.isSpeakerModelReady() || !modelManager.isAsrModelReady())
+            ) {
+                modelManager.ensureBundledModelsReady()
+            }
+            if (!vad.isAvailable()) {
+                Log.e(TAG, "Silero VAD model unavailable; stopping ambient capture instead of falling back to energy VAD")
+                healthMonitor.setState(AmbientRuntimeState.ModelMissing)
+                return@launch
+            }
+            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+            if (!capture.start()) {
+                healthMonitor.reportDeadMic()
+                postTapToResumeNotification()
+                return@launch
+            }
+            vad.reset()
+            try {
+                while (isActive && !userPaused && !micConflictBlocked) {
+                    val frame = capture.readFrame()
+                    if (frame == null) {
+                        resetInputLevel()
+                        healthMonitor.reportDeadMic()
+                        postTapToResumeNotification()
+                        break
+                    }
+                    // 引擎不可用时保留麦会话但暂停 VAD 与推理，避免后台重开麦拿不到声音（Spec 7.3）
+                    if (!engineAvailable) {
+                        resetInputLevel()
+                        continue
+                    }
+                    // 功耗与防空转护栏：低电量 / 夜间静默 / 媒体外放 / 持续噪声稀疏抽检（Spec 6.3）
+                    val pauseReason = powerGovernor.evaluatePauseReason(readPowerSignals())
+                    if (pauseReason != null) {
+                        resetInputLevel()
+                        if (healthMonitor.state.value != pauseReason) {
+                            healthMonitor.setState(pauseReason)
+                            vad.reset()
+                        }
+                        continue
+                    } else if (healthMonitor.state.value in setOf(
+                            AmbientRuntimeState.PausedPlayback,
+                            AmbientRuntimeState.PausedLowBattery,
+                            AmbientRuntimeState.PausedQuietHours,
+                        )
+                    ) {
+                        healthMonitor.setState(AmbientRuntimeState.Running)
+                    }
+                    updateInputLevel(frame)
+                    if (!powerGovernor.shouldProcessFrame(System.currentTimeMillis())) {
+                        continue
+                    }
+
+                    val segments = vad.acceptFrame(frame, capture.sampleRate)
+                    for (seg in segments) {
+                        modelManager.markSpeechActivity()
+                        segmentChannel.trySend(seg)
+                    }
+                }
+            } finally {
+                resetInputLevel()
+                capture.stop()
+                if (activeCapture === capture) activeCapture = null
+            }
+        }
+    }
+
+    private fun updateInputLevel(frame: FloatArray) {
+        val target = (MicAudioCapture.computeRms(frame) * 8f).coerceIn(0f, 1f)
+        val decayed = maxOf(target, smoothedInputLevel * 0.82f)
+        val next = if (decayed < 0.01f) 0f else decayed
+        smoothedInputLevel = next
+        if (kotlin.math.abs(next - _inputLevel.value) >= 0.01f || (next == 0f && _inputLevel.value != 0f)) {
+            _inputLevel.value = next
+        }
+    }
+
+    private fun resetInputLevel() {
+        smoothedInputLevel = 0f
+        if (_inputLevel.value != 0f) _inputLevel.value = 0f
+    }
+
+    private fun stopCaptureLoop() {
+        captureJob?.cancel()
+        captureJob = null
+        activeCapture?.stop()
+        activeCapture = null
+        resetInputLevel()
+    }
+
+    private fun startInferenceLoop() {
+        if (inferenceJob?.isActive == true) return
+        inferenceJob = serviceScope.launch(Dispatchers.Default) {
+            if (modelManager.hasBundledModels() &&
+                (!modelManager.isSpeakerModelReady() || !modelManager.isAsrModelReady())
+            ) {
+                modelManager.ensureBundledModelsReady()
+            }
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            for (seg in segmentChannel) {
+                if (!isActive) break
+                if (!transcriber.isAvailable()) {
+                    if (healthMonitor.state.value == AmbientRuntimeState.Running) {
+                        healthMonitor.setState(AmbientRuntimeState.ModelMissing)
+                    }
+                    continue
+                }
+                if (healthMonitor.state.value == AmbientRuntimeState.Degraded) {
+                    continue
+                }
+                acquireShortWakeLock()
+                try {
+                    val result = withTimeoutOrNull(INFERENCE_TIMEOUT_MS) {
+                        val emb = if ((speakerRouter.hasUserVoiceprint() || speakerRouter.hasKnownVoiceprints()) &&
+                            speakerExtractor.isAvailable()
+                        ) {
+                            speakerExtractor.extract(seg.samples, seg.sampleRate)
+                        } else null
+                        val who = speakerRouter.resolve(emb, seg.durationMs, seg.endedAtMs)
+                        val asr = transcriber.transcribe(seg.samples, seg.sampleRate)
+                        Triple(asr, who, emb)
+                    }
+                    if (result == null) {
+                        healthMonitor.recordInferenceTimeout()
+                        continue
+                    }
+                    val (asr, who, emb) = result
+                    val useful = asr != null && asr.text.isNotBlank() && !AmbientSpeechPolicy.isNoise(asr.text)
+                    powerGovernor.recordSegmentOutcome(seg.durationMs, useful, seg.endedAtMs)
+                    if (who.speaker == "other" && emb != null && useful && seg.durationMs >= 1_500L) {
+                        runCatching {
+                            voiceprintStore.upsertPending(
+                                clusterLabel = who.speakerLabel ?: "A",
+                                embedding = emb,
+                                samplePcm = seg.samples,
+                                sampleRate = seg.sampleRate,
+                                sampleText = asr?.text.orEmpty(),
+                                nowMs = seg.endedAtMs,
+                            )
+                        }
+                    }
+                    if (asr != null && asr.text.isNotBlank()) {
+                        PietoEventForwarder.pushAmbientSpeech(
+                            text = asr.text,
+                            timestampMs = seg.endedAtMs,
+                            durationMs = seg.durationMs,
+                            confidence = asr.confidence,
+                            speaker = who.speaker,
+                            speakerLabel = who.speakerLabel,
+                            speakerNote = who.speakerNote,
+                            speakerScore = who.speakerScore,
+                            source = "phone_mic",
+                        )
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Inference step failed: ${t.message}")
+                    healthMonitor.recordInferenceTimeout()
+                } finally {
+                    releaseWakeLock()
+                }
+            }
+        }
+    }
+
+    private fun startEngineProbeLoop() {
+        if (probeJob?.isActive == true) return
+        probeJob = serviceScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val ok = probeEngineHealth()
+                val recovered = healthMonitor.recordEngineProbe(ok)
+                engineAvailable = healthMonitor.state.value != AmbientRuntimeState.WaitingEngine
+                if (recovered) {
+                    PietoEventForwarder.syncAmbientMode(_currentMode.value)
+                    PietoEventForwarder.flushAmbientOutbox()
+                }
+                if (modelManager.shouldUnloadHeavyModels()) {
+                    transcriber.unload()
+                    speakerExtractor.unload()
+                }
+                delay(ENGINE_PROBE_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun readPowerSignals(): AmbientPowerGovernor.Signals {
+        val now = System.currentTimeMillis()
+        val cached = cachedPowerSignals
+        if (cached != null && (now - lastPowerSignalPollMs) in 0 until POWER_SIGNAL_POLL_MS) {
+            return cached
+        }
+        val batteryIntent = runCatching {
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, 100) ?: 100
+        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.coerceAtLeast(1) ?: 100
+        val pct = ((level * 100) / scale).coerceIn(0, 100)
+        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        val nowTime = LocalTime.now()
+        val minuteOfDay = nowTime.hour * 60 + nowTime.minute
+        val musicActive = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
+        return AmbientPowerGovernor.Signals(
+            batteryPercent = pct,
+            isCharging = charging,
+            minuteOfDay = minuteOfDay,
+            isMusicActive = musicActive,
+        ).also {
+            cachedPowerSignals = it
+            lastPowerSignalPollMs = now
+        }
+    }
+
+    private fun probeEngineHealth(): Boolean {
+        val url = PietoEventForwarder.resolveEngineEndpoint("/api/ambient/status")
+        val token = PietoRuntimeController.apiToken()
+        return runCatching {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 1500
+                readTimeout = 2000
+                if (token.isNotEmpty()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+            }
+            try {
+                conn.responseCode in 200..299
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun startBackgroundCueSseLoop() {
+        if (sseJob?.isActive == true) return
+        sseJob = serviceScope.launch(Dispatchers.IO) {
+            val sseUrl = PietoEventForwarder.resolveEngineEndpoint("/api/events")
+            while (isActive) {
+                var conn: HttpURLConnection? = null
+                try {
+                    val token = PietoRuntimeController.apiToken()
+                    conn = (URL(sseUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 3_000
+                        readTimeout = 0
+                        setRequestProperty("Accept", "text/event-stream")
+                        if (token.isNotEmpty()) {
+                            setRequestProperty("Authorization", "Bearer $token")
+                        }
+                    }
+                    if (conn.responseCode !in 200..299) {
+                        delay(4_000)
+                        continue
+                    }
+                    BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                        var eventName = ""
+                        val dataBuf = StringBuilder()
+                        while (isActive) {
+                            val line = reader.readLine() ?: break
+                            when {
+                                line.startsWith("event:") -> eventName = line.removePrefix("event:").trim()
+                                line.startsWith("data:") -> {
+                                    if (dataBuf.isNotEmpty()) dataBuf.append('\n')
+                                    dataBuf.append(line.removePrefix("data:").trim())
+                                }
+                                line.isEmpty() -> {
+                                    if (eventName == "ambient.cue" && dataBuf.isNotEmpty()) {
+                                        handleBackgroundCueJson(dataBuf.toString())
+                                    }
+                                    eventName = ""
+                                    dataBuf.setLength(0)
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // 断线静默重连
+                } finally {
+                    runCatching { conn?.disconnect() }
+                }
+                delay(4_000)
+            }
+        }
+    }
+
+    private fun handleBackgroundCueJson(raw: String) {
+        val cue = ProactiveCueFeedback.parseCue(raw) ?: return
+        // 引擎按用户对主动提醒的采纳/忽略/嫌烦算出「该闭嘴」时，只留聊天气泡，不弹系统通知
+        if (!cue.notify) return
+        postCueNotification(cue)
+    }
+
+    private fun cueFeedbackIntent(cueId: String, outcome: String, requestCode: Int): PendingIntent =
+        PendingIntent.getService(
+            this,
+            requestCode,
+            Intent(this, PietoAmbientAudioService::class.java)
+                .setAction(ACTION_CUE_FEEDBACK)
+                .putExtra(EXTRA_CUE_ID, cueId)
+                .putExtra(EXTRA_CUE_OUTCOME, outcome),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun sendCueFeedback(cueId: String, outcome: String) {
+        val body = ProactiveCueFeedback.buildFeedbackJson(cueId, outcome) ?: return
+        serviceScope.launch(Dispatchers.IO) {
+            runCatching {
+                PietoEventForwarder.postJson(
+                    PietoEventForwarder.resolveEngineEndpoint(ProactiveCueFeedback.FEEDBACK_PATH),
+                    body,
+                )
+            }
+        }
+    }
+
+    private fun postCueNotification(cue: ProactiveCueFeedback.Cue) {
+        if (PietoNotifications.checkDelivery(this) != DeliveryDecision.Allowed) return
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val openPi = PendingIntent.getActivity(
+            this,
+            CUE_NOTIFICATION_ID,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = Notification.Builder(this, PietoNotifications.CHANNEL_ATTENTION)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle(cue.headline)
+            .setContentText(cue.detail)
+            .setStyle(Notification.BigTextStyle().bigText(cue.detail))
+            .setContentIntent(openPi)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+        if (ProactiveCueFeedback.supportsFeedback(cue)) {
+            builder
+                .setDeleteIntent(cueFeedbackIntent(cue.id, ProactiveCueFeedback.OUTCOME_IGNORED, CUE_NOTIFICATION_ID + 1))
+                .addAction(
+                    Notification.Action.Builder(
+                        null,
+                        "有用",
+                        cueFeedbackIntent(cue.id, ProactiveCueFeedback.OUTCOME_ADOPTED, CUE_NOTIFICATION_ID + 2),
+                    ).build(),
+                )
+                .addAction(
+                    Notification.Action.Builder(
+                        null,
+                        "别烦我",
+                        cueFeedbackIntent(cue.id, ProactiveCueFeedback.OUTCOME_ANNOYED, CUE_NOTIFICATION_ID + 3),
+                    ).build(),
+                )
+        }
+        runCatching { nm.notify(CUE_NOTIFICATION_ID, builder.build()) }
+    }
+
+    private fun postTapToResumeNotification() {
+        if (PietoNotifications.checkDelivery(this) != DeliveryDecision.Allowed) return
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val openPi = PendingIntent.getActivity(
+            this,
+            RESUME_NOTIFICATION_ID,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notif = Notification.Builder(this, PietoNotifications.CHANNEL_RESULT)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("旁听已暂停，点一下恢复")
+            .setContentText("系统回收了后台麦克风权限，打开 Pieto 即可恢复收音。")
+            .setContentIntent(openPi)
+            .setAutoCancel(true)
+            .build()
+        runCatching { nm.notify(RESUME_NOTIFICATION_ID, notif) }
+    }
+
+    private fun buildForegroundNotification(): Notification {
+        val st = _runtimeState.value
+        val modeLabel = if (_currentMode.value == AmbientMode.Tactical) "高敏军师" else "日常旁听"
+        val title = "${st.labelZh} · $modeLabel"
+        val text = if (userPaused) "已手动暂停，点击恢复" else "仅本地处理人声，不上传原始音频"
+
+        val openPi = PendingIntent.getActivity(
+            this,
+            100,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val pausePi = PendingIntent.getService(
+            this,
+            101,
+            Intent(this, PietoAmbientAudioService::class.java).setAction(ACTION_TOGGLE_PAUSE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val modePi = PendingIntent.getService(
+            this,
+            102,
+            Intent(this, PietoAmbientAudioService::class.java).setAction(ACTION_TOGGLE_MODE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        return Notification.Builder(this, PietoNotifications.CHANNEL_PROGRESS)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(true)
+            .setContentIntent(openPi)
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    if (userPaused) "恢复" else "暂停",
+                    pausePi,
+                ).build(),
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    if (_currentMode.value == AmbientMode.Tactical) "切回日常" else "切高敏",
+                    modePi,
+                ).build(),
+            )
+            .build()
+    }
+
+    private fun updateForegroundNotification() {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        runCatching { nm.notify(NOTIFICATION_ID, buildForegroundNotification()) }
+    }
+
+    private fun acquireShortWakeLock() {
+        runCatching {
+            val wl = wakeLock ?: return
+            if (!wl.isHeld) wl.acquire(INFERENCE_TIMEOUT_MS)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            val wl = wakeLock ?: return
+            if (wl.isHeld) wl.release()
+        }
+    }
+}

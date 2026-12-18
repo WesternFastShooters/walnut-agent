@@ -1,19 +1,33 @@
 package ai.pieto.app.ui.model
 
+import ai.pieto.app.data.BalanceResult
+import ai.pieto.app.data.BalanceStatus
+import ai.pieto.app.data.BalanceUiState
 import ai.pieto.app.data.BootstrapPayload
+import ai.pieto.app.data.DeepSeekBalanceClient
 import ai.pieto.app.data.MessageSegmentDto
 import ai.pieto.app.data.PhoneLiveStateDto
 import ai.pieto.app.data.PhonePendingPromptDto
 import ai.pieto.app.data.PhoneStepDto
 import ai.pieto.app.data.PietoApiClient
+import ai.pieto.app.data.PietoApiException
 import ai.pieto.app.data.ServerApprovalDto
+import ai.pieto.app.data.ServerConnectCardDto
 import ai.pieto.app.data.ServerChannelDto
 import ai.pieto.app.data.ServerMessageDto
+import ai.pieto.app.data.ServerMessageSearchMatchDto
+import ai.pieto.app.data.ServerScheduleDto
 import ai.pieto.app.data.ServerSummaryDto
 import ai.pieto.app.data.ServerTaskDto
 import ai.pieto.app.i18n.AppLanguage
-import ai.pieto.app.settings.AppLinkConfig
+import ai.pieto.app.i18n.PietoStrings
+import ai.pieto.app.runtime.PietoRuntimeController
+import ai.pieto.app.settings.AmbientMode
+import ai.pieto.app.settings.AppLinkUsage
+import ai.pieto.app.settings.PietoAmbientAudioService
 import ai.pieto.app.settings.PietoAppLinkStore
+import ai.pieto.app.settings.PietoEventForwarder
+import ai.pieto.app.settings.PietoNoticeListenerService
 import ai.pieto.app.settings.PietoNotifications
 import ai.pieto.app.settings.PietoPreferences
 import ai.pieto.app.settings.ScheduledQuietHours
@@ -32,13 +46,38 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.time.LocalDate
+import java.time.YearMonth
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.roundToInt
+
+data class AmbientCueItem(
+    val channelId: String,
+    val mode: AmbientMode,
+    val triggerReason: String,
+    val priority: String,
+    val headline: String,
+    val detail: String,
+    val timestampMs: Long,
+)
 
 enum class HomeTab {
     Chat,
@@ -67,6 +106,16 @@ data class ChannelItem(
     val iconTint: Color = Color(0xFF7EA8D6),
 )
 
+data class TaskChecklistItem(
+    val content: String,
+    val status: String = "pending",
+) {
+    val isDone: Boolean
+        get() = status == "completed" || status == "done"
+    val isInProgress: Boolean
+        get() = status == "in_progress" || status == "working"
+}
+
 data class ActiveTaskItem(
     val id: String,
     val channelId: String,
@@ -78,9 +127,10 @@ data class ActiveTaskItem(
     val originMessage: String = "",
     val questionText: String? = null,
     val questionOptions: List<String> = emptyList(),
-    val updatedLabel: String = "刚刚",
+    val updatedLabel: String = "",
     val done: Boolean = false,
     val cardType: String? = null,
+    val checklist: List<TaskChecklistItem> = emptyList(),
 )
 
 data class LivingSummaryItem(
@@ -88,7 +138,7 @@ data class LivingSummaryItem(
     val channelId: String,
     val title: String,
     val updatedLabel: String,
-    val dateDay: Int,
+    val date: LocalDate,
     val markdown: String,
     val pinned: Boolean = false,
 )
@@ -97,6 +147,146 @@ data class QuoteRef(
     val label: String,
     val snippet: String,
     val messageId: Long? = null,
+)
+
+data class MessageSearchHit(
+    val id: Long,
+    val channelId: String,
+    val channelName: String,
+    val role: String,
+    val text: String,
+    val time: String,
+    val timestampMs: Long,
+)
+
+enum class GlobalAttentionKind {
+    Approval,
+    TaskNeedsInput,
+    PhoneAttention,
+}
+
+data class GlobalAttentionItem(
+    val kind: GlobalAttentionKind,
+    val title: String,
+    val subtitle: String,
+    val channelId: String?,
+    val taskId: String? = null,
+    val createdAtMs: Long = 0L,
+    val totalCount: Int = 1,
+)
+
+data class ScheduledTaskItem(
+    val id: String,
+    val kind: String,
+    val title: String,
+    val prompt: String,
+    val status: String, // active | paused | ended
+    val scheduledAt: String,
+    val ruleLabel: String,
+    val nextRunLabel: String,
+    val lastRunLabel: String?,
+    val channelId: String,
+    val channelName: String,
+    val executionActive: Boolean = false,
+)
+
+private fun formatIsoLocal(iso: String?): String? {
+    val raw = iso?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    return runCatching {
+        val instant = java.time.Instant.parse(raw)
+        val local = instant.atZone(java.time.ZoneId.systemDefault())
+        val now = java.time.ZonedDateTime.now()
+        val timeStr = String.format("%02d:%02d", local.hour, local.minute)
+        when (local.toLocalDate()) {
+            now.toLocalDate() -> timeStr
+            now.toLocalDate().plusDays(1) -> "明天 $timeStr"
+            else -> "${local.monthValue}/${local.dayOfMonth} $timeStr"
+        }
+    }.getOrNull() ?: raw.take(16).replace("T", " ")
+}
+
+private fun formatScheduleRule(dto: ServerScheduleDto): String {
+    val hhmm = dto.time?.take(5)
+    return when (dto.kind) {
+        "daily" -> if (!hhmm.isNullOrBlank()) "每天 $hhmm" else "每天"
+        "weekly" -> {
+            val days = dto.weekdays.joinToString("、") {
+                when (it) {
+                    1 -> "一"
+                    2 -> "二"
+                    3 -> "三"
+                    4 -> "四"
+                    5 -> "五"
+                    6 -> "六"
+                    7 -> "日"
+                    else -> it.toString()
+                }
+            }
+            val prefix = if (days.isNotBlank()) "每周$days" else "每周"
+            if (!hhmm.isNullOrBlank()) "$prefix $hhmm" else prefix
+        }
+        "every" -> {
+            val sec = dto.everySeconds ?: 0
+            when {
+                sec >= 3600 && sec % 3600 == 0 -> "每 ${sec / 3600} 小时"
+                sec >= 60 && sec % 60 == 0 -> "每 ${sec / 60} 分钟"
+                sec > 0 -> "每 $sec 秒"
+                else -> "周期提醒"
+            }
+        }
+        "cron" -> dto.expression?.takeIf { it.isNotBlank() }?.let { "Cron: $it" } ?: "定时规则"
+        "rrule" -> dto.rrule?.takeIf { it.isNotBlank() } ?: "重复规则"
+        "after", "at" -> formatIsoLocal(dto.scheduledAt)?.let { "单次 · $it" } ?: "单次提醒"
+        else -> formatIsoLocal(dto.scheduledAt) ?: "定时提醒"
+    }
+}
+
+internal fun ServerScheduleDto.toUi(): ScheduledTaskItem = ScheduledTaskItem(
+    id = id,
+    kind = kind,
+    title = title.ifBlank { prompt.take(24) },
+    prompt = prompt,
+    status = status,
+    scheduledAt = scheduledAt,
+    ruleLabel = formatScheduleRule(this),
+    nextRunLabel = formatIsoLocal(scheduledAt) ?: scheduledAt,
+    lastRunLabel = formatIsoLocal(lastDeliveredAt),
+    channelId = channelId.ifBlank { "everything" },
+    channelName = channelName,
+    executionActive = executionActive,
+)
+
+data class ConnectCardItem(
+    val id: String,
+    val taskId: String? = null,
+    val channelId: String? = null,
+    val appId: String = "",
+    val appName: String = "",
+    val purpose: String = "",
+    val url: String? = null,
+    val code: String? = null,
+    val status: String = "pending",
+    val accountLabel: String? = null,
+    val reason: String = "",
+    val createdAt: Long = 0L,
+    val expiresAt: Long = 0L,
+)
+
+private fun ServerConnectCardDto.toUi(): ConnectCardItem = ConnectCardItem(
+    id = id,
+    taskId = taskId,
+    channelId = channelId,
+    appId = appId,
+    appName = appName.ifBlank { appId },
+    purpose = purpose,
+    url = url,
+    code = code,
+    status = status,
+    accountLabel = accountLabel,
+    reason = reason,
+    createdAt = createdAt,
+    expiresAt = expiresAt,
 )
 
 data class PendingApprovalItem(
@@ -120,10 +310,12 @@ sealed class MessageSegment {
         val id: String,
         val uri: String,
         val mimeType: String = "image/jpeg",
-        val label: String = "图片",
+        val label: String = "",
         val width: Int = 0,
         val height: Int = 0,
         val dataBase64: String? = null,
+        val attachmentId: String? = null,
+        val storedPath: String? = null,
     ) : MessageSegment()
 
     data class File(
@@ -132,6 +324,9 @@ sealed class MessageSegment {
         val name: String,
         val mimeType: String = "application/octet-stream",
         val sizeBytes: Long = 0L,
+        val dataBase64: String? = null,
+        val attachmentId: String? = null,
+        val storedPath: String? = null,
     ) : MessageSegment()
 }
 
@@ -202,20 +397,53 @@ sealed class ChatMessage(
         val phoneTaskId: String? = null,
         val cardType: String? = null,
         val fromTaskId: String? = null,
+        val dispatchedTaskId: String? = null,
+        val dispatchedTaskTitle: String? = null,
         val taskTitle: String? = null,
+        val taskState: String? = null,
         val artifacts: List<String> = emptyList(),
         val isPending: Boolean = false,
+        val isError: Boolean = false,
+        val errorCode: String? = null,
+        val errorDetail: String? = null,
+        val retryable: Boolean = false,
+        val actionHint: String? = null,
         override val timestampMs: Long = System.currentTimeMillis(),
     ) : ChatMessage(id, channelId, time, timestampMs, replyToMessageId)
 }
 
 enum class Subpage {
     Settings,
-    Listen,
+    UsageBalance,
+    EventListening,
+    AmbientListening,
+    VoiceprintManagement,
     CrossApp,
     Reminders,
     Appearance,
     Backup,
+}
+
+sealed interface EngineState {
+    data object Starting : EngineState
+    data object Offline : EngineState
+    data object NeedsApiKey : EngineState
+    data object Ready : EngineState
+}
+
+enum class SummarySaveState {
+    Saved,
+    Saving,
+    Failed,
+}
+
+fun resolveEngineStateFromBootstrap(mode: String, configured: Boolean): EngineState {
+    val normalizedMode = mode.trim().lowercase(Locale.ROOT)
+    return if (!configured || normalizedMode == "unconfigured") {
+        EngineState.NeedsApiKey
+    } else {
+        EngineState.Ready
+    }
 }
 
 const val PENDING_AI_MESSAGE_ID = -9_876_543_210L
@@ -237,6 +465,8 @@ fun MessageSegment.toDto(): MessageSegmentDto = when (this) {
         width = width,
         height = height,
         dataBase64 = dataBase64,
+        attachmentId = attachmentId,
+        storedPath = storedPath,
     )
     is MessageSegment.File -> MessageSegmentDto.File(
         id = id,
@@ -244,6 +474,9 @@ fun MessageSegment.toDto(): MessageSegmentDto = when (this) {
         name = name,
         mimeType = mimeType,
         sizeBytes = sizeBytes,
+        dataBase64 = dataBase64,
+        attachmentId = attachmentId,
+        storedPath = storedPath,
     )
 }
 
@@ -257,6 +490,8 @@ fun MessageSegmentDto.toUi(): MessageSegment = when (this) {
         width = width,
         height = height,
         dataBase64 = dataBase64,
+        attachmentId = attachmentId,
+        storedPath = storedPath,
     )
     is MessageSegmentDto.File -> MessageSegment.File(
         id = id,
@@ -264,17 +499,23 @@ fun MessageSegmentDto.toUi(): MessageSegment = when (this) {
         name = name,
         mimeType = mimeType,
         sizeBytes = sizeBytes,
+        dataBase64 = dataBase64,
+        attachmentId = attachmentId,
+        storedPath = storedPath,
     )
 }
 
-fun synthesizeSegmentsPlainText(segments: List<MessageSegment>): String {
+fun synthesizeSegmentsPlainText(
+    segments: List<MessageSegment>,
+    strings: PietoStrings = PietoStrings.ZH_HANS,
+): String {
     if (segments.isEmpty()) return ""
     val sb = StringBuilder()
     for (seg in segments) {
         when (seg) {
             is MessageSegment.Text -> sb.append(seg.text)
-            is MessageSegment.Image -> sb.append("[图片: ${seg.label.ifBlank { "图片" }}]")
-            is MessageSegment.File -> sb.append("[文件: ${seg.name.ifBlank { "文件" }}]")
+            is MessageSegment.Image -> sb.append("[${strings.chatPhoto}: ${seg.label.ifBlank { strings.chatPhoto }}]")
+            is MessageSegment.File -> sb.append("[${strings.chatFile}: ${seg.name.ifBlank { strings.chatFile }}]")
         }
     }
     return sb.toString().trim()
@@ -288,20 +529,28 @@ private fun channelVisuals(id: String, isRoot: Boolean): Pair<IconKind, Color> =
     else -> IconKind.Dot to Color(0xFF8BB3DB)
 }
 
-private fun ServerChannelDto.toUi(): ChannelItem {
+private fun ServerChannelDto.toUi(strings: PietoStrings): ChannelItem {
     val (icon, tint) = channelVisuals(id, isRoot)
+    val displayName = if (
+        id == "everything" &&
+        (name.isBlank() || name.equals("Everything", ignoreCase = true))
+    ) {
+        strings.channelRootName
+    } else {
+        name
+    }
     return ChannelItem(
         id = id,
-        name = name,
-        subtitle = description.ifBlank { if (isRoot) "跨频道全局视角 · 默认入口" else "专属聚焦频道" },
+        name = displayName,
+        subtitle = description.ifBlank { if (isRoot) strings.channelRootSubtitle else strings.channelFocusedSubtitle },
         isRoot = isRoot,
         iconKind = icon,
         iconTint = tint,
     )
 }
 
-private fun ServerMessageDto.toUi(): ChatMessage {
-    val t = PietoApiClient.formatShortTime(createdAt)
+private fun ServerMessageDto.toUi(strings: PietoStrings): ChatMessage {
+    val t = PietoApiClient.formatShortTime(createdAt, strings)
     return if (role == "user") {
         ChatMessage.User(
             id = id,
@@ -313,6 +562,7 @@ private fun ServerMessageDto.toUi(): ChatMessage {
             timestampMs = createdAt,
         )
     } else {
+        val isTurnError = meta.delivery == "turn-error"
         ChatMessage.AiPlain(
             id = id,
             channelId = channelId,
@@ -322,9 +572,30 @@ private fun ServerMessageDto.toUi(): ChatMessage {
             phoneTaskId = meta.taskId,
             cardType = meta.cardType,
             fromTaskId = meta.fromTaskId,
+            dispatchedTaskId = meta.dispatchedTaskId,
+            dispatchedTaskTitle = meta.dispatchedTaskTitle,
             taskTitle = meta.taskTitle,
+            taskState = meta.taskState,
             artifacts = meta.artifacts,
             isPending = false,
+            isError = isTurnError,
+            errorCode = meta.errorCode,
+            errorDetail = meta.errorDetail,
+            retryable = meta.retryable ?: (isTurnError && meta.errorCode != "MISSING_CREDENTIAL" && meta.errorCode != "AUTH" && meta.errorCode != "QUOTA"),
+            actionHint = meta.actionHint ?: when (meta.errorCode) {
+                "MISSING_CREDENTIAL", "AUTH" -> "configure_key"
+                "QUOTA" -> "check_balance"
+                else -> when {
+                    isTurnError -> "retry"
+                    (meta.taskState == "needs_input" || meta.taskState == "failed") &&
+                        (content.contains("Shizuku", ignoreCase = true) ||
+                            content.contains("跨应用操作") ||
+                            content.contains("手机操控") ||
+                            content.contains("虚拟屏") ||
+                            content.contains("无障碍")) -> "open_phone_control"
+                    else -> null
+                }
+            },
             timestampMs = createdAt,
         )
     }
@@ -363,40 +634,39 @@ private fun PhoneLiveStateDto.toUi(): PhoneLiveCardState = PhoneLiveCardState(
     updatedAt = updatedAt,
 )
 
-private fun ServerTaskDto.toUi(): ActiveTaskItem {
-    val (label, tone) = when (status) {
-        "ready" -> "待查看" to TaskTone.Emerald
-        "needs_input" -> "等你确认" to TaskTone.Amber
-        "failed" -> "失败" to TaskTone.Rose
-        "stopped" -> "已停止" to TaskTone.Blue
-        "queued" -> "排队中" to TaskTone.Blue
-        else -> "进行中" to TaskTone.Blue
+private fun ServerTaskDto.toUi(strings: PietoStrings): ActiveTaskItem {
+    val tone = when (status) {
+        "ready" -> TaskTone.Emerald
+        "needs_input" -> TaskTone.Amber
+        "failed" -> TaskTone.Rose
+        else -> TaskTone.Blue
     }
     return ActiveTaskItem(
         id = id,
         channelId = channelId,
         title = title,
         rawStatus = status,
-        statusLabel = label,
+        statusLabel = strings.taskStatusLabel(status),
         tone = tone,
         latestReport = latestReport,
         originMessage = originMessage.ifBlank { brief },
         questionText = questionText,
         questionOptions = questionOptions,
-        updatedLabel = PietoApiClient.formatShortTime(updatedAt),
+        updatedLabel = PietoApiClient.formatShortTime(updatedAt, strings),
         done = status == "stopped",
         cardType = cardType,
+        checklist = checklist.map { TaskChecklistItem(content = it.content, status = it.status) },
     )
 }
 
-private fun ServerSummaryDto.toUi(): LivingSummaryItem {
-    val who = if (updatedBy == "user") "你手动编辑" else "Agent 更新"
+private fun ServerSummaryDto.toUi(strings: PietoStrings): LivingSummaryItem {
+    val who = if (updatedBy == "user") strings.summaryUpdatedByUser else strings.summaryUpdatedByAgent
     return LivingSummaryItem(
         id = id,
         channelId = channelId,
         title = title,
-        updatedLabel = "${PietoApiClient.formatShortTime(updatedAt)} · $who",
-        dateDay = PietoApiClient.extractDayOfMonth(updatedAt),
+        updatedLabel = "${PietoApiClient.formatShortTime(updatedAt, strings)} · $who",
+        date = PietoApiClient.extractLocalDate(updatedAt),
         markdown = content,
         pinned = pinned,
     )
@@ -416,35 +686,109 @@ private fun ServerApprovalDto.toUi(): PendingApprovalItem = PendingApprovalItem(
     createdAt = createdAt,
 )
 
+private fun ServerMessageSearchMatchDto.toUi(
+    strings: PietoStrings,
+    fallbackChannelName: String,
+): MessageSearchHit {
+    val resolvedName = if (
+        channelId == "everything" &&
+        (channelName.isBlank() || channelName.equals("Everything", ignoreCase = true))
+    ) {
+        strings.channelRootName
+    } else {
+        channelName.ifBlank { fallbackChannelName }
+    }
+    return MessageSearchHit(
+        id = id,
+        channelId = channelId,
+        channelName = resolvedName,
+        role = role,
+        text = content,
+        time = PietoApiClient.formatShortTime(createdAt, strings),
+        timestampMs = createdAt,
+    )
+}
+
+internal fun formatTokenCount(tokens: Long): String {
+    val safe = tokens.coerceAtLeast(0L)
+    return when {
+        safe < 1_000L -> safe.toString()
+        safe < 999_950L -> "${String.format(Locale.US, "%.1f", safe / 1_000.0).removeSuffix(".0")}K"
+        else -> "${String.format(Locale.US, "%.2f", safe / 1_000_000.0).trimEnd('0').trimEnd('.')}M"
+    }
+}
+
+internal fun formatPercent(fraction: Float): String {
+    val clamped = fraction.coerceIn(0f, 1f)
+    if (clamped > 0f && clamped < 0.01f) return "<1%"
+    return "${(clamped * 100f).roundToInt()}%"
+}
+
 @Stable
 class PietoUiState(
     private val scope: CoroutineScope,
     val api: PietoApiClient = PietoApiClient(),
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val bootstrapRetryCount: Int = 30,
+    private val bootstrapRetryDelayMs: Long = 500L,
+    private val summaryDebounceMs: Long = 350L,
+    val balanceClient: DeepSeekBalanceClient = DeepSeekBalanceClient(),
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    /** 手机操控确认/接管的进程内通道（不经 Node / HTTP，Agent 无法伪造）。 */
+    private val phoneGate: () -> ai.pieto.app.phone.PietoBubbleGate? = {
+        ai.pieto.app.phone.PietoPhoneEnv.peek()?.bubbleGate ?: ai.pieto.app.phone.PietoBubbleGate.shared
+    },
 ) {
     val channels = mutableStateListOf(
         ChannelItem(
             id = "everything",
-            name = "Everything",
-            subtitle = "跨频道全局视角 · 默认入口",
+            name = PietoStrings.ZH_HANS.channelRootName,
+            subtitle = PietoStrings.ZH_HANS.channelRootSubtitle,
             isRoot = true,
             iconKind = IconKind.Layers,
             iconTint = Color(0xFFD18C72),
         ),
     )
 
-    val messages = mutableStateListOf<ChatMessage>(
-        ChatMessage.AiPlain(
-            id = 1L,
-            channelId = "everything",
-            time = "刚刚",
-            text = "正在启动手机本地 DSH 引擎…",
-            timestampMs = System.currentTimeMillis(),
-        ),
-    )
+    // Real persisted backend messages only (no fake placeholder rows).
+    val messages = mutableStateListOf<ChatMessage>()
+
+    // Older-history paging per channel (scroll-to-top loads the previous page via beforeId).
+    val olderHistoryLoadingChannels = mutableStateMapOf<String, Boolean>()
+    private val olderHistoryExhaustedChannels = mutableSetOf<String>()
+
+    fun isLoadingOlderHistory(channelId: String): Boolean = olderHistoryLoadingChannels[channelId] == true
+
+    fun loadOlderMessages(channelId: String = activeChannelId) {
+        if (channelId.isBlank()) return
+        if (isLoadingOlderHistory(channelId) || channelId in olderHistoryExhaustedChannels) return
+        val beforeId = messages
+            .filter { it.channelId == channelId && it.id > 0L }
+            .minOfOrNull { it.id }
+            ?: return
+        olderHistoryLoadingChannels[channelId] = true
+        scope.launch {
+            try {
+                val page = api.fetchChannelMessages(channelId, beforeId = beforeId, limit = OLDER_HISTORY_PAGE_SIZE)
+                if (page.size < OLDER_HISTORY_PAGE_SIZE) {
+                    olderHistoryExhaustedChannels.add(channelId)
+                }
+                mergeHistoricalMessages(page.map { it.toUi(currentStrings) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep not-exhausted so the next scroll to top retries.
+            } finally {
+                olderHistoryLoadingChannels.remove(channelId)
+            }
+        }
+    }
 
     val activeTasks = mutableStateListOf<ActiveTaskItem>()
+    val scheduledTasks = mutableStateListOf<ScheduledTaskItem>()
     val summaries = mutableStateListOf<LivingSummaryItem>()
     val pendingApprovals = mutableStateListOf<PendingApprovalItem>()
+    val connectCards = mutableStateListOf<ConnectCardItem>()
 
     // Live embedded phone control card states keyed by taskId
     val phoneLiveStates = mutableStateMapOf<String, PhoneLiveCardState>()
@@ -452,89 +796,184 @@ class PietoUiState(
     // Channels awaiting the first assistant reply after user send (shows subtle breathing placeholder bubble)
     val awaitingReplyChannels = mutableStateMapOf<String, Long>()
     private val pendingTimeoutJobs = mutableMapOf<String, Job>()
+    val sendingChannels = mutableStateMapOf<String, Boolean>()
+    private val pendingSendKeys = mutableMapOf<String, Pair<String, String>>()
+    private val resolvingApprovalIds = mutableSetOf<String>()
 
-    // Backend live connection status
-    var serverConnected by mutableStateOf(false)
-    var serverMode by mutableStateOf("connecting")
+    fun isSendingInChannel(channelId: String): Boolean = sendingChannels[channelId] == true
+
+    // Backend live connection status (single sealed state machine)
+    var engineState by mutableStateOf<EngineState>(EngineState.Starting)
+        internal set
+    var runtimeErrorMessage by mutableStateOf<String?>(PietoRuntimeController.lastRuntimeError.value)
+        internal set
+    private var runtimeErrorObserverStarted = false
+    var autoOpenApiKeyEditor by mutableStateOf(false)
+    val isApiKeyMissing: Boolean
+        get() = engineState == EngineState.NeedsApiKey
     private var sseStarted = false
-    private var summarySaveJob: Job? = null
+    private var bootstrapJob: Job? = null
+    private val summarySaveJobs = mutableMapOf<String, Job>()
+    private val summaryBaselineSnapshots = mutableMapOf<String, LivingSummaryItem>()
+    private val summaryPinJobs = mutableMapOf<String, Job>()
+    private val summaryPinBaselines = mutableMapOf<String, Boolean>()
+    var summarySaveState by mutableStateOf(SummarySaveState.Saved)
+        internal set
+    var summaryRollbackSeq by mutableIntStateOf(0)
+        internal set
+    var todayUsage by mutableStateOf(AppLinkUsage(date = "", tokensUsed = 0L, callsUsed = 0))
+        internal set
+    var balanceState by mutableStateOf(BalanceUiState())
+        internal set
+    var showUsageSheet by mutableStateOf(false)
+    internal var apiKeyProvider: () -> String = { "" }
+    internal var persistLowBalanceThreshold: (Double) -> Unit = {}
+    private var lastBalanceCheckAtMs: Long = -1L
+    private var balanceJob: Job? = null
 
     // Primary navigation
     var activeChannelId by mutableStateOf("everything")
     var activeHomeTab by mutableStateOf(HomeTab.Chat)
     var summaryViewMode by mutableStateOf(SummaryViewMode.Grid)
-    var selectedCalendarDay by mutableIntStateOf(12)
+    var displayedCalendarMonth by mutableStateOf(YearMonth.now())
+    var selectedCalendarDate by mutableStateOf(LocalDate.now())
     var drawerOpen by mutableStateOf(false)
     val subpageStack = mutableStateListOf<Subpage>()
     var plusDrawerOpen by mutableStateOf(false)
     var contextMenuMsg by mutableStateOf<ChatMessage?>(null)
+    var contextMenuAnchorBounds by mutableStateOf<Rect?>(null)
+    var contextMenuTouchOffset by mutableStateOf<Offset?>(null)
+    var selectTextMsg by mutableStateOf<ChatMessage?>(null)
+
+    fun openContextMenu(msg: ChatMessage, anchorBounds: Rect?, touchOffset: Offset? = null) {
+        contextMenuMsg = msg
+        contextMenuAnchorBounds = anchorBounds
+        contextMenuTouchOffset = touchOffset
+    }
+
+    fun dismissContextMenu() {
+        contextMenuMsg = null
+        contextMenuAnchorBounds = null
+        contextMenuTouchOffset = null
+    }
     var expandedSummary by mutableStateOf<LivingSummaryItem?>(null)
     var expandedTask by mutableStateOf<ActiveTaskItem?>(null)
+    var expandedSchedule by mutableStateOf<ScheduledTaskItem?>(null)
     var highlightedMsgId by mutableStateOf<Long?>(null)
     var scrollToMsgId by mutableStateOf<Long?>(null)
     var forceScrollBottomSeq by mutableIntStateOf(0)
     var incomingMsgSeq by mutableIntStateOf(0)
     var toastMessage by mutableStateOf<String?>(null)
+    var toastIsError by mutableStateOf(false)
     var toastSeq by mutableIntStateOf(0)
 
-    // Chat & Todo input
+    // Chat & Todo input (channel-scoped text + quote drafts preserved across channel switches)
     var inputText by mutableStateOf("")
     var newTaskText by mutableStateOf("")
     var quoteRef by mutableStateOf<QuoteRef?>(null)
+    private val channelInputDrafts = mutableMapOf<String, String>()
+    private val channelQuoteDrafts = mutableMapOf<String, QuoteRef?>()
     var drawerSearchQuery by mutableStateOf("")
-    var updateAvailable by mutableStateOf(false)
-
-    // Audio toggle
-    var readAloudOn by mutableStateOf(false)
+    val drawerSearchHits = mutableStateListOf<MessageSearchHit>()
+    var drawerSearchLoading by mutableStateOf(false)
+    private var drawerSearchJob: Job? = null
+    private var jumpToMessageJob: Job? = null
 
     // Settings state
     var phoneControlReady by mutableStateOf(false)
     var crossAppEnabled by mutableStateOf(true)
     var remindersEnabled by mutableStateOf(true)
     var onboardingCompleted by mutableStateOf(true)
-    var appLinkConfig by mutableStateOf(AppLinkConfig())
-    var appLinkSearch by mutableStateOf("")
+    var skipSummaryDeleteConfirm by mutableStateOf(false)
 
     var selectedLanguage by mutableStateOf(AppLanguage.System)
+    private var _currentStrings by mutableStateOf(PietoStrings.ZH_HANS)
+    var currentStrings: PietoStrings
+        get() = _currentStrings
+        set(value) {
+            val prev = _currentStrings
+            if (prev === value) return
+            _currentStrings = value
+            syncLocalizedState(prev, value)
+        }
     var selectedThemeMode by mutableStateOf(ThemeMode.Dark)
     var selectedAccent by mutableStateOf(AccentOption.SlateBlue)
     var scheduledQuietHours by mutableStateOf(ScheduledQuietHours.DEFAULT)
+    private var appContext: Context? = null
+
+    var latestAmbientCue by mutableStateOf<AmbientCueItem?>(null)
+    var ambientEnabled by mutableStateOf(false)
+    var ambientMode by mutableStateOf(AmbientMode.Passive)
+    var ambientBucketCount by mutableIntStateOf(0)
+
+    fun dismissAmbientCue() {
+        latestAmbientCue = null
+    }
+
+    private fun persistAmbientMode(mode: AmbientMode) {
+        val ctx = appContext ?: return
+        ctx.getSharedPreferences(AMBIENT_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_AMBIENT_MODE, mode.wireValue)
+            .apply()
+    }
+
+    fun updateAmbientMode(mode: AmbientMode) {
+        ambientMode = mode
+        persistAmbientMode(mode)
+        PietoEventForwarder.syncAmbientMode(mode)
+        appContext?.let { PietoAmbientAudioService.updateCurrentMode(it, mode) }
+    }
+
+    fun toggleAmbientMode() {
+        updateAmbientMode(ambientMode.toggled())
+    }
+
+    private fun syncLocalizedState(prevStrings: PietoStrings, nextStrings: PietoStrings) {
+        for (i in channels.indices) {
+            val ch = channels[i]
+            if (ch.id == "everything") {
+                val isDefaultName = ch.name.isBlank() ||
+                    ch.name.equals("Everything", ignoreCase = true) ||
+                    ch.name == prevStrings.channelRootName
+                val isDefaultSub = ch.subtitle.isBlank() ||
+                    ch.subtitle == prevStrings.channelRootSubtitle
+                channels[i] = ch.copy(
+                    name = if (isDefaultName) nextStrings.channelRootName else ch.name,
+                    subtitle = if (isDefaultSub) nextStrings.channelRootSubtitle else ch.subtitle,
+                )
+            }
+        }
+        for (i in activeTasks.indices) {
+            val t = activeTasks[i]
+            activeTasks[i] = t.copy(statusLabel = nextStrings.taskStatusLabel(t.rawStatus))
+        }
+    }
 
     fun loadPersistedPreferences(context: Context) {
+        val app = context.applicationContext ?: context
+        appContext = app
         selectedLanguage = AppLanguage.current(context)
+        currentStrings = PietoStrings.forLanguage(AppLanguage.resolved(context, selectedLanguage))
+        syncLocalizedState(PietoStrings.ZH_HANS, currentStrings)
         selectedThemeMode = PietoPreferences.getThemeMode(context)
         selectedAccent = PietoPreferences.getAccent(context)
         scheduledQuietHours = PietoPreferences.getScheduledQuietHours(context)
         crossAppEnabled = PietoPreferences.getCrossAppEnabled(context)
         remindersEnabled = PietoPreferences.getRemindersEnabled(context)
         onboardingCompleted = PietoPreferences.isOnboardingCompleted(context)
-        appLinkConfig = PietoAppLinkStore.loadConfig(context)
-    }
-
-    fun updateAppLinkConfig(context: Context, next: AppLinkConfig) {
-        val normalized = next.copy(enabled = next.allowedPackages.isNotEmpty())
-        appLinkConfig = normalized
-        PietoAppLinkStore.saveConfig(context, normalized)
-    }
-
-    fun setSmsListenEnabled(context: Context, enabled: Boolean) {
-        updateAppLinkConfig(context, appLinkConfig.withListenTargets(smsEnabled = enabled))
-    }
-
-    fun toggleAppLinkPackage(context: Context, pkg: String) {
-        val cur = appLinkConfig.allowedPackages
-        val updated = if (pkg in cur) cur - pkg else cur + pkg
-        updateAppLinkConfig(context, appLinkConfig.withListenTargets(allowedPackages = updated))
-    }
-
-    fun setAllListenTargets(context: Context, smsEnabled: Boolean, allowedPackages: Set<String>) {
-        updateAppLinkConfig(
-            context,
-            appLinkConfig.withListenTargets(
-                smsEnabled = smsEnabled,
-                allowedPackages = allowedPackages,
-            ),
-        )
+        skipSummaryDeleteConfirm = PietoPreferences.getSkipSummaryDeleteConfirm(context)
+        apiKeyProvider = { PietoRuntimeController.getApiKey(app) }
+        persistLowBalanceThreshold = { PietoPreferences.setLowBalanceThreshold(app, it) }
+        balanceState = balanceState.copy(threshold = PietoPreferences.getLowBalanceThreshold(app))
+        ambientEnabled = PietoAppLinkStore.loadConfig(app).ambientListeningEnabled
+        val savedAmbient = app.getSharedPreferences(AMBIENT_PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_AMBIENT_MODE, null)
+        if (!savedAmbient.isNullOrBlank()) {
+            ambientMode = AmbientMode.parse(savedAmbient)
+        }
+        PietoAmbientAudioService.updateCurrentMode(app, ambientMode)
+        PietoNoticeListenerService.syncBinding(context, true)
     }
 
     fun updateCrossAppEnabled(context: Context, enabled: Boolean) {
@@ -552,10 +991,17 @@ class PietoUiState(
         PietoPreferences.setOnboardingCompleted(context, true)
     }
 
+    fun updateSkipSummaryDeleteConfirm(context: Context, skip: Boolean) {
+        skipSummaryDeleteConfirm = skip
+        PietoPreferences.setSkipSummaryDeleteConfirm(context, skip)
+    }
+
     fun updateLanguage(context: Context, language: AppLanguage) {
+        val nextStrings = PietoStrings.forLanguage(AppLanguage.resolved(context, language))
         selectedLanguage = language
+        currentStrings = nextStrings
         AppLanguage.set(context, language)
-        PietoNotifications.ensureChannels(context)
+        PietoNotifications.ensureChannels(context, nextStrings)
     }
 
     fun updateThemeMode(context: Context, mode: ThemeMode) {
@@ -587,7 +1033,7 @@ class PietoUiState(
                 base + ChatMessage.AiPlain(
                     id = PENDING_AI_MESSAGE_ID,
                     channelId = activeChannelId,
-                    time = "刚刚",
+                    time = currentStrings.justNow,
                     text = "",
                     isPending = true,
                     timestampMs = pendingTs,
@@ -600,8 +1046,17 @@ class PietoUiState(
     val visibleTasks: List<ActiveTaskItem>
         get() = if (activeChannelId == "everything") activeTasks else activeTasks.filter { it.channelId == activeChannelId }
 
+    val visibleSchedules: List<ScheduledTaskItem>
+        get() = if (activeChannelId == "everything") scheduledTasks else scheduledTasks.filter { it.channelId == activeChannelId }
+
+    val visibleNeedsInputTasks: List<ActiveTaskItem>
+        get() = visibleTasks.filter { it.rawStatus == "needs_input" }
+
     val openTaskCount: Int
         get() = visibleTasks.count { it.rawStatus == "needs_input" || it.rawStatus == "ready" || it.rawStatus == "failed" }
+
+    val runningTaskCount: Int
+        get() = visibleTasks.count { it.rawStatus == "working" || it.rawStatus == "queued" }
 
     val visibleSummaries: List<LivingSummaryItem>
         get() = if (activeChannelId == "everything") summaries else summaries.filter { it.channelId == activeChannelId }
@@ -613,44 +1068,174 @@ class PietoUiState(
             pendingApprovals.filter { it.channelId.isNullOrBlank() || it.channelId == activeChannelId }
         }
 
+    val visibleConnectCards: List<ConnectCardItem>
+        get() = if (activeChannelId == "everything") {
+            connectCards
+        } else {
+            connectCards.filter { it.channelId.isNullOrBlank() || it.channelId == activeChannelId }
+        }
+
+    /**
+     * 跨频道 / 跨 Tab / 子页面防错过提醒：
+     * 当用户不在待处理项所在的聊天视图时，在全局顶层透出高优先级待介入提醒。
+     */
+    val globalAttentionBanner: GlobalAttentionItem?
+        get() {
+            val isOnChatTab = currentSubpage == null && activeHomeTab == HomeTab.Chat
+
+            // 1. 最高优先级：待审批（不在当前聊天页，或属于其他频道）
+            val hiddenApprovals = if (!isOnChatTab) {
+                pendingApprovals.toList()
+            } else if (activeChannelId == "everything") {
+                emptyList()
+            } else {
+                pendingApprovals.filter { !it.channelId.isNullOrBlank() && it.channelId != activeChannelId }
+            }
+            hiddenApprovals.firstOrNull()?.let { apr ->
+                val chName = channels.firstOrNull { it.id == apr.channelId }?.name
+                val prefix = if (!chName.isNullOrBlank()) "「$chName」" else ""
+                val titleText = apr.title.ifBlank { currentStrings.chatApprovalRequestTitle }
+                return GlobalAttentionItem(
+                    kind = GlobalAttentionKind.Approval,
+                    title = "${prefix}有操作待审批",
+                    subtitle = titleText,
+                    channelId = apr.channelId,
+                    taskId = apr.taskId,
+                    createdAtMs = apr.createdAt,
+                    totalCount = hiddenApprovals.size,
+                )
+            }
+
+            // 2. 次优先级：手机操控待确认 / 接管
+            val attentionPhoneStates = phoneLiveStates.values.filter { it.needsAttention }
+            val hiddenPhone = attentionPhoneStates.firstOrNull { st ->
+                if (!isOnChatTab) {
+                    true
+                } else if (activeChannelId == "everything") {
+                    false
+                } else {
+                    val taskChannel = activeTasks.firstOrNull { it.id == st.taskId }?.channelId
+                    !taskChannel.isNullOrBlank() && taskChannel != activeChannelId
+                }
+            }
+            if (hiddenPhone != null) {
+                val task = activeTasks.firstOrNull { it.id == hiddenPhone.taskId }
+                val chName = channels.firstOrNull { it.id == task?.channelId }?.name
+                val prefix = if (!chName.isNullOrBlank()) "「$chName」" else ""
+                val label = if (hiddenPhone.status == "handoff" || !hiddenPhone.handoffReason.isNullOrBlank()) {
+                    "手机操控需要你接管"
+                } else {
+                    "手机操控待确认"
+                }
+                return GlobalAttentionItem(
+                    kind = GlobalAttentionKind.PhoneAttention,
+                    title = "$prefix$label",
+                    subtitle = hiddenPhone.pendingPrompt?.reason?.ifBlank { hiddenPhone.pendingPrompt.action }
+                        ?: hiddenPhone.handoffReason
+                        ?: task?.title
+                        ?: hiddenPhone.appName.ifBlank { "点击查看" },
+                    channelId = task?.channelId,
+                    taskId = hiddenPhone.taskId,
+                    totalCount = attentionPhoneStates.size,
+                )
+            }
+
+            // 3. 第三优先级：后台任务 needs_input（等你做决定）
+            val hiddenNeedsInput = if (!isOnChatTab) {
+                activeTasks.filter { it.rawStatus == "needs_input" }
+            } else if (activeChannelId == "everything") {
+                emptyList()
+            } else {
+                activeTasks.filter { it.rawStatus == "needs_input" && it.channelId != activeChannelId }
+            }
+            hiddenNeedsInput.firstOrNull()?.let { task ->
+                val chName = channels.firstOrNull { it.id == task.channelId }?.name
+                val prefix = if (!chName.isNullOrBlank()) "「$chName」" else ""
+                return GlobalAttentionItem(
+                    kind = GlobalAttentionKind.TaskNeedsInput,
+                    title = "${prefix}有任务等你拍板",
+                    subtitle = task.questionText?.ifBlank { task.title } ?: task.title,
+                    channelId = task.channelId,
+                    taskId = task.id,
+                    totalCount = hiddenNeedsInput.size,
+                )
+            }
+
+            return null
+        }
+
+    fun jumpToAttention(item: GlobalAttentionItem) {
+        subpageStack.clear()
+        activeHomeTab = HomeTab.Chat
+        drawerOpen = false
+        val targetChannel = item.channelId?.takeIf { cid -> channels.any { it.id == cid } }
+        if (targetChannel != null && targetChannel != activeChannelId) {
+            selectChannel(targetChannel)
+        }
+        forceScrollBottomSeq++
+    }
+
     fun findMessageById(id: Long): ChatMessage? = messages.firstOrNull { it.id == id }
 
-    fun showToast(msg: String) {
+    fun showToast(msg: String, isError: Boolean = false) {
         toastMessage = msg
+        toastIsError = isError
         toastSeq++
     }
 
-    fun startBackendSync() {
-        if (sseStarted) return
-        sseStarted = true
+    fun restartBackendSync() {
+        engineState = EngineState.Starting
+        startBackendSync(forceRestart = true)
+    }
 
-        // 1. 等待机内 Node/DSH 引擎冷启动完成并拉取初始快照
-        scope.launch {
-            repeat(30) {
-                if (syncBootstrap(showConnectToast = true)) return@launch
-                delay(500)
+    fun startBackendSync(forceRestart: Boolean = false) {
+        if (!runtimeErrorObserverStarted) {
+            runtimeErrorObserverStarted = true
+            scope.launch(mainDispatcher) {
+                PietoRuntimeController.lastRuntimeError.collect { errMsg ->
+                    runtimeErrorMessage = errMsg
+                    if (!errMsg.isNullOrBlank() && engineState == EngineState.Starting) {
+                        engineState = EngineState.Offline
+                    }
+                }
+            }
+        }
+        // 1. 等待机内 Node/DSH 引擎冷启动完成并拉取初始快照（未连接或重启时允许触发重试）
+        if (forceRestart || engineState == EngineState.Starting || engineState == EngineState.Offline) {
+            engineState = EngineState.Starting
+            bootstrapJob?.cancel()
+            bootstrapJob = scope.launch(mainDispatcher) {
+                val attempts = bootstrapRetryCount.coerceAtLeast(1)
+                repeat(attempts) { attempt ->
+                    if (syncBootstrap(showConnectToast = true)) return@launch
+                    if (attempt < attempts - 1) {
+                        delay(bootstrapRetryDelayMs)
+                    }
+                }
+                if (engineState == EngineState.Starting) {
+                    engineState = EngineState.Offline
+                }
             }
         }
 
+        if (sseStarted) return
+        sseStarted = true
+
         // 2. 启动持久 SSE 实时推送
-        scope.launch {
+        scope.launch(mainDispatcher) {
             api.listenEvents(
                 onConnected = {
-                    scope.launch(Dispatchers.Main) {
-                        val wasOffline = !serverConnected
-                        serverConnected = true
-                        if (wasOffline) {
-                            syncBootstrap(showConnectToast = false)
-                        }
+                    scope.launch(mainDispatcher) {
+                        handleSseConnected()
                     }
                 },
                 onDisconnected = {
-                    scope.launch(Dispatchers.Main) {
-                        serverConnected = false
+                    scope.launch(mainDispatcher) {
+                        handleSseDisconnected()
                     }
                 },
                 onEvent = { eventType, payload ->
-                    scope.launch(Dispatchers.Main) {
+                    scope.launch(mainDispatcher) {
                         handleSseEvent(eventType, payload)
                     }
                 },
@@ -658,48 +1243,194 @@ class PietoUiState(
         }
     }
 
+    internal suspend fun handleSseConnected() {
+        if (engineState == EngineState.Starting || engineState == EngineState.Offline) {
+            val showConnectToast = engineState == EngineState.Starting && bootstrapJob?.isActive == true
+            if (syncBootstrap(showConnectToast = showConnectToast)) {
+                bootstrapJob?.cancel()
+            }
+        }
+    }
+
+    internal fun handleSseDisconnected() {
+        if (engineState != EngineState.Starting) {
+            engineState = EngineState.Offline
+        }
+    }
+
     private suspend fun syncBootstrap(showConnectToast: Boolean): Boolean {
         val result = runCatching { api.fetchBootstrap() }
-        return withContext(Dispatchers.Main) {
+        return withContext(mainDispatcher) {
             result.fold(
                 onSuccess = { boot ->
                     applyBootstrap(boot)
-                    serverConnected = true
-                    serverMode = boot.mode
-                    if (showConnectToast) {
-                        val label = if (boot.mode == "deepseek") "DeepSeek 真模型" else "本地演示引擎"
-                        showToast("机内 DSH 引擎已就绪（$label）")
+                    PietoRuntimeController.clearRuntimeError()
+                    runtimeErrorMessage = null
+                    val nextState = resolveEngineStateFromBootstrap(boot.mode, boot.configured)
+                    engineState = nextState
+                    if (showConnectToast && nextState == EngineState.Ready) {
+                        showToast(currentStrings.engineReadyToast(currentStrings.engineLabelDeepSeek))
+                    }
+                    syncAmbientStatusFromEngine()
+                    refreshTodayUsage()
+                    if (nextState == EngineState.Ready) {
+                        refreshBalance()
                     }
                     true
                 },
-                onFailure = {
-                    serverConnected = false
-                    serverMode = "starting"
+                onFailure = { err ->
+                    if (err is CancellationException && err !is TimeoutCancellationException) throw err
                     false
                 },
             )
         }
     }
 
+    private fun syncAmbientStatusFromEngine() {
+        scope.launch(mainDispatcher) {
+            val dto = runCatching { api.fetchAmbientStatus() }.getOrNull() ?: return@launch
+            dto.mode?.let { rawMode ->
+                val parsed = AmbientMode.parse(rawMode)
+                ambientMode = parsed
+                persistAmbientMode(parsed)
+            }
+            dto.bucketCount?.let { nextBucket ->
+                ambientBucketCount = nextBucket
+            }
+        }
+    }
+
+    fun refreshTodayUsage(fallbackReader: (suspend () -> AppLinkUsage?)? = null) {
+        scope.launch(mainDispatcher) {
+            val remote = runCatching { api.fetchUsage() }.getOrNull()
+            val resolved = remote ?: runCatching { fallbackReader?.invoke() }.getOrNull()
+            if (resolved != null) {
+                todayUsage = resolved
+            }
+        }
+    }
+
+    fun refreshBalance(force: Boolean = false, explicitApiKey: String? = null) {
+        val key = (explicitApiKey ?: apiKeyProvider()).trim()
+        if (key.isEmpty()) {
+            balanceJob?.cancel()
+            lastBalanceCheckAtMs = -1L
+            balanceState = balanceState.copy(
+                status = BalanceStatus.NoKey,
+                balance = null,
+                loading = false,
+                bannerDismissed = false,
+            )
+            return
+        }
+        val now = clockMs()
+        if (!force &&
+            lastBalanceCheckAtMs >= 0L &&
+            (now - lastBalanceCheckAtMs) < 60_000L &&
+            balanceState.status != BalanceStatus.NoKey
+        ) {
+            return
+        }
+        lastBalanceCheckAtMs = now
+        balanceState = balanceState.copy(
+            loading = true,
+            status = if (balanceState.balance == null) BalanceStatus.Loading else balanceState.status,
+        )
+        balanceJob?.cancel()
+        balanceJob = scope.launch(mainDispatcher) {
+            when (val res = balanceClient.fetchBalance(key)) {
+                is BalanceResult.Ok -> {
+                    balanceState = balanceState.copy(
+                        status = BalanceStatus.Ok,
+                        balance = res.balance,
+                        loading = false,
+                    )
+                }
+                BalanceResult.InvalidKey -> {
+                    balanceState = balanceState.copy(
+                        status = BalanceStatus.InvalidKey,
+                        balance = null,
+                        loading = false,
+                    )
+                }
+                BalanceResult.Unavailable -> {
+                    balanceState = balanceState.copy(
+                        status = if (balanceState.balance != null) BalanceStatus.Ok else BalanceStatus.Unavailable,
+                        loading = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun setLowBalanceThreshold(threshold: Double) {
+        val safe = threshold.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        persistLowBalanceThreshold(safe)
+        balanceState = balanceState.copy(threshold = safe, bannerDismissed = false)
+    }
+
+    fun dismissLowBalanceBanner() {
+        balanceState = balanceState.copy(bannerDismissed = true)
+    }
+
+    fun openUsageSheet(fallbackUsageReader: (suspend () -> AppLinkUsage?)? = null) {
+        showUsageSheet = false
+        openSubpage(Subpage.UsageBalance)
+        refreshTodayUsage(fallbackUsageReader)
+        refreshBalance(force = true)
+    }
+
     private fun applyBootstrap(boot: BootstrapPayload) {
         channels.clear()
-        channels.addAll(boot.channels.map { it.toUi() })
+        channels.addAll(boot.channels.map { it.toUi(currentStrings) })
         if (channels.none { it.id == activeChannelId } && channels.isNotEmpty()) {
             activeChannelId = channels.first().id
         }
 
-        messages.clear()
-        messages.addAll(boot.messages.map { it.toUi() })
+        val validChannelIds = channels.map { it.id }.toSet()
+        messages.removeAll { it.channelId !in validChannelIds }
+        for (incoming in boot.messages) {
+            upsertMessage(incoming.toUi(currentStrings))
+        }
+
+        val activeRunning = boot.runningChannels.toSet()
+        for (cid in awaitingReplyChannels.keys.toList()) {
+            if (cid !in activeRunning) {
+                clearAwaitingReply(cid)
+            }
+        }
+        for (cid in activeRunning) {
+            markAwaitingReply(cid)
+        }
 
         activeTasks.clear()
-        activeTasks.addAll(boot.tasks.map { it.toUi() })
+        activeTasks.addAll(boot.tasks.map { it.toUi(currentStrings) })
 
+        scheduledTasks.clear()
+        scheduledTasks.addAll(boot.schedules.map { it.toUi() })
+        expandedSchedule?.let { cur ->
+            expandedSchedule = scheduledTasks.firstOrNull { it.id == cur.id }
+        }
+
+        summarySaveJobs.values.forEach { it.cancel() }
+        summarySaveJobs.clear()
+        summaryBaselineSnapshots.clear()
+        summaryPinJobs.values.forEach { it.cancel() }
+        summaryPinJobs.clear()
+        summaryPinBaselines.clear()
+        summarySaveState = SummarySaveState.Saved
         summaries.clear()
-        summaries.addAll(boot.summaries.map { it.toUi() })
+        summaries.addAll(boot.summaries.map { it.toUi(currentStrings) })
 
         pendingApprovals.clear()
         pendingApprovals.addAll(
             boot.approvals
+                .filter { it.status == "pending" || it.status.isBlank() }
+                .map { it.toUi() },
+        )
+        connectCards.clear()
+        connectCards.addAll(
+            boot.pendingConnects
                 .filter { it.status == "pending" || it.status.isBlank() }
                 .map { it.toUi() },
         )
@@ -719,9 +1450,25 @@ class PietoUiState(
     private fun markAwaitingReply(channelId: String) {
         awaitingReplyChannels[channelId] = System.currentTimeMillis()
         pendingTimeoutJobs.remove(channelId)?.cancel()
-        pendingTimeoutJobs[channelId] = scope.launch {
-            delay(45_000L)
-            awaitingReplyChannels.remove(channelId)
+        pendingTimeoutJobs[channelId] = scope.launch(mainDispatcher) {
+            delay(300_000L)
+            if (awaitingReplyChannels.remove(channelId) != null) {
+                val now = System.currentTimeMillis()
+                upsertMessage(
+                    ChatMessage.AiPlain(
+                        id = -now,
+                        channelId = channelId,
+                        time = PietoApiClient.formatShortTime(now, currentStrings),
+                        text = "等待回复超时，可能遇到网络中断或模型响应过慢，请重试。",
+                        isError = true,
+                        errorCode = "CLIENT_TIMEOUT",
+                        errorDetail = "5 分钟内未收到回复事件",
+                        retryable = true,
+                        actionHint = "retry",
+                        timestampMs = now,
+                    ),
+                )
+            }
         }
     }
 
@@ -729,16 +1476,13 @@ class PietoUiState(
         when (eventType) {
             "message.created" -> {
                 val msgObj = payload.optJSONObject("message") ?: return
-                val uiMsg = PietoApiClient.parseMessage(msgObj).toUi()
+                val uiMsg = PietoApiClient.parseMessage(msgObj).toUi(currentStrings)
                 val existed = messages.any { it.id == uiMsg.id }
                 upsertMessage(uiMsg)
                 if (uiMsg is ChatMessage.AiPlain) {
                     clearAwaitingReply(uiMsg.channelId)
                     if (!uiMsg.phoneTaskId.isNullOrBlank() && !phoneLiveStates.containsKey(uiMsg.phoneTaskId)) {
                         refreshPhoneState(uiMsg.phoneTaskId)
-                    }
-                    if (!existed && readAloudOn && uiMsg.text.isNotBlank()) {
-                        showToast("自动朗读：「${uiMsg.text.take(14)}…」")
                     }
                 }
                 if (!existed && uiMsg.channelId == activeChannelId) {
@@ -747,18 +1491,45 @@ class PietoUiState(
             }
             "channel.created" -> {
                 val chObj = payload.optJSONObject("channel") ?: return
-                val ch = PietoApiClient.parseChannel(chObj).toUi()
+                val ch = PietoApiClient.parseChannel(chObj).toUi(currentStrings)
                 if (channels.none { it.id == ch.id }) {
                     channels.add(ch)
                 }
                 payload.optJSONObject("welcome")?.let {
-                    upsertMessage(PietoApiClient.parseMessage(it).toUi())
+                    upsertMessage(PietoApiClient.parseMessage(it).toUi(currentStrings))
                 }
             }
             "task.updated" -> {
                 val taskObj = payload.optJSONObject("task") ?: return
-                val uiTask = PietoApiClient.parseTask(taskObj).toUi()
+                val uiTask = PietoApiClient.parseTask(taskObj).toUi(currentStrings)
                 upsertTask(uiTask)
+            }
+            "schedule.updated" -> {
+                val arr = payload.optJSONArray("schedules") ?: return
+                val next = PietoApiClient.parseSchedules(arr).map { it.toUi() }
+                scheduledTasks.clear()
+                scheduledTasks.addAll(next)
+                expandedSchedule?.let { cur ->
+                    expandedSchedule = scheduledTasks.firstOrNull { it.id == cur.id }
+                }
+            }
+            "task.handback" -> {
+                showToast(currentStrings.toastTaskHandback)
+            }
+            "channel.turn" -> {
+                val cid = payload.optString("channelId", "")
+                val status = payload.optString("status", "")
+                val errorCode = payload.optString("errorCode", "")
+                if (cid.isNotBlank()) {
+                    when (status) {
+                        "running" -> markAwaitingReply(cid)
+                        "idle", "error" -> clearAwaitingReply(cid)
+                    }
+                }
+                if (errorCode == "MISSING_CREDENTIAL") {
+                    engineState = EngineState.NeedsApiKey
+                    showToast(currentStrings.toastApiKeyRequired)
+                }
             }
             "phone.state" -> {
                 val stateObj = payload.optJSONObject("state") ?: payload
@@ -778,34 +1549,123 @@ class PietoUiState(
             "approval.resolved" -> {
                 val appObj = payload.optJSONObject("approval") ?: payload
                 val id = appObj.optString("id", "").ifBlank { payload.optString("id", "") }
+                val note = appObj.optString("note", "")
+                val status = appObj.optString("status", "")
                 if (id.isNotBlank()) {
+                    val existing = pendingApprovals.firstOrNull { it.id == id }
                     pendingApprovals.removeAll { it.id == id }
+                    if (note == "timeout" || (status == "unavailable" && note.contains("timeout", ignoreCase = true))) {
+                        val label = existing?.title?.ifBlank { currentStrings.chatApprovalRequestTitle }
+                            ?: appObj.optString("title", "").ifBlank { currentStrings.chatApprovalRequestTitle }
+                        showToast("「$label」审批已超时，操作已自动取消", isError = true)
+                    }
+                }
+            }
+            "connect.requested" -> {
+                val cardObj = payload.optJSONObject("card") ?: payload
+                val item = PietoApiClient.parseConnectCard(cardObj).toUi()
+                if (item.id.isNotBlank()) {
+                    val idx = connectCards.indexOfFirst { it.id == item.id }
+                    if (idx >= 0) connectCards[idx] = item else connectCards.add(item)
+                }
+            }
+            "connect.resolved" -> {
+                val cardObj = payload.optJSONObject("card") ?: payload
+                val item = PietoApiClient.parseConnectCard(cardObj).toUi()
+                if (item.id.isNotBlank()) {
+                    val idx = connectCards.indexOfFirst { it.id == item.id }
+                    if (idx >= 0) connectCards[idx] = item else connectCards.add(item)
                 }
             }
             "summary.updated" -> {
                 val action = payload.optString("action")
                 if (action == "delete") {
                     val id = payload.optString("id")
+                    summarySaveJobs.remove(id)?.cancel()
+                    summaryBaselineSnapshots.remove(id)
+                    summaryPinJobs.remove(id)?.cancel()
+                    summaryPinBaselines.remove(id)
                     summaries.removeAll { it.id == id }
                     if (expandedSummary?.id == id) expandedSummary = null
                 } else {
                     val sumObj = payload.optJSONObject("summary") ?: return
-                    val uiSum = PietoApiClient.parseSummary(sumObj).toUi()
-                    upsertSummaryLocal(uiSum)
+                    val uiSum = PietoApiClient.parseSummary(sumObj).toUi(currentStrings)
+                    if (summarySaveJobs[uiSum.id]?.isActive == true) {
+                        summaryBaselineSnapshots[uiSum.id] = uiSum
+                    } else {
+                        upsertSummaryLocal(uiSum)
+                    }
                 }
+            }
+            "ambient.cue" -> {
+                val cueObj = payload.optJSONObject("cue") ?: payload
+                val headline = cueObj.optString("headline", "").trim()
+                val detail = cueObj.optString("detail", "").trim()
+                if (headline.isNotEmpty() || detail.isNotEmpty()) {
+                    latestAmbientCue = AmbientCueItem(
+                        channelId = cueObj.optString("channelId", activeChannelId).ifBlank { activeChannelId },
+                        mode = AmbientMode.parse(cueObj.optString("mode", "passive")),
+                        triggerReason = cueObj.optString("triggerReason", ""),
+                        priority = cueObj.optString("priority", "normal"),
+                        headline = headline.ifEmpty { detail.take(36) },
+                        detail = detail.ifEmpty { headline },
+                        timestampMs = cueObj.optLong("timestampMs", System.currentTimeMillis()),
+                    )
+                }
+            }
+            "ambient.status" -> {
+                val statusObj = payload.optJSONObject("status") ?: payload
+                val nextMode = AmbientMode.parse(statusObj.optString("mode", ambientMode.wireValue))
+                ambientMode = nextMode
+                persistAmbientMode(nextMode)
+                ambientBucketCount = statusObj.optInt("bucketCount", ambientBucketCount).coerceAtLeast(0)
+            }
+            "rsi.dream.finished", "rsi.rollback" -> {
+                // 夜间自进化全程无感（Spec 2.5），不打扰用户
+            }
+            "usage.updated" -> {
+                val usageObj = payload.optJSONObject("usage") ?: payload
+                todayUsage = PietoApiClient.parseUsage(usageObj)
             }
         }
     }
 
     private fun upsertMessage(msg: ChatMessage) {
         val idx = messages.indexOfFirst { it.id == msg.id }
-        if (idx >= 0) messages[idx] = msg else messages.add(msg)
+        if (idx >= 0) {
+            messages[idx] = msg
+            return
+        }
+        val insertAt = messages.indexOfFirst { it.id > msg.id }
+        if (insertAt >= 0) {
+            messages.add(insertAt, msg)
+        } else {
+            messages.add(msg)
+        }
     }
 
     private fun upsertTask(task: ActiveTaskItem) {
         val idx = activeTasks.indexOfFirst { it.id == task.id }
         if (idx >= 0) activeTasks[idx] = task else activeTasks.add(0, task)
         if (expandedTask?.id == task.id) expandedTask = task
+        val mappedTerminal = when (task.rawStatus) {
+            "ready" -> "completed"
+            "failed" -> "failed"
+            "stopped" -> "stopped"
+            else -> null
+        }
+        if (mappedTerminal != null) {
+            val prevPhone = phoneLiveStates[task.id]
+            if (prevPhone != null) {
+                phoneLiveStates[task.id] = prevPhone.copy(
+                    status = mappedTerminal,
+                    currentAction = "",
+                    pendingPrompt = null,
+                    handoffReason = null,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            }
+        }
     }
 
     private fun upsertSummaryLocal(summary: LivingSummaryItem) {
@@ -826,93 +1686,149 @@ class PietoUiState(
         }
     }
 
-    fun confirmPhonePrompt(taskId: String, promptId: String?, allow: Boolean, waiveApp: Boolean = false) {
-        scope.launch {
-            runCatching { api.confirmPhone(taskId, promptId, allow, waiveApp) }
-                .onSuccess {
-                    showToast(if (allow) "已允许本次操作，继续执行" else "已拒绝该敏感操作")
-                    refreshPhoneState(taskId)
-                }
-                .onFailure {
-                    showToast("提交确认失败：${it.message ?: "请重试"}")
-                }
+    /**
+     * 用户在气泡卡片上点「允许/拒绝」：进程内直接交给 [ai.pieto.app.phone.PietoBubbleGate]，
+     * 必须带 promptId 且属于该任务。不再经 Node → HTTP `/confirm`（该通道已拒绝，token 可能被 Agent 读到）。
+     */
+    fun confirmPhonePrompt(taskId: String, promptId: String?, allow: Boolean) {
+        runCatching { ai.pieto.app.phone.PietoDeviceStateTracker.markInteraction() }
+        val resolved = runCatching { phoneGate()?.resolveConfirmation(taskId, promptId, allow) == true }.getOrElse { false }
+        if (resolved) {
+            phoneLiveStates[taskId]?.let { prev ->
+                phoneLiveStates[taskId] = prev.copy(status = "running", pendingPrompt = null, updatedAt = clockMs())
+            }
+            showToast(if (allow) currentStrings.toastPhoneConfirmAllowed else currentStrings.toastPhoneConfirmDenied)
+        } else {
+            showToast(currentStrings.toastPhoneConfirmFailed(currentStrings.toastRetry))
         }
+        refreshPhoneState(taskId)
     }
 
+    /** 用户点「好了，继续」：进程内恢复人工接管，不经 HTTP `/resume`。 */
     fun resumePhoneHandoff(taskId: String, note: String = "") {
-        scope.launch {
-            runCatching { api.resumePhone(taskId, note) }
-                .onSuccess {
-                    showToast("已通知 Agent 继续执行")
-                    refreshPhoneState(taskId)
-                }
-                .onFailure {
-                    showToast("恢复执行失败：${it.message ?: "请重试"}")
-                }
+        runCatching { ai.pieto.app.phone.PietoDeviceStateTracker.markInteraction() }
+        val resolved = runCatching { phoneGate()?.resolveHandoff(taskId, note) == true }.getOrElse { false }
+        if (resolved) {
+            phoneLiveStates[taskId]?.let { prev ->
+                phoneLiveStates[taskId] = prev.copy(status = "running", handoffReason = null, updatedAt = clockMs())
+            }
+            showToast(currentStrings.toastPhoneResumed)
+        } else {
+            showToast(currentStrings.toastPhoneResumeFailed(currentStrings.toastRetry))
         }
+        refreshPhoneState(taskId)
     }
 
     fun stopPhoneTask(taskId: String, reason: String = "user_stop") {
         scope.launch {
             runCatching { api.stopPhone(taskId, reason) }
                 .onSuccess {
-                    showToast("已急停手机操控")
+                    showToast(currentStrings.toastPhoneStopped)
                     refreshPhoneState(taskId)
                 }
                 .onFailure {
-                    showToast("急停失败：${it.message ?: "请重试"}")
+                    showToast(currentStrings.toastPhoneStopFailed(it.message ?: currentStrings.toastRetry))
+                }
+        }
+    }
+
+    fun respondConnect(connectId: String, action: String, value: String = "") {
+        if (connectId.isBlank()) return
+        scope.launch(mainDispatcher) {
+            runCatching { api.respondConnect(connectId, action, value) }
+                .onSuccess {
+                    if (action == "skip") {
+                        val idx = connectCards.indexOfFirst { it.id == connectId }
+                        if (idx >= 0) {
+                            connectCards[idx] = connectCards[idx].copy(status = "cancelled")
+                        }
+                    }
+                }
+                .onFailure {
+                    showToast(currentStrings.toastRetry)
                 }
         }
     }
 
     fun respondApproval(approvalId: String, approved: Boolean, note: String = "") {
         if (approvalId.isBlank()) return
+        if (!resolvingApprovalIds.add(approvalId)) return
+        val previousIndex = pendingApprovals.indexOfFirst { it.id == approvalId }
+        val snapshot = if (previousIndex >= 0) pendingApprovals[previousIndex] else null
         pendingApprovals.removeAll { it.id == approvalId }
-        scope.launch {
-            runCatching { api.respondApproval(approvalId, approved, note) }
-                .onSuccess {
-                    showToast(if (approved) "已允许该操作" else "已拒绝该操作")
-                }
-                .onFailure {
-                    showToast("审批提交失败：${it.message ?: "请重试"}")
-                    runCatching { api.fetchApprovals() }.onSuccess { list ->
-                        pendingApprovals.clear()
-                        pendingApprovals.addAll(
-                            list.filter { a -> a.status == "pending" || a.status.isBlank() }.map { a -> a.toUi() },
-                        )
-                    }
-                }
+        scope.launch(mainDispatcher) {
+            try {
+                api.respondApproval(approvalId, approved, note)
+                showToast(if (approved) currentStrings.toastApprovalAllowed else currentStrings.toastApprovalDenied)
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                rollbackApproval(approvalId, snapshot, previousIndex, e)
+            } catch (e: Throwable) {
+                rollbackApproval(approvalId, snapshot, previousIndex, e)
+            } finally {
+                resolvingApprovalIds.remove(approvalId)
+            }
+        }
+    }
+
+    private suspend fun rollbackApproval(
+        approvalId: String,
+        snapshot: PendingApprovalItem?,
+        previousIndex: Int,
+        err: Throwable,
+    ) {
+        showToast(currentStrings.toastApprovalFailed(err.message ?: currentStrings.toastRetry))
+        val synced = runCatching { api.fetchApprovals() }.getOrNull()
+        if (synced != null) {
+            pendingApprovals.clear()
+            pendingApprovals.addAll(
+                synced.filter { a -> a.status == "pending" || a.status.isBlank() }.map { a -> a.toUi() },
+            )
+        } else if (snapshot != null && pendingApprovals.none { it.id == approvalId }) {
+            pendingApprovals.add(previousIndex.coerceIn(0, pendingApprovals.size), snapshot)
         }
     }
 
     fun selectChannel(channelId: String) {
-        activeChannelId = channelId
+        val previous = activeChannelId
+        if (previous != channelId) {
+            channelInputDrafts[previous] = inputText
+            channelQuoteDrafts[previous] = quoteRef
+            activeChannelId = channelId
+            inputText = channelInputDrafts[channelId] ?: ""
+            quoteRef = channelQuoteDrafts[channelId]
+        }
         drawerOpen = false
     }
 
     fun channelNameOf(channelId: String): String =
-        channels.firstOrNull { it.id == channelId }?.name ?: "Everything"
+        channels.firstOrNull { it.id == channelId }?.name ?: currentStrings.channelRootName
 
     fun addChannel(name: String, subtitle: String) {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
-        val cleanDesc = subtitle.trim().ifEmpty { "专属聚焦频道" }
+        val cleanDesc = subtitle.trim().ifEmpty { currentStrings.channelFocusedSubtitle }
 
         scope.launch {
             runCatching { api.createChannel(cleanName, cleanDesc) }
                 .onSuccess { (chDto, welcome) ->
-                    val ch = chDto.toUi()
+                    val ch = chDto.toUi(currentStrings)
                     if (channels.none { it.id == ch.id }) channels.add(ch)
-                    welcome?.let { upsertMessage(it.toUi()) }
+                    welcome?.let { upsertMessage(it.toUi(currentStrings)) }
                     activeChannelId = ch.id
                     activeHomeTab = HomeTab.Chat
                     drawerOpen = false
-                    showToast("已新建频道「${ch.name}」")
+                    showToast(currentStrings.toastChannelCreated(ch.name))
                 }
                 .onFailure {
-                    showToast("后台未连接，新建频道失败")
+                    showToast(currentStrings.toastChannelCreateFailed)
                 }
         }
+    }
+
+    fun openApiKeySettings() {
+        autoOpenApiKeyEditor = true
+        openSubpage(Subpage.Settings)
     }
 
     fun openSubpage(page: Subpage) {
@@ -930,21 +1846,37 @@ class PietoUiState(
         return false
     }
 
-    fun toggleReadAloud() {
-        readAloudOn = !readAloudOn
-        showToast(if (readAloudOn) "已开启自动朗读" else "已关闭自动朗读")
+    private fun restoreTextDraftForChannel(channelId: String, savedInput: String) {
+        if (activeChannelId == channelId) {
+            if (inputText.isEmpty()) {
+                inputText = savedInput
+            }
+        } else if (channelInputDrafts[channelId].isNullOrEmpty()) {
+            channelInputDrafts[channelId] = savedInput
+        }
     }
 
     fun sendCurrentMessage() {
+        val channelId = activeChannelId
+        if (isSendingInChannel(channelId)) return
         val trimmed = inputText.trim()
         if (trimmed.isEmpty()) return
-        inputText = ""
-        sendSegmentsMessage(segments = emptyList(), rawText = trimmed)
+        val savedInput = inputText
+        if (engineState == EngineState.Ready) {
+            inputText = ""
+            channelInputDrafts.remove(channelId)
+        }
+        sendSegmentsMessage(
+            segments = emptyList(),
+            rawText = trimmed,
+            onRestoreDraft = { restoreTextDraftForChannel(channelId, savedInput) },
+        )
     }
 
     fun sendSegmentsMessage(
         segments: List<MessageSegment>,
         rawText: String = "",
+        onRestoreDraft: (() -> Unit)? = null,
     ) {
         val hasMedia = segments.any { it !is MessageSegment.Text }
         val activeQuote = quoteRef
@@ -952,7 +1884,7 @@ class PietoUiState(
 
         // If quoting a non-message (e.g. Living Summary), prepend compact quote prefix into text
         val quotePrefix = if (activeQuote != null && quoteMsgId == null) {
-            "[引用 ${activeQuote.label}：${activeQuote.snippet.take(40)}]\n"
+            "[${currentStrings.quote} ${activeQuote.label}: ${activeQuote.snippet.take(40)}]\n"
         } else {
             ""
         }
@@ -968,170 +1900,680 @@ class PietoUiState(
         }
 
         val plainText = if (finalSegments.isNotEmpty()) {
-            synthesizeSegmentsPlainText(finalSegments)
+            synthesizeSegmentsPlainText(finalSegments, currentStrings)
         } else {
             (quotePrefix + rawText.trim()).trim()
         }
         if (plainText.isEmpty()) return
 
-        val channelId = activeChannelId
-        quoteRef = null
-        markAwaitingReply(channelId)
-        forceScrollBottomSeq++
+        when (engineState) {
+            EngineState.NeedsApiKey -> {
+                onRestoreDraft?.invoke()
+                showToast(currentStrings.toastApiKeyRequired)
+                openApiKeySettings()
+                return
+            }
+            EngineState.Starting -> {
+                onRestoreDraft?.invoke()
+                showToast(currentStrings.toastSendFailedEngineStarting)
+                return
+            }
+            EngineState.Offline -> {
+                onRestoreDraft?.invoke()
+                showToast(currentStrings.toastBackendDisconnected)
+                return
+            }
+            EngineState.Ready -> Unit
+        }
 
-        scope.launch {
-            runCatching {
-                api.sendMessage(
+        val channelId = activeChannelId
+        if (sendingChannels[channelId] == true) {
+            onRestoreDraft?.invoke()
+            return
+        }
+        sendingChannels[channelId] = true
+        val sendSignature = "$plainText|${quoteMsgId ?: ""}|${finalSegments.size}"
+        val existingKey = pendingSendKeys[channelId]
+        val clientMessageId = if (existingKey != null && existingKey.first == sendSignature) {
+            existingKey.second
+        } else {
+            "cm-${UUID.randomUUID()}"
+        }
+        pendingSendKeys[channelId] = sendSignature to clientMessageId
+        quoteRef = null
+        channelQuoteDrafts.remove(channelId)
+
+        scope.launch(mainDispatcher) {
+            try {
+                val sentDto = api.sendMessage(
                     channelId = channelId,
                     text = plainText,
                     segments = finalSegments.map { it.toDto() },
                     quoteMessageId = quoteMsgId,
+                    clientMessageId = clientMessageId,
                 )
+                pendingSendKeys.remove(channelId)
+                channelInputDrafts.remove(channelId)
+                channelQuoteDrafts.remove(channelId)
+                val uiMsg = sentDto.toUi(currentStrings)
+                upsertMessage(uiMsg)
+                val replyAlreadyArrived = messages.any {
+                    it is ChatMessage.AiPlain && it.channelId == channelId && it.id > uiMsg.id
+                }
+                if (!replyAlreadyArrived) {
+                    markAwaitingReply(channelId)
+                }
+                forceScrollBottomSeq++
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                handleSendFailure(channelId, activeQuote, onRestoreDraft, e)
+            } catch (e: Throwable) {
+                handleSendFailure(channelId, activeQuote, onRestoreDraft, e)
+            } finally {
+                sendingChannels.remove(channelId)
             }
-                .onSuccess { sentDto ->
-                    val uiMsg = sentDto.toUi()
-                    upsertMessage(uiMsg)
-                    forceScrollBottomSeq++
+        }
+    }
+
+    fun retryLastUserMessage(channelId: String = activeChannelId) {
+        val lastUser = messages
+            .filterIsInstance<ChatMessage.User>()
+            .lastOrNull { it.channelId == channelId }
+            ?: run {
+                showToast("未找到可重试的上一条消息", isError = true)
+                return
+            }
+        if (activeChannelId != channelId) {
+            selectChannel(channelId)
+        }
+        sendSegmentsMessage(
+            segments = lastUser.segments,
+            rawText = lastUser.text,
+        )
+    }
+
+    fun retryFailedTask(taskId: String) {
+        if (taskId.isBlank()) return
+        replyToTask(
+            taskId = taskId,
+            replyText = "请重新尝试执行该任务。",
+            onSuccess = {
+                showToast("已重新提交任务重试")
+            },
+        )
+    }
+
+    private fun handleSendFailure(
+        channelId: String,
+        activeQuote: QuoteRef?,
+        onRestoreDraft: (() -> Unit)?,
+        err: Throwable,
+    ) {
+        clearAwaitingReply(channelId)
+        if (activeQuote != null) {
+            if (activeChannelId == channelId) {
+                if (quoteRef == null) quoteRef = activeQuote
+            } else if (channelQuoteDrafts[channelId] == null) {
+                channelQuoteDrafts[channelId] = activeQuote
+            }
+        }
+        onRestoreDraft?.invoke()
+
+        val apiErr = err as? PietoApiException
+        when {
+            apiErr?.code == "MISSING_CREDENTIAL" -> {
+                engineState = EngineState.NeedsApiKey
+                showToast(currentStrings.toastApiKeyRequired)
+                openApiKeySettings()
+            }
+            apiErr?.code == "ATTACHMENT_SAVE_FAILED" -> {
+                showToast(currentStrings.toastSendFailedAttachment(apiErr.errorMessage), isError = true)
+            }
+            apiErr != null && apiErr.statusCode >= 500 -> {
+                showToast(currentStrings.toastSendFailedServer(apiErr.statusCode, apiErr.errorMessage), isError = true)
+            }
+            apiErr != null -> {
+                showToast(currentStrings.toastSendFailedHttp(apiErr.statusCode, apiErr.errorMessage), isError = true)
+            }
+            err is SocketTimeoutException || err is TimeoutCancellationException -> {
+                showToast(currentStrings.toastSendFailedTimeout, isError = true)
+            }
+            err is ConnectException || err is UnknownHostException || err is SocketException || err is IOException -> {
+                if (engineState == EngineState.Ready) {
+                    engineState = EngineState.Offline
                 }
-                .onFailure {
-                    clearAwaitingReply(channelId)
-                    val fallback = ChatMessage.User(
-                        id = -System.currentTimeMillis(),
-                        channelId = channelId,
-                        time = "刚刚",
-                        text = plainText,
-                        segments = finalSegments,
-                        replyToMessageId = quoteMsgId,
-                        timestampMs = System.currentTimeMillis(),
-                    )
-                    messages.add(fallback)
-                    forceScrollBottomSeq++
-                    showToast("未连上本地 DSH 后台（127.0.0.1:8787）")
-                }
+                showToast(currentStrings.toastBackendDisconnected, isError = true)
+            }
+            else -> {
+                showToast("消息发送失败，请重试", isError = true)
+            }
         }
     }
 
     fun dispatchNewTodoTask() {
         val text = newTaskText.trim()
         if (text.isEmpty()) return
+        when (engineState) {
+            EngineState.NeedsApiKey -> {
+                showToast(currentStrings.toastApiKeyRequired)
+                openApiKeySettings()
+                return
+            }
+            EngineState.Starting -> {
+                showToast(currentStrings.toastSendFailedEngineStarting)
+                return
+            }
+            EngineState.Offline -> {
+                showToast(currentStrings.toastTaskDispatchFailed)
+                return
+            }
+            EngineState.Ready -> Unit
+        }
         val channelId = activeChannelId
+        val savedTaskDraft = newTaskText
         newTaskText = ""
 
-        scope.launch {
+        scope.launch(mainDispatcher) {
             runCatching { api.createTask(channelId, text.take(20), text) }
                 .onSuccess { dto ->
-                    upsertTask(dto.toUi())
-                    showToast("已派发给后台 Worker")
+                    upsertTask(dto.toUi(currentStrings))
+                    showToast(currentStrings.toastTaskDispatched)
                 }
                 .onFailure {
-                    showToast("后台未连接，派发任务失败")
+                    if (it is CancellationException && it !is TimeoutCancellationException) throw it
+                    if (newTaskText.isEmpty()) {
+                        newTaskText = savedTaskDraft
+                    }
+                    val apiErr = it as? PietoApiException
+                    if (apiErr?.code == "MISSING_CREDENTIAL") {
+                        engineState = EngineState.NeedsApiKey
+                        showToast(currentStrings.toastApiKeyRequired)
+                        openApiKeySettings()
+                        return@onFailure
+                    }
+                    showToast(currentStrings.toastTaskDispatchFailed)
                 }
         }
     }
 
-    fun replyToTask(taskId: String, replyText: String) {
+    fun replyToTask(
+        taskId: String,
+        replyText: String,
+        onSuccess: () -> Unit = {},
+        onFailure: () -> Unit = {},
+    ) {
         val clean = replyText.trim()
-        if (clean.isEmpty()) return
-        scope.launch {
+        if (clean.isEmpty()) {
+            onFailure()
+            return
+        }
+        when (engineState) {
+            EngineState.NeedsApiKey -> {
+                showToast(currentStrings.toastApiKeyRequired)
+                openApiKeySettings()
+                onFailure()
+                return
+            }
+            EngineState.Starting -> {
+                showToast(currentStrings.toastSendFailedEngineStarting)
+                onFailure()
+                return
+            }
+            EngineState.Offline -> {
+                showToast(currentStrings.toastTaskReplyFailed(currentStrings.toastBackendDisconnected))
+                onFailure()
+                return
+            }
+            EngineState.Ready -> Unit
+        }
+        scope.launch(mainDispatcher) {
             runCatching { api.replyToTask(taskId, clean) }
                 .onSuccess { dto ->
-                    upsertTask(dto.toUi())
-                    showToast("已直达该后台 Worker 继续执行")
+                    upsertTask(dto.toUi(currentStrings))
+                    showToast(currentStrings.toastTaskReplied)
+                    onSuccess()
                 }
                 .onFailure {
-                    showToast("回复任务失败：${it.message}")
+                    if (it is CancellationException && it !is TimeoutCancellationException) throw it
+                    val apiErr = it as? PietoApiException
+                    if (apiErr?.code == "MISSING_CREDENTIAL") {
+                        engineState = EngineState.NeedsApiKey
+                        showToast(currentStrings.toastApiKeyRequired)
+                        openApiKeySettings()
+                        onFailure()
+                        return@onFailure
+                    }
+                    showToast(currentStrings.toastTaskReplyFailed(it.message ?: currentStrings.toastRetry))
+                    onFailure()
                 }
         }
     }
 
-    fun stopTask(taskId: String) {
-        scope.launch {
+    fun stopTask(
+        taskId: String,
+        onSuccess: () -> Unit = {},
+        onFailure: () -> Unit = {},
+    ) {
+        when (engineState) {
+            EngineState.NeedsApiKey -> {
+                showToast(currentStrings.toastApiKeyRequired)
+                openApiKeySettings()
+                onFailure()
+                return
+            }
+            EngineState.Starting -> {
+                showToast(currentStrings.toastSendFailedEngineStarting)
+                onFailure()
+                return
+            }
+            EngineState.Offline -> {
+                showToast(currentStrings.toastTaskStopFailed)
+                onFailure()
+                return
+            }
+            EngineState.Ready -> Unit
+        }
+        scope.launch(mainDispatcher) {
             runCatching { api.stopTask(taskId) }
                 .onSuccess { dto ->
-                    upsertTask(dto.toUi())
-                    showToast("已停止任务")
+                    upsertTask(dto.toUi(currentStrings))
+                    showToast(currentStrings.toastTaskStopped)
+                    onSuccess()
                 }
                 .onFailure {
-                    showToast("停止任务失败")
+                    if (it is CancellationException && it !is TimeoutCancellationException) throw it
+                    showToast(currentStrings.toastTaskStopFailed)
+                    onFailure()
                 }
         }
+    }
+
+    private fun upsertSchedule(item: ScheduledTaskItem) {
+        val idx = scheduledTasks.indexOfFirst { it.id == item.id }
+        if (idx >= 0) scheduledTasks[idx] = item else scheduledTasks.add(0, item)
+        if (expandedSchedule?.id == item.id) expandedSchedule = item
+    }
+
+    fun pauseSchedule(
+        scheduleId: String,
+        onSuccess: () -> Unit = {},
+        onFailure: () -> Unit = {},
+    ) {
+        scope.launch(mainDispatcher) {
+            runCatching { api.pauseSchedule(scheduleId) }
+                .onSuccess { dto ->
+                    upsertSchedule(dto.toUi())
+                    showToast(currentStrings.toastSchedulePaused)
+                    onSuccess()
+                }
+                .onFailure {
+                    if (it is CancellationException && it !is TimeoutCancellationException) throw it
+                    showToast(currentStrings.toastScheduleActionFailed, isError = true)
+                    onFailure()
+                }
+        }
+    }
+
+    fun resumeSchedule(
+        scheduleId: String,
+        onSuccess: () -> Unit = {},
+        onFailure: () -> Unit = {},
+    ) {
+        scope.launch(mainDispatcher) {
+            runCatching { api.resumeSchedule(scheduleId) }
+                .onSuccess { dto ->
+                    upsertSchedule(dto.toUi())
+                    showToast(currentStrings.toastScheduleResumed)
+                    onSuccess()
+                }
+                .onFailure {
+                    if (it is CancellationException && it !is TimeoutCancellationException) throw it
+                    showToast(currentStrings.toastScheduleActionFailed, isError = true)
+                    onFailure()
+                }
+        }
+    }
+
+    fun runScheduleNow(
+        scheduleId: String,
+        onSuccess: () -> Unit = {},
+        onFailure: () -> Unit = {},
+    ) {
+        if (engineState == EngineState.NeedsApiKey) {
+            showToast(currentStrings.toastApiKeyRequired)
+            openApiKeySettings()
+            onFailure()
+            return
+        }
+        scope.launch(mainDispatcher) {
+            runCatching { api.runSchedule(scheduleId) }
+                .onSuccess { dto ->
+                    upsertSchedule(dto.toUi())
+                    showToast(currentStrings.toastScheduleTriggered)
+                    onSuccess()
+                }
+                .onFailure {
+                    if (it is CancellationException && it !is TimeoutCancellationException) throw it
+                    showToast(currentStrings.toastScheduleActionFailed, isError = true)
+                    onFailure()
+                }
+        }
+    }
+
+    fun deleteSchedule(
+        scheduleId: String,
+        onSuccess: () -> Unit = {},
+        onFailure: () -> Unit = {},
+    ) {
+        scope.launch(mainDispatcher) {
+            runCatching { api.deleteSchedule(scheduleId) }
+                .onSuccess {
+                    scheduledTasks.removeAll { it.id == scheduleId }
+                    if (expandedSchedule?.id == scheduleId) expandedSchedule = null
+                    showToast(currentStrings.toastScheduleDeleted)
+                    onSuccess()
+                }
+                .onFailure {
+                    if (it is CancellationException && it !is TimeoutCancellationException) throw it
+                    showToast(currentStrings.toastScheduleActionFailed, isError = true)
+                    onFailure()
+                }
+        }
+    }
+
+    fun openSummary(summary: LivingSummaryItem) {
+        if (summarySaveJobs[summary.id]?.isActive != true) {
+            summarySaveState = SummarySaveState.Saved
+        }
+        expandedSummary = summary
     }
 
     fun createBlankSummary() {
         val channelId = activeChannelId
-        scope.launch {
-            runCatching { api.createSummary(channelId, "无标题摘要", "", false) }
+        scope.launch(mainDispatcher) {
+            runCatching { api.createSummary(channelId, currentStrings.summaryUntitled, "", false) }
                 .onSuccess { dto ->
-                    val ui = dto.toUi()
+                    val ui = dto.toUi(currentStrings)
                     upsertSummaryLocal(ui)
-                    expandedSummary = ui
+                    openSummary(ui)
                 }
                 .onFailure {
-                    showToast("后台未连接，新建摘要失败")
+                    showToast(currentStrings.toastSummaryCreateFailed)
                 }
         }
     }
 
     fun updateSummary(summaryId: String, title: String, markdown: String) {
         val idx = summaries.indexOfFirst { it.id == summaryId }
-        if (idx >= 0) {
-            val cur = summaries[idx]
-            val updated = cur.copy(
-                title = title,
-                markdown = markdown,
-                updatedLabel = "刚刚 · 你手动编辑",
-            )
-            summaries[idx] = updated
-            if (expandedSummary?.id == summaryId) expandedSummary = updated
+        if (idx < 0) return
+        val cur = summaries[idx]
+        if (!summaryBaselineSnapshots.containsKey(summaryId)) {
+            summaryBaselineSnapshots[summaryId] = cur
         }
-        summarySaveJob?.cancel()
-        summarySaveJob = scope.launch {
-            delay(350)
-            runCatching { api.updateSummary(summaryId, title = title, content = markdown) }
+        val updated = cur.copy(
+            title = title,
+            markdown = markdown,
+            updatedLabel = "${currentStrings.justNow} · ${currentStrings.summaryUpdatedByUser}",
+            date = LocalDate.now(),
+        )
+        summaries[idx] = updated
+        if (expandedSummary?.id == summaryId) expandedSummary = updated
+        summarySaveState = SummarySaveState.Saving
+        summarySaveJobs.remove(summaryId)?.cancel()
+        summarySaveJobs[summaryId] = scope.launch(mainDispatcher) {
+            delay(summaryDebounceMs)
+            try {
+                val savedDto = api.updateSummary(summaryId, title = title, content = markdown)
+                summarySaveJobs.remove(summaryId)
+                summaryBaselineSnapshots.remove(summaryId)
+                upsertSummaryLocal(savedDto.toUi(currentStrings))
+                summarySaveState = SummarySaveState.Saved
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                summarySaveJobs.remove(summaryId)
+                rollbackSummaryEdit(summaryId)
+            } catch (_: Throwable) {
+                summarySaveJobs.remove(summaryId)
+                rollbackSummaryEdit(summaryId)
+            }
         }
     }
 
-    fun deleteSummary(summaryId: String) {
-        summaries.removeAll { it.id == summaryId }
-        if (expandedSummary?.id == summaryId) expandedSummary = null
-        scope.launch {
-            runCatching { api.deleteSummary(summaryId) }
-            showToast("已删除摘要")
+    private fun rollbackSummaryEdit(summaryId: String) {
+        val baseline = summaryBaselineSnapshots.remove(summaryId)
+        if (baseline != null) {
+            upsertSummaryLocal(baseline)
+            summaryRollbackSeq++
         }
+        summarySaveState = SummarySaveState.Failed
+        showToast(currentStrings.toastSummaryUpdateFailed)
+    }
+
+    fun deleteSummary(summaryId: String) {
+        val idx = summaries.indexOfFirst { it.id == summaryId }
+        if (idx < 0) return
+        summarySaveJobs.remove(summaryId)?.cancel()
+        summaryPinJobs.remove(summaryId)?.cancel()
+        val baseline = summaryBaselineSnapshots[summaryId] ?: summaries[idx]
+        val prevExpanded = expandedSummary?.takeIf { it.id == summaryId }
+
+        summaries.removeAt(idx)
+        if (expandedSummary?.id == summaryId) expandedSummary = null
+
+        scope.launch(mainDispatcher) {
+            try {
+                val deleted = api.deleteSummary(summaryId)
+                if (!deleted) {
+                    rollbackSummaryDelete(idx, baseline, prevExpanded)
+                    return@launch
+                }
+                summaryBaselineSnapshots.remove(summaryId)
+                summaryPinBaselines.remove(summaryId)
+                showToast(currentStrings.toastSummaryDeleted)
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                rollbackSummaryDelete(idx, baseline, prevExpanded)
+            } catch (_: Throwable) {
+                rollbackSummaryDelete(idx, baseline, prevExpanded)
+            }
+        }
+    }
+
+    private fun rollbackSummaryDelete(
+        originalIndex: Int,
+        snapshot: LivingSummaryItem,
+        prevExpanded: LivingSummaryItem?,
+    ) {
+        summaryBaselineSnapshots.remove(snapshot.id)
+        summaryPinBaselines.remove(snapshot.id)
+        if (summaries.none { it.id == snapshot.id }) {
+            summaries.add(originalIndex.coerceIn(0, summaries.size), snapshot)
+        }
+        if (expandedSummary == null && prevExpanded != null) {
+            expandedSummary = snapshot
+            summarySaveState = SummarySaveState.Saved
+            summaryRollbackSeq++
+        }
+        showToast(currentStrings.toastSummaryDeleteFailed)
     }
 
     fun toggleSummaryPin(summaryId: String) {
         val idx = summaries.indexOfFirst { it.id == summaryId }
         if (idx < 0) return
-        val nextPinned = !summaries[idx].pinned
-        val updated = summaries[idx].copy(pinned = nextPinned)
+        val cur = summaries[idx]
+        if (!summaryPinBaselines.containsKey(summaryId)) {
+            summaryPinBaselines[summaryId] = cur.pinned
+        }
+        val nextPinned = !cur.pinned
+        val updated = cur.copy(pinned = nextPinned)
         summaries[idx] = updated
         if (expandedSummary?.id == summaryId) expandedSummary = updated
-        showToast(if (nextPinned) "已置顶摘要" else "已取消置顶")
-        scope.launch {
-            runCatching { api.updateSummary(summaryId, pinned = nextPinned) }
+
+        summaryPinJobs.remove(summaryId)?.cancel()
+        summaryPinJobs[summaryId] = scope.launch(mainDispatcher) {
+            try {
+                val savedDto = api.updateSummary(summaryId, pinned = nextPinned)
+                summaryPinJobs.remove(summaryId)
+                summaryPinBaselines.remove(summaryId)
+                val persisted = savedDto.toUi(currentStrings)
+                val currentIdx = summaries.indexOfFirst { it.id == summaryId }
+                if (currentIdx >= 0) {
+                    if (summarySaveJobs[summaryId]?.isActive == true) {
+                        val patched = summaries[currentIdx].copy(pinned = persisted.pinned)
+                        summaries[currentIdx] = patched
+                        if (expandedSummary?.id == summaryId) expandedSummary = patched
+                        summaryBaselineSnapshots[summaryId]?.let { base ->
+                            summaryBaselineSnapshots[summaryId] = base.copy(pinned = persisted.pinned)
+                        }
+                    } else {
+                        upsertSummaryLocal(persisted)
+                    }
+                }
+                showToast(if (persisted.pinned) currentStrings.toastSummaryPinned else currentStrings.toastSummaryUnpinned)
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                summaryPinJobs.remove(summaryId)
+                rollbackSummaryPin(summaryId)
+            } catch (_: Throwable) {
+                summaryPinJobs.remove(summaryId)
+                rollbackSummaryPin(summaryId)
+            }
         }
+    }
+
+    private fun rollbackSummaryPin(summaryId: String) {
+        val prevPinned = summaryPinBaselines.remove(summaryId) ?: return
+        val currentIdx = summaries.indexOfFirst { it.id == summaryId }
+        if (currentIdx >= 0) {
+            val reverted = summaries[currentIdx].copy(pinned = prevPinned)
+            summaries[currentIdx] = reverted
+            if (expandedSummary?.id == summaryId) expandedSummary = reverted
+        }
+        showToast(currentStrings.toastSummaryPinFailed)
     }
 
     fun quoteSummaryToChat(summary: LivingSummaryItem) {
         val firstLine = summary.markdown.lines().firstOrNull { it.isNotBlank() }
             ?.removePrefix("> ")?.removePrefix("## ")?.removePrefix("- ") ?: summary.title
-        quoteRef = QuoteRef(label = "摘要·${summary.title.ifBlank { "无标题摘要" }}", snippet = firstLine, messageId = null)
+        val resolvedTitle = summary.title.ifBlank { currentStrings.summaryUntitled }
+        quoteRef = QuoteRef(label = currentStrings.summaryQuoteLabel(resolvedTitle), snippet = firstLine, messageId = null)
         expandedSummary = null
         activeHomeTab = HomeTab.Chat
-        showToast("已将「${summary.title.ifBlank { "无标题摘要" }}」引用到输入框")
+        showToast(currentStrings.toastSummaryQuoted(resolvedTitle))
     }
 
-    fun jumpToMessage(msgId: Long) {
-        val target = messages.firstOrNull { it.id == msgId }
-        if (target != null) {
-            activeChannelId = target.channelId
+    fun updateDrawerSearchQuery(query: String) {
+        drawerSearchQuery = query
+        drawerSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            drawerSearchHits.clear()
+            drawerSearchLoading = false
+            return
         }
-        drawerSearchQuery = ""
+        drawerSearchLoading = true
+        drawerSearchJob = scope.launch {
+            delay(200)
+            val result = runCatching { api.searchMessages(query = trimmed, limit = 30) }
+            if (drawerSearchQuery.trim() != trimmed) return@launch
+            result.fold(
+                onSuccess = { matches ->
+                    drawerSearchHits.clear()
+                    drawerSearchHits.addAll(
+                        matches.map { it.toUi(currentStrings, channelNameOf(it.channelId)) },
+                    )
+                },
+                onFailure = {
+                    val terms = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    val localHits = messages
+                        .filter { msg ->
+                            val hay = msg.searchText()
+                            terms.all { term -> hay.contains(term, ignoreCase = true) }
+                        }
+                        .sortedByDescending { it.id }
+                        .take(30)
+                        .map { msg ->
+                            MessageSearchHit(
+                                id = msg.id,
+                                channelId = msg.channelId,
+                                channelName = channelNameOf(msg.channelId),
+                                role = if (msg is ChatMessage.User) "user" else "assistant",
+                                text = msg.previewText(),
+                                time = msg.time,
+                                timestampMs = msg.timestampMs,
+                            )
+                        }
+                    drawerSearchHits.clear()
+                    drawerSearchHits.addAll(localHits)
+                },
+            )
+            drawerSearchLoading = false
+        }
+    }
+
+    private fun mergeHistoricalMessages(fetched: List<ChatMessage>) {
+        if (fetched.isEmpty()) return
+        val existingById = messages.associateBy { it.id }.toMutableMap()
+        var changed = false
+        for (m in fetched) {
+            if (!existingById.containsKey(m.id)) {
+                existingById[m.id] = m
+                changed = true
+            }
+        }
+        if (!changed) return
+        val sorted = existingById.values.sortedWith(
+            compareBy<ChatMessage> { if (it.id > 0L) 0 else 1 }
+                .thenBy { if (it.id > 0L) it.id else it.timestampMs },
+        )
+        messages.clear()
+        messages.addAll(sorted)
+    }
+
+    fun jumpToMessage(msgId: Long, channelId: String? = null) {
+        jumpToMessageJob?.cancel()
+        val target = messages.firstOrNull { it.id == msgId }
+        val resolvedChannelId = target?.channelId ?: channelId ?: activeChannelId
+        if (resolvedChannelId.isNotBlank()) {
+            activeChannelId = resolvedChannelId
+        }
+        updateDrawerSearchQuery("")
         drawerOpen = false
         activeHomeTab = HomeTab.Chat
         scrollToMsgId = msgId
         highlightedMsgId = msgId
+
+        if (target == null && resolvedChannelId.isNotBlank() && msgId > 0L) {
+            jumpToMessageJob = scope.launch {
+                var loaded = false
+                var beforeId: Long? = messages
+                    .filter { it.channelId == resolvedChannelId && it.id > 0L }
+                    .minOfOrNull { it.id }
+                repeat(10) {
+                    val page = runCatching {
+                        api.fetchChannelMessages(resolvedChannelId, beforeId = beforeId, limit = 100)
+                    }.getOrNull().orEmpty()
+                    if (page.isEmpty()) return@repeat
+                    mergeHistoricalMessages(page.map { it.toUi(currentStrings) })
+                    if (messages.any { it.id == msgId }) {
+                        loaded = true
+                        return@repeat
+                    }
+                    val nextBeforeId = page.minOfOrNull { it.id }
+                    if (nextBeforeId == null || nextBeforeId == beforeId) return@repeat
+                    beforeId = nextBeforeId
+                }
+                if (!loaded && scrollToMsgId == msgId) {
+                    scrollToMsgId = null
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val AMBIENT_PREFS_NAME = "pieto_ui_prefs"
+        private const val KEY_AMBIENT_MODE = "ambient_mode"
+        private const val OLDER_HISTORY_PAGE_SIZE = 50
     }
 }
 
