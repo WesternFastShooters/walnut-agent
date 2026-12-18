@@ -255,6 +255,7 @@ class PietoUiStateTest {
             summaryDebounceMs = summaryDebounceMs,
             balanceClient = balanceClient,
             clockMs = clockMs,
+            cacheIoDispatcher = dispatcher,
         )
         state.currentStrings = PietoStrings.ZH_HANS
         return state to api
@@ -1350,5 +1351,120 @@ class PietoUiStateTest {
         assertEquals("connected", state.connectCards[0].status)
         assertEquals("user-action", state.connectCards[0].kind)
         assertEquals("1. 打开 Google Cloud 控制台\n2. 创建 OAuth 客户端", state.connectCards[0].instruction)
+    }
+
+    @Test
+    fun cachedChatRestoresImmediatelyWhileEngineStillStarting() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        api.bootstrapHandler = { throw ConnectException("engine not ready") }
+        val cache = JSONObject()
+            .put(
+                "channels",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "everything")
+                        .put("name", "Everything")
+                        .put("description", "")
+                        .put("isRoot", true),
+                ),
+            )
+            .put(
+                "messagesByChannel",
+                JSONObject().put(
+                    "everything",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("id", 1)
+                                .put("channelId", "everything")
+                                .put("role", "user")
+                                .put("content", "旧消息一")
+                                .put("createdAt", 1000L),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("id", 2)
+                                .put("channelId", "everything")
+                                .put("role", "assistant")
+                                .put("content", "旧消息二")
+                                .put("createdAt", 2000L),
+                        ),
+                ),
+            )
+        state.chatCacheLoader = { cache }
+        state.chatCacheWriter = {}
+
+        state.startBackendSync()
+        runCurrent()
+
+        assertEquals(EngineState.Starting, state.engineState)
+        assertEquals("everything", state.activeChannelId)
+        assertEquals(listOf(1L, 2L), state.visibleMessages.map { it.id })
+        assertEquals("旧消息一", (state.visibleMessages[0] as ChatMessage.User).text)
+        assertEquals("旧消息二", (state.visibleMessages[1] as ChatMessage.AiPlain).text)
+    }
+
+    @Test
+    fun freshSyncDropsStaleCachedMessagesAndUpdatesCache() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val (state, api) = createState(this, dispatcher)
+        fun rawMessage(id: Long, content: String) = JSONObject()
+            .put("id", id)
+            .put("channelId", "everything")
+            .put("role", "assistant")
+            .put("content", content)
+            .put("createdAt", id * 1000L)
+        val cache = JSONObject()
+            .put(
+                "channels",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "everything")
+                        .put("name", "Everything")
+                        .put("description", "")
+                        .put("isRoot", true),
+                ),
+            )
+            .put(
+                "messagesByChannel",
+                JSONObject().put(
+                    "everything",
+                    JSONArray().put(rawMessage(5, "旧内容")).put(rawMessage(6, "已删除")),
+                ),
+            )
+        val fresh5 = rawMessage(5, "新内容")
+        val fresh7 = rawMessage(7, "最新")
+        api.bootstrapHandler = {
+            BootstrapPayload(
+                mode = "deepseek",
+                configured = true,
+                provider = "deepseek-official",
+                model = "deepseek-chat",
+                channels = listOf(ServerChannelDto("everything", "Everything", "", isRoot = true)),
+                messages = listOf(
+                    ServerMessageDto(5, "everything", "assistant", "新内容", 5000L, raw = fresh5),
+                    ServerMessageDto(7, "everything", "assistant", "最新", 7000L, raw = fresh7),
+                ),
+                tasks = emptyList(),
+                summaries = emptyList(),
+            )
+        }
+        var savedText: String? = null
+        state.chatCacheLoader = { cache }
+        state.chatCacheWriter = { savedText = it }
+
+        state.startBackendSync()
+        runCurrent()
+
+        assertEquals(listOf(5L, 7L), state.visibleMessages.map { it.id })
+        assertEquals("新内容", (state.visibleMessages[0] as ChatMessage.AiPlain).text)
+        advanceTimeBy(350)
+        runCurrent()
+        val savedIds = JSONObject(savedText!!)
+            .getJSONObject("messagesByChannel")
+            .getJSONArray("everything")
+            .let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).getLong("id") } }
+        assertEquals(listOf(5L, 7L), savedIds)
     }
 }

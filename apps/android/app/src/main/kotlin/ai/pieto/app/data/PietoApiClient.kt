@@ -117,6 +117,7 @@ data class ServerMessageDto(
     val content: String,
     val createdAt: Long,
     val meta: ServerMessageMetaDto = ServerMessageMetaDto(),
+    val raw: JSONObject? = null,
 )
 
 data class ServerMessageSearchMatchDto(
@@ -976,6 +977,7 @@ open class PietoApiClient(
                 content = obj.optString("content", ""),
                 createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                 meta = parseMessageMeta(metaRaw),
+                raw = obj,
             )
         }
 
