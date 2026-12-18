@@ -90,6 +90,7 @@ object ProcRunner {
         proxy: String = "",
         pty: Boolean = false,
         extra: Map<String, String> = emptyMap(),
+        bypassLocal: Boolean = true,
     ): Map<String, String> = buildMap {
         put("PROOT_LOADER", dirs.lib("libproot_loader.so").path)
         put("PROOT_TMP_DIR", dirs.tmp.path)
@@ -108,8 +109,9 @@ object ProcRunner {
                 put(name, proxy)
                 put(name.uppercase(), proxy)
             }
-            put("no_proxy", NO_PROXY)
-            put("NO_PROXY", NO_PROXY)
+            val noProxyValue = if (bypassLocal) NO_PROXY else ""
+            put("no_proxy", noProxyValue)
+            put("NO_PROXY", noProxyValue)
         }
         extra.forEach { (name, value) ->
             require(isAllowedEnvName(name)) { "Invalid environment variable name: $name" }

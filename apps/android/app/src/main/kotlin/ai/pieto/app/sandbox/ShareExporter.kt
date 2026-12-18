@@ -84,9 +84,10 @@ class ShareExporter(private val context: Context) {
         )
     }
 
-    @Suppress("DEPRECATION")
     private suspend fun copyOutLegacy(input: InputStream, name: String): SharedFile {
-        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), ShareRules.EXPORT_DIR_NAME)
+        val externalDownloads = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        val baseDir = externalDownloads ?: File(context.filesDir, Environment.DIRECTORY_DOWNLOADS)
+        val dir = File(baseDir, ShareRules.EXPORT_DIR_NAME)
         dir.mkdirs()
         var target = File(dir, name)
         var counter = 2
@@ -115,10 +116,15 @@ class ShareExporter(private val context: Context) {
             runCatching { target.delete() }
             throw e
         }
+        val savedAs = if (externalDownloads != null) {
+            "Android/data/${context.packageName}/files/Download/${ShareRules.EXPORT_DIR_NAME}/${target.name}"
+        } else {
+            "Download/${ShareRules.EXPORT_DIR_NAME}/${target.name}"
+        }
         return SharedFile(
             name = target.name,
             size = size,
-            savedAs = "Download/${ShareRules.EXPORT_DIR_NAME}/${target.name}",
+            savedAs = savedAs,
             uri = Uri.fromFile(target).toString(),
             sha256 = digest.digest().joinToString("") { "%02x".format(it) },
         )
@@ -126,20 +132,26 @@ class ShareExporter(private val context: Context) {
 
     /** Cleans up stale IS_PENDING rows left behind if the process died mid-export. */
     fun cleanPending() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val resolver = context.contentResolver
-        val args = Bundle().apply {
-            putString(
-                ContentResolver.QUERY_ARG_SQL_SELECTION,
-                "${MediaStore.MediaColumns.IS_PENDING} = 1 AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?",
-            )
-            putStringArray(
-                ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
-                arrayOf("${Environment.DIRECTORY_DOWNLOADS}/${ShareRules.EXPORT_DIR_NAME}/%", context.packageName),
-            )
-            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
-        }
-        val ids = resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns._ID), args, null)?.use { c ->
+        val selection =
+            "${MediaStore.MediaColumns.IS_PENDING} = 1 AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?"
+        val selectionArgs = arrayOf(
+            "${Environment.DIRECTORY_DOWNLOADS}/${ShareRules.EXPORT_DIR_NAME}/%",
+            context.packageName,
+        )
+        val ids = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val args = Bundle().apply {
+                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+            }
+            resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns._ID), args, null)
+        } else {
+            @Suppress("DEPRECATION")
+            val pendingUri = MediaStore.setIncludePending(MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+            resolver.query(pendingUri, arrayOf(MediaStore.MediaColumns._ID), selection, selectionArgs, null)
+        }?.use { c ->
             buildList { while (c.moveToNext()) add(c.getLong(0)) }
         }.orEmpty()
         for (id in ids) {

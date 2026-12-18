@@ -150,6 +150,7 @@ class RootfsInstaller(
 
     private suspend fun check() {
         if ("arm64-v8a" !in abis()) throw IOException("Sandbox requires an arm64-v8a device")
+        cleanupStaleArtifacts()
         val free = freeBytes()
         val need = 2 * bundle.maxBytes
         if (free < need) {
@@ -164,6 +165,21 @@ class RootfsInstaller(
         state.recordIsolation(
             lines.firstOrNull { it.startsWith("seccomp unavailable") }?.removePrefix("seccomp unavailable:")?.trim(),
         )
+    }
+
+    /** 清理上次中断遗留的非激活态临时解压/切换目录，避免低空间真机反复误报 Insufficient storage。 */
+    private fun cleanupStaleArtifacts() {
+        runCatching { RootfsExtractor.deleteTree(fresh) }
+            .onFailure { runCatching { Log.w(TAG, "Failed to clean stale ${fresh.name}: ${it.message}") } }
+        runCatching { deleteReachable(old) }
+            .onFailure { runCatching { Log.w(TAG, "Failed to clean stale ${old.name}: ${it.message}") } }
+        val staleExtras = dirs.root.listFiles { f ->
+            f.name.startsWith("rootfs.") && f.name != fresh.name && f.name != old.name
+        }.orEmpty()
+        for (extra in staleExtras) {
+            runCatching { RootfsExtractor.deleteTree(extra) }
+                .onFailure { runCatching { Log.w(TAG, "Failed to clean stale ${extra.name}: ${it.message}") } }
+        }
     }
 
     private fun configure() {

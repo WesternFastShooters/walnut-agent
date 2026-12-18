@@ -9,9 +9,15 @@ object SandboxPaths {
     const val MCP_CACHE = "/opt/pieto/mcp-cache"
     const val HOME = "/root"
 
-    /** Single filename: no separators, `.`, `..`, control/format/line-separator characters. */
+    private const val ILLEGAL_NAME_CHARS = "/\\:*?\"<>|"
+
+    /** Single filename: no separators, `.`, `..`, illegal chars, leading/trailing spaces or dots, or control/format/line-separator characters. */
     fun plainName(n: String): Boolean =
-        n.isNotEmpty() && '/' !in n && '\\' !in n && n != "." && n != ".." &&
+        n.isNotEmpty() &&
+            n != "." && n != ".." &&
+            !n.first().isWhitespace() && !n.last().isWhitespace() &&
+            n.first() != '.' && n.last() != '.' &&
+            n.none { it in ILLEGAL_NAME_CHARS } &&
             n.codePoints().noneMatch(::hiddenChar)
 
     /** ISO control characters, Unicode format (Cf), and U+2028/U+2029. */

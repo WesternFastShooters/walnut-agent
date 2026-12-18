@@ -58,15 +58,22 @@ class AndroidSandbox internal constructor(
     private val exporter: (suspend (GatedFile, String) -> SharedFile)? = null,
     private val startPreparing: () -> Job? = { null },
     private val proxy: () -> String = { "" },
+    private val proxyBypassLocal: Boolean = false,
     private val workspaceMax: () -> Long = { SANDBOX_WORKSPACE_MAX_BYTES },
     private val processStarter: (ProcessBuilder) -> Process = ProcessBuilder::start,
 ) {
-    constructor(context: Context, state: SandboxState = SandboxState.get(context)) : this(
+    constructor(
+        context: Context,
+        state: SandboxState = SandboxState.get(context),
+        proxy: () -> String = { "" },
+    ) : this(
         dirs = SandboxDirs(context),
         currentStatus = { state.status.value },
         dnsServers = { dns(context) },
         exporter = ShareExporter(context)::export,
         startPreparing = { RuntimePreparer.ensure(context, retryFailed = true) },
+        proxy = proxy,
+        proxyBypassLocal = false,
     )
 
     val tree: SandboxTree get() = dirs.tree
@@ -168,6 +175,7 @@ class AndroidSandbox internal constructor(
                 workspaceKey = parsedKey.wire,
                 proxy = if (effectiveNetwork) proxy() else "",
                 extra = env,
+                bypassLocal = proxyBypassLocal,
             )
             launch(cmd, procEnv, timeoutSec * 1000L + FALLBACK_GRACE_MS, start = processStarter)
         }

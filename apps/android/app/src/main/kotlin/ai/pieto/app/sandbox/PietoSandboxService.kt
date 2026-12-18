@@ -64,6 +64,12 @@ class PietoSandboxService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        watcher?.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()
@@ -78,7 +84,7 @@ class PietoSandboxService : Service() {
         }
         return builder
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("撇脱正在准备 Linux 沙箱")
+            .setContentTitle("正在准备本地 Linux 沙箱")
             .apply { if (percent != null) setProgress(100, percent, false) }
             .setOngoing(true)
             .setOnlyAlertOnce(true)

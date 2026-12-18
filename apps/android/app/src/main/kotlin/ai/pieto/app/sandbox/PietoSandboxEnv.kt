@@ -1,5 +1,6 @@
 package ai.pieto.app.sandbox
 
+import ai.pieto.app.phone.core.PhoneSecurityAudit
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -20,10 +21,19 @@ open class PietoSandboxEnv internal constructor(
     private val state: SandboxState,
     private val triggerPrepare: (retryFailed: Boolean) -> Unit,
     private val cleanPendingExports: () -> Unit = {},
+    internal val networkProxy: SandboxNetworkProxy? = null,
 ) {
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val workspacesDir: File get() = sandbox.dirs.workspaces
+    val secretVault: SandboxSecretVault? get() = networkProxy?.secretVault
+
+    open fun shutdown() {
+        networkProxy?.let {
+            PrivacyTaintRegistry.unregister(it)
+            it.stop()
+        }
+    }
 
     /**
      * Starts non-blocking background rootfs extraction & pending-export cleanup.
@@ -66,6 +76,15 @@ open class PietoSandboxEnv internal constructor(
                 put("git", true)
                 put("jq", true)
                 put("curl", true)
+            })
+            val np = networkProxy
+            put("networkProxy", JSONObject().apply {
+                put("enabled", np != null)
+                put("running", np?.isRunning() == true)
+                put("listenUrl", np?.proxyUrl.orEmpty())
+                put("blockLocalAndPrivate", np?.policy?.blockLocalAndPrivate ?: true)
+                put("limitedReadOnly", np?.policy?.limitedReadOnly ?: false)
+                put("privacyTainted", np?.isPrivacyTainted() == true)
             })
             if (usage != null) {
                 put("runtimeBytes", usage.runtimeBytes)
@@ -177,13 +196,32 @@ open class PietoSandboxEnv internal constructor(
 
         private fun create(appContext: Context): PietoSandboxEnv {
             val state = SandboxState.get(appContext)
-            val sandbox = AndroidSandbox(appContext, state)
+            val netProxy = SandboxNetworkProxy(
+                policy = SandboxProxyPolicy(secretVault = SandboxSecretVault.shared),
+                onAudit = { decision, host, detail ->
+                    PhoneSecurityAudit.record(
+                        taskId = "sandbox",
+                        tool = "sandbox_proxy",
+                        packageName = host,
+                        decision = decision,
+                        category = "SANDBOX_NETWORK",
+                        detail = detail,
+                    )
+                    if (decision.contains("DENY") || decision.contains("BLOCK")) {
+                        Log.w(TAG, "[$decision] host=$host detail=$detail")
+                    } else {
+                        Log.i(TAG, "[$decision] host=$host detail=$detail")
+                    }
+                },
+            ).also { PrivacyTaintRegistry.register(it) }
+            val sandbox = AndroidSandbox(appContext, state, proxy = { netProxy.start() })
             val exporter = ShareExporter(appContext)
             return PietoSandboxEnv(
                 sandbox = sandbox,
                 state = state,
                 triggerPrepare = { retry -> RuntimePreparer.ensure(appContext, retryFailed = retry) },
                 cleanPendingExports = { exporter.cleanPending() },
+                networkProxy = netProxy,
             )
         }
     }

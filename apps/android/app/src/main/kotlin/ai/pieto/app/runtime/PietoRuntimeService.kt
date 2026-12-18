@@ -1,5 +1,7 @@
 package ai.pieto.app.runtime
 
+import ai.pieto.app.i18n.PietoStrings
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,14 +13,29 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import ai.pieto.app.phone.PhoneBridgeServer
+import ai.pieto.app.phone.core.PhoneSecurityAudit
+import ai.pieto.app.sandbox.NetworkEgressPolicy
 import ai.pieto.app.sandbox.PietoSandboxEnv
+import ai.pieto.app.sandbox.PrivacyTaintRegistry
+import ai.pieto.app.sandbox.SandboxNetworkProxy
+import ai.pieto.app.sandbox.SandboxProxyPolicy
+import ai.pieto.app.sandbox.SandboxSecretVault
+import ai.pieto.app.settings.PietoAppLinkStore
 import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.URI
+import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipInputStream
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 object PietoRuntimeController {
     private const val PREFS = "pieto_runtime_config"
@@ -28,7 +45,29 @@ object PietoRuntimeController {
     const val ACTION_START = "ai.pieto.app.runtime.START"
     const val ACTION_RESTART = "ai.pieto.app.runtime.RESTART"
 
+    // 进程级 32 字节随机 Hex Token（每次进程启动生成，注入 Node 引擎 PIETO_API_TOKEN）
+    private val processApiToken: String = ByteArray(32)
+        .also { SecureRandom().nextBytes(it) }
+        .joinToString("") { "%02x".format(it) }
+
+    @Volatile
+    internal var activeService: PietoRuntimeService? = null
+
+    private val _lastRuntimeError = MutableStateFlow<String?>(null)
+    val lastRuntimeError: StateFlow<String?> = _lastRuntimeError.asStateFlow()
+
+    internal fun reportRuntimeError(message: String?) {
+        _lastRuntimeError.value = message?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun clearRuntimeError() {
+        _lastRuntimeError.value = null
+    }
+
+    fun apiToken(): String = processApiToken
+
     fun start(context: Context) {
+        clearRuntimeError()
         val intent = Intent(context, PietoRuntimeService::class.java).apply {
             action = ACTION_START
         }
@@ -36,10 +75,24 @@ object PietoRuntimeController {
     }
 
     fun restart(context: Context) {
+        clearRuntimeError()
         val intent = Intent(context, PietoRuntimeService::class.java).apply {
             action = ACTION_RESTART
         }
         startServiceCompat(context, intent)
+    }
+
+    /**
+     * 安全停机并等待 Node 进程刷盘退出（供备份/恢复前调用）。
+     */
+    fun stopAndWait(context: Context, timeoutMs: Long = 3500L) {
+        val svc = activeService
+        if (svc != null) {
+            svc.stopAndWaitInternal(timeoutMs)
+        }
+        runCatching {
+            context.stopService(Intent(context, PietoRuntimeService::class.java))
+        }
     }
 
     fun getApiKey(context: Context): String {
@@ -59,10 +112,15 @@ object PietoRuntimeController {
     }
 
     private fun startServiceCompat(context: Context, intent: Intent) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }.onFailure { err ->
+            Log.e("PietoRuntime", "Failed to start PietoRuntimeService (action=${intent.action})", err)
+            reportRuntimeError("后台引擎服务无法启动，请检查系统自启或电池限制后重试")
         }
     }
 }
@@ -72,36 +130,98 @@ class PietoRuntimeService : Service() {
         private const val TAG = "PietoRuntime"
         private const val CHANNEL_ID = "pieto_runtime_channel"
         private const val NOTIFICATION_ID = 8787
+        internal const val NODE_NO_PROXY = "127.0.0.1,localhost,::1"
+
+        internal val DEFAULT_LLM_TAINT_ALLOWED_DOMAINS: List<String> = listOf(
+            "api.openai.com",
+            "api.anthropic.com",
+            "generativelanguage.googleapis.com",
+            "api.deepseek.com",
+            "openrouter.ai",
+            "api.moonshot.cn",
+            "dashscope.aliyuncs.com",
+            "ark.cn-beijing.volces.com",
+            "api.minimax.chat",
+            "api.siliconflow.cn",
+            "*.openai.azure.com",
+        )
+
+        private val CUSTOM_LLM_URL_ENV_KEYS = listOf(
+            "OPENAI_BASE_URL",
+            "OPENAI_API_BASE",
+            "DEEPSEEK_BASE_URL",
+            "ANTHROPIC_BASE_URL",
+            "PIETO_LLM_BASE_URL",
+            "LLM_BASE_URL",
+        )
+
+        private val CUSTOM_LLM_URL_PREF_KEYS = listOf(
+            "llm_base_url",
+            "api_base_url",
+            "openai_base_url",
+            "deepseek_base_url",
+            "custom_base_url",
+        )
+
+        private val NUMERIC_IP_LITERAL = Regex("^[0-9.]+$|^[0-9a-fA-F:]+$")
+
+        internal fun buildTaintAllowedDomains(extraBaseUrls: Iterable<String> = emptyList()): List<String> {
+            val out = LinkedHashSet<String>(DEFAULT_LLM_TAINT_ALLOWED_DOMAINS)
+            for (raw in extraBaseUrls) {
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) continue
+                val uri = runCatching {
+                    URI(if ("://" in trimmed) trimmed else "https://$trimmed")
+                }.getOrNull() ?: continue
+                val host = uri.host?.let { NetworkEgressPolicy.normalizeHost(it) }.orEmpty()
+                if (host.isEmpty() || NetworkEgressPolicy.isLocalOrPrivateHost(host)) continue
+                if (NUMERIC_IP_LITERAL.matches(host)) {
+                    val addr = runCatching { InetAddress.getByName(host) }.getOrNull()
+                    if (addr == null || NetworkEgressPolicy.isLocalOrPrivateAddress(addr)) continue
+                }
+                out.add(host)
+            }
+            return out.toList()
+        }
     }
 
     private val running = AtomicBoolean(false)
+    private val destroyed = AtomicBoolean(false)
+    private val bridgeLock = Any()
+    private val egressProxyLock = Any()
     @Volatile
     private var supervisorThread: Thread? = null
-    @Volatile
-    private var nodeProcess: Process? = null
+    private val nodeProcess = AtomicReference<Process?>(null)
     @Volatile
     private var phoneBridgeServer: PhoneBridgeServer? = null
     @Volatile
     private var sandboxEnv: PietoSandboxEnv? = null
+    @Volatile
+    private var nodeEgressProxy: SandboxNetworkProxy? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        PietoRuntimeController.activeService = this
         val sb = PietoSandboxEnv.get(applicationContext).also { sandboxEnv = it }
         // Non-blocking background Alpine 3.22.7 rootfs preparation — never delays chat/engine startup.
         sb.startBackgroundPrepare()
         ensurePhoneBridgeStarted()
         ensureNotificationChannel()
-        val notif = buildNotification("本地 DSH 引擎运行中")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notif,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notif)
+        val notif = buildNotification(PietoStrings.forContext(this).runtimeServiceNotifText)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to enter foreground state", err)
         }
     }
 
@@ -109,9 +229,10 @@ class PietoRuntimeService : Service() {
         val action = intent?.action ?: PietoRuntimeController.ACTION_START
         if (action == PietoRuntimeController.ACTION_RESTART) {
             Log.i(TAG, "Restarting in-device DSH runtime...")
-            stopNodeProcess()
-            if (!running.get()) {
-                launchSupervisor()
+            stopNodeProcessAsync {
+                if (!destroyed.get() && running.compareAndSet(false, true)) {
+                    launchSupervisor()
+                }
             }
         } else if (running.compareAndSet(false, true)) {
             launchSupervisor()
@@ -119,39 +240,152 @@ class PietoRuntimeService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        val cfg = PietoAppLinkStore.loadConfig(applicationContext)
+        val keepAliveForBackground = cfg.smsEnabled || cfg.ambientListeningEnabled || cfg.allowedPackages.isNotEmpty()
+        if (!keepAliveForBackground) {
+            Log.i(TAG, "App swiped away with no background listeners enabled; stopping DSH runtime cleanly.")
+            running.set(false)
+            stopNodeProcessAsync(1500L) {
+                stopSelf()
+            }
+        } else {
+            Log.i(TAG, "App swiped away; keeping DSH runtime alive for active background listeners.")
+        }
+    }
+
     override fun onDestroy() {
+        destroyed.set(true)
+        if (PietoRuntimeController.activeService === this) {
+            PietoRuntimeController.activeService = null
+        }
         running.set(false)
-        stopNodeProcess()
-        stopPhoneBridge()
         supervisorThread?.interrupt()
+        stopNodeProcessAsync(2500L) {
+            stopPhoneBridge()
+            stopNodeEgressProxy()
+        }
         super.onDestroy()
+    }
+
+    internal fun stopAndWaitInternal(timeoutMs: Long = 3500L) {
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(500L)
+        running.set(false)
+        val gracefulMs = (timeoutMs - 500L).coerceIn(500L, 2500L)
+        stopNodeProcess(gracefulMs)
+        val thread = supervisorThread
+        thread?.interrupt()
+        val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (thread != null && thread !== Thread.currentThread() && remaining > 0L) {
+            runCatching { thread.join(remaining) }
+        }
     }
 
     private fun ensurePhoneBridgeStarted(): PhoneBridgeServer? {
         val existing = phoneBridgeServer
         if (existing != null && existing.port > 0) return existing
-        return runCatching {
-            val sb = sandboxEnv ?: PietoSandboxEnv.get(applicationContext).also { sandboxEnv = it }
-            val server = PhoneBridgeServer(applicationContext, sandboxEnv = sb)
-            server.start()
-            phoneBridgeServer = server
-            Log.i(TAG, "PhoneBridgeServer started at ${server.baseUrl}")
-            server
-        }.onFailure { err ->
-            Log.e(TAG, "Failed to start PhoneBridgeServer", err)
-        }.getOrNull()
+        synchronized(bridgeLock) {
+            val locked = phoneBridgeServer
+            if (locked != null && locked.port > 0) return locked
+            return runCatching {
+                val sb = sandboxEnv ?: PietoSandboxEnv.get(applicationContext).also { sandboxEnv = it }
+                val server = PhoneBridgeServer(applicationContext, sandboxEnv = sb)
+                server.start()
+                phoneBridgeServer = server
+                Log.i(TAG, "PhoneBridgeServer started at ${server.baseUrl}")
+                server
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to start PhoneBridgeServer", err)
+            }.getOrNull()
+        }
     }
 
     private fun stopPhoneBridge() {
-        val server = phoneBridgeServer
-        phoneBridgeServer = null
+        val server = synchronized(bridgeLock) {
+            phoneBridgeServer.also { phoneBridgeServer = null }
+        }
         if (server != null) {
             runCatching { server.stop() }
         }
     }
 
+    private fun collectConfiguredCustomBaseUrls(env: Map<String, String>): List<String> {
+        val urls = ArrayList<String>()
+        for (key in CUSTOM_LLM_URL_ENV_KEYS) {
+            env[key]?.trim()?.takeIf { it.isNotEmpty() }?.let { urls += it }
+        }
+        runCatching {
+            val prefs = getSharedPreferences("pieto_runtime_config", Context.MODE_PRIVATE)
+            for (key in CUSTOM_LLM_URL_PREF_KEYS) {
+                prefs.getString(key, null)?.trim()?.takeIf { it.isNotEmpty() }?.let { urls += it }
+            }
+        }
+        return urls
+    }
+
+    private fun ensureNodeEgressProxyStarted(env: Map<String, String>): SandboxNetworkProxy? {
+        val allowed = buildTaintAllowedDomains(collectConfiguredCustomBaseUrls(env))
+        val existing = nodeEgressProxy
+        if (existing != null && existing.isRunning()) {
+            existing.policy = existing.policy.copy(taintAllowedDomains = allowed)
+            return existing
+        }
+        synchronized(egressProxyLock) {
+            val locked = nodeEgressProxy
+            if (locked != null && locked.isRunning()) {
+                locked.policy = locked.policy.copy(taintAllowedDomains = allowed)
+                return locked
+            }
+            return runCatching {
+                val sb = sandboxEnv ?: PietoSandboxEnv.get(applicationContext).also { sandboxEnv = it }
+                val sharedVault = sb.secretVault ?: SandboxSecretVault.shared
+                val proxy = SandboxNetworkProxy(
+                    policy = SandboxProxyPolicy(
+                        blockLocalAndPrivate = true,
+                        secretVault = sharedVault,
+                        taintAllowedDomains = allowed,
+                    ),
+                    onAudit = { decision, host, detail ->
+                        PhoneSecurityAudit.record(
+                            taskId = "node_runtime",
+                            tool = "node_egress_proxy",
+                            packageName = host,
+                            decision = decision,
+                            category = "NODE_NETWORK",
+                            detail = detail,
+                        )
+                        if (decision.contains("DENY") || decision.contains("BLOCK")) {
+                            Log.w(TAG, "[node-proxy:$decision] host=$host detail=$detail")
+                        } else {
+                            Log.i(TAG, "[node-proxy:$decision] host=$host detail=$detail")
+                        }
+                    },
+                )
+                proxy.start()
+                PrivacyTaintRegistry.register(proxy)
+                nodeEgressProxy = proxy
+                Log.i(TAG, "Node egress proxy started at ${proxy.proxyUrl}")
+                proxy
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to start Node egress proxy", err)
+            }.getOrNull()
+        }
+    }
+
+    private fun stopNodeEgressProxy() {
+        val proxy = synchronized(egressProxyLock) {
+            nodeEgressProxy.also { nodeEgressProxy = null }
+        }
+        if (proxy != null) {
+            PrivacyTaintRegistry.unregister(proxy)
+            runCatching { proxy.stop() }
+        }
+    }
+
     private fun launchSupervisor() {
         running.set(true)
+        PietoRuntimeController.clearRuntimeError()
         supervisorThread = Thread({
             try {
                 val runtimeDir = ensureRuntimeExtracted()
@@ -159,27 +393,55 @@ class PietoRuntimeService : Service() {
                 val nodeBin = File(applicationInfo.nativeLibraryDir, "libpieto_node.so")
                 if (!nodeBin.exists()) {
                     Log.e(TAG, "Missing embedded Node binary: ${nodeBin.absolutePath}")
+                    PietoRuntimeController.reportRuntimeError("内置引擎组件缺失，请尝试重新安装应用")
+                    running.set(false)
                     return@Thread
                 }
 
+                var consecutiveQuickCrashes = 0
+                val maxQuickCrashes = 5
                 while (running.get()) {
+                    val startedAt = System.currentTimeMillis()
+                    var lastFailureDetail: String? = null
                     try {
                         val exitCode = runNodeOnce(nodeBin, runtimeDir, dataDir)
                         Log.w(TAG, "Node runtime exited with code=$exitCode")
+                        lastFailureDetail = "退出码 $exitCode"
                     } catch (e: InterruptedException) {
                         break
                     } catch (t: Throwable) {
                         Log.e(TAG, "Failed to run embedded Node runtime", t)
+                        lastFailureDetail = t.message?.take(60) ?: t.javaClass.simpleName
                     }
                     if (!running.get()) break
+
+                    val uptimeMs = System.currentTimeMillis() - startedAt
+                    if (uptimeMs >= 15_000L) {
+                        consecutiveQuickCrashes = 0
+                        PietoRuntimeController.clearRuntimeError()
+                    } else {
+                        consecutiveQuickCrashes += 1
+                    }
+
+                    if (consecutiveQuickCrashes >= maxQuickCrashes) {
+                        val reason = lastFailureDetail?.let { "（$it）" }.orEmpty()
+                        Log.e(TAG, "Node runtime crashed $consecutiveQuickCrashes times quickly; pausing auto-restart")
+                        PietoRuntimeController.reportRuntimeError("本地引擎连续异常退出$reason，已暂停自动重启，请点击重试")
+                        break
+                    }
+
+                    val backoffMs = (1500L shl (consecutiveQuickCrashes - 1).coerceIn(0, 3)).coerceAtMost(12_000L)
                     try {
-                        Thread.sleep(1500)
+                        Thread.sleep(backoffMs)
                     } catch (_: InterruptedException) {
                         break
                     }
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "Runtime supervisor crashed", t)
+                PietoRuntimeController.reportRuntimeError("本地引擎初始化失败：${t.message?.take(80) ?: "未知异常"}")
+            } finally {
+                running.set(false)
             }
         }, "pieto-node-supervisor").apply {
             isDaemon = true
@@ -201,6 +463,8 @@ class PietoRuntimeService : Service() {
         env["PIETO_DATA_DIR"] = dataDir.absolutePath
         env["PIETO_HOST"] = "127.0.0.1"
         env["PIETO_PORT"] = "8787"
+        env["PIETO_API_TOKEN"] = PietoRuntimeController.apiToken()
+        env["PIETO_WATCH_PARENT_STDIN"] = "1"
         env["PIETO_MODEL"] = PietoRuntimeController.getModel(this)
         if (cacert.exists()) {
             env["SSL_CERT_FILE"] = cacert.absolutePath
@@ -219,25 +483,68 @@ class PietoRuntimeService : Service() {
         sb.workspacesDir.mkdirs()
         env["PIETO_SANDBOX_WORKSPACES_DIR"] = sb.workspacesDir.absolutePath
 
+        val egressProxy = ensureNodeEgressProxyStarted(env)
+        if (egressProxy != null && egressProxy.proxyUrl.isNotBlank()) {
+            val proxyUrl = egressProxy.proxyUrl
+            env["HTTP_PROXY"] = proxyUrl
+            env["HTTPS_PROXY"] = proxyUrl
+            env["http_proxy"] = proxyUrl
+            env["https_proxy"] = proxyUrl
+            env["NODE_USE_ENV_PROXY"] = "1"
+            env["NO_PROXY"] = NODE_NO_PROXY
+            env["no_proxy"] = NODE_NO_PROXY
+        }
+
         Log.i(TAG, "Starting in-device Node: ${nodeBin.absolutePath} ${entry.absolutePath}")
         val proc = pb.start()
-        nodeProcess = proc
+        nodeProcess.set(proc)
+        // Keep a strong reference to child stdin pipe for the lifetime of the process so GC never closes it early.
+        val parentHeartbeatPipe = proc.outputStream
 
-        BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
-            while (true) {
-                val line = reader.readLine() ?: break
-                Log.i(TAG, "[node] $line")
+        try {
+            BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    Log.i(TAG, "[node] $line")
+                }
             }
+            return proc.waitFor()
+        } finally {
+            runCatching { parentHeartbeatPipe.close() }
         }
-        return proc.waitFor()
     }
 
-    private fun stopNodeProcess() {
-        val proc = nodeProcess
-        nodeProcess = null
+    private fun stopNodeProcess(gracefulTimeoutMs: Long = 2500L) {
+        terminateProcess(nodeProcess.getAndSet(null), gracefulTimeoutMs)
+    }
+
+    private fun stopNodeProcessAsync(
+        gracefulTimeoutMs: Long = 2500L,
+        onComplete: (() -> Unit)? = null,
+    ) {
+        val proc = nodeProcess.getAndSet(null)
+        Thread({
+            try {
+                terminateProcess(proc, gracefulTimeoutMs)
+            } finally {
+                onComplete?.invoke()
+            }
+        }, "pieto-node-stopper").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun terminateProcess(proc: Process?, gracefulTimeoutMs: Long) {
         if (proc != null) {
             runCatching { proc.destroy() }
-            runCatching { proc.destroyForcibly() }
+            val exited = runCatching {
+                proc.waitFor(gracefulTimeoutMs, TimeUnit.MILLISECONDS)
+            }.getOrDefault(false)
+            if (!exited) {
+                runCatching { proc.destroyForcibly() }
+                runCatching { proc.waitFor(500L, TimeUnit.MILLISECONDS) }
+            }
         }
     }
 
@@ -294,13 +601,14 @@ class PietoRuntimeService : Service() {
 
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val s = PietoStrings.forContext(this)
             val nm = getSystemService(NotificationManager::class.java)
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "撇脱本地 Agent 引擎",
+                s.runtimeServiceChannelName,
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "保持手机本地 DSH 后台服务与 Worker 持续运行"
+                description = s.runtimeServiceChannelDesc
                 setShowBadge(false)
             }
             nm.createNotificationChannel(ch)
@@ -308,6 +616,7 @@ class PietoRuntimeService : Service() {
     }
 
     private fun buildNotification(text: String): Notification {
+        val s = PietoStrings.forContext(this)
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
@@ -315,7 +624,7 @@ class PietoRuntimeService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("撇脱")
+            .setContentTitle(s.appName)
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)
