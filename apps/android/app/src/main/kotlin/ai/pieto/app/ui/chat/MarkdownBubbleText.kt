@@ -518,6 +518,7 @@ fun MarkdownBubbleText(
 fun MarkdownSelectableTextView(
     markdown: String,
     textColor: Color = LocalPietoColors.current.textBubble,
+    onTapDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalPietoColors.current
@@ -556,6 +557,7 @@ fun MarkdownSelectableTextView(
         textColor = textColor,
         fontSizeSp = 15f,
         extraLineSpacingSp = 6f,
+        onTapDismiss = onTapDismiss,
         modifier = modifier,
     )
 }

@@ -1,5 +1,6 @@
 package ai.pieto.app.ui.components
 
+import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.text.Selection
 import android.text.Spannable
@@ -11,7 +12,9 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -30,6 +33,7 @@ fun NativeSelectableText(
     textColor: Color,
     fontSizeSp: Float,
     extraLineSpacingSp: Float = 0f,
+    onTapDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -37,6 +41,7 @@ fun NativeSelectableText(
     val textSizePx = with(density) { fontSizeSp.sp.toPx() }
     val lineSpacingPx = with(density) { extraLineSpacingSp.sp.toPx() }
     val autoSelected = remember { AtomicBoolean(false) }
+    val currentOnTapDismiss by rememberUpdatedState(onTapDismiss)
 
     AndroidView(
         modifier = modifier,
@@ -51,6 +56,9 @@ fun NativeSelectableText(
                 setTextColor(colorArgb)
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
                 setLineSpacing(lineSpacingPx, 1f)
+                setOnTouchListener(
+                    TapDismissTouchListener(context) { currentOnTapDismiss?.invoke() },
+                )
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -83,6 +91,51 @@ fun NativeSelectableText(
             }
         },
     )
+}
+
+/**
+ * 识别一次普通的轻点（短按且几乎没移动），忽略长按和拖动。
+ * 自动全选时注入的模拟长按按住时间超过长按阈值，所以不会被当成轻点。
+ */
+private class TapDismissTouchListener(
+    context: Context,
+    private val onTap: () -> Unit,
+) : View.OnTouchListener {
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val longPressTimeout = ViewConfiguration.getLongPressTimeout()
+    private var downX = 0f
+    private var downY = 0f
+    private var downTime = 0L
+    private var tapCandidate = false
+
+    override fun onTouch(v: View, event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.rawX
+                downY = event.rawY
+                downTime = event.eventTime
+                tapCandidate = true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (tapCandidate &&
+                    (kotlin.math.abs(event.rawX - downX) > touchSlop ||
+                        kotlin.math.abs(event.rawY - downY) > touchSlop)
+                ) {
+                    tapCandidate = false
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val isTap = tapCandidate &&
+                    event.eventTime - downTime < longPressTimeout &&
+                    kotlin.math.abs(event.rawX - downX) <= touchSlop &&
+                    kotlin.math.abs(event.rawY - downY) <= touchSlop
+                tapCandidate = false
+                if (isTap) v.post { onTap() }
+            }
+            MotionEvent.ACTION_CANCEL -> tapCandidate = false
+        }
+        return false
+    }
 }
 
 /**

@@ -522,12 +522,23 @@ fun ChatHomeScreen(
         Modifier
     }
 
+    // 选取文字模式下，点按气泡以外的任意位置都会退出选取状态，让气泡恢复成普通气泡和长按菜单
+    val hasSelectText = state.selectTextMsg != null
+    val dismissSelectModifier = Modifier.pointerInput(hasSelectText) {
+        if (!hasSelectText) return@pointerInput
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            state.selectTextMsg = null
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(c.background)
             .imePadding()
-            .then(swipeOpenModifier),
+            .then(swipeOpenModifier)
+            .then(dismissSelectModifier),
     ) {
         // Main Content: switches cleanly between Chat / Todo / Summary
         AnimatedContent(
@@ -2909,6 +2920,7 @@ private fun MessageRow(
                             textColor = Color.White,
                             fontSizeSp = 15f,
                             extraLineSpacingSp = 8f,
+                            onTapDismiss = { state.selectTextMsg = null },
                         )
                     } else if (msg.segments.isNotEmpty()) {
                         InlineSegmentsBubbleContent(
@@ -3038,6 +3050,7 @@ private fun MessageRow(
                                 MarkdownSelectableTextView(
                                     markdown = msg.text,
                                     textColor = c.textBubble,
+                                    onTapDismiss = { state.selectTextMsg = null },
                                 )
                             } else {
                                 MarkdownBubbleText(
@@ -3324,6 +3337,7 @@ private fun ErrorAssistantBubble(
                     textColor = c.textPrimary,
                     fontSizeSp = 14f,
                     extraLineSpacingSp = 6f,
+                    onTapDismiss = { state.selectTextMsg = null },
                 )
             } else {
                 Text(
