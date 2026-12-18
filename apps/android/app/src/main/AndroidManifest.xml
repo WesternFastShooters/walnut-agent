@@ -7,11 +7,17 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
-    <!-- Spec Chapter 1 native read-only / controlled capabilities & SMS event listener -->
+    <!-- Spec Chapter 1 native read-only / controlled capabilities & event listeners -->
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -30,8 +36,9 @@
         android:maxSdkVersion="32" />
     <!-- Background virtual display & android_shell via Shizuku / Sui -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
-    <!-- libadb-android declares no targetSdk, which implies READ_PHONE_STATE; remove it. -->
+    <!-- libadb-android declares no targetSdk, which implies READ_PHONE_STATE & WRITE_EXTERNAL_STORAGE; remove them. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
 
     <queries>
         <intent>
@@ -42,23 +49,36 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="geo" />
         </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
     </queries>
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:extractNativeLibs="true"
-        android:usesCleartextTraffic="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.Pieto">
         <service
             android:name=".runtime.PietoRuntimeService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs the local on-device AI engine and handles user-enabled background tasks and event listeners" />
+        </service>
         <service
             android:name=".sandbox.PietoSandboxService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".settings.PietoAmbientAudioService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
         <service
             android:name=".phone.a11y.PhoneA11yService"
             android:exported="true"
@@ -73,7 +93,7 @@
         </service>
         <service
             android:name=".settings.PietoNoticeListenerService"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
@@ -86,23 +106,20 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="pieto" android:host="oauth" />
+            </intent-filter>
         </activity>
-        <!-- Privileged background virtual display input probe (inert receiver). -->
-        <activity
-            android:name=".phone.background.BackgroundProbeActivity"
-            android:exported="true"
-            android:permission="android.permission.INJECT_EVENTS"
-            android:process=":input_probe"
-            android:launchMode="standard"
-            android:taskAffinity=""
-            android:excludeFromRecents="true"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
-            android:theme="@android:style/Theme.Material.NoActionBar" />
 
         <!-- Shizuku binder provider (shell-uid channel for background virtual display & android_shell). -->
         <provider
@@ -123,34 +140,30 @@
             </intent-filter>
         </receiver>
 
-        <!-- Wireless debugging self-ADB pairing code entered directly in the notification. -->
-        <receiver
-            android:name=".phone.background.AdbPairingNotification$Receiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="ai.pieto.app.PHONE_ADB_PAIR_CODE" />
-            </intent-filter>
-        </receiver>
-
-        <!-- Explicit per-channel keep restoration after boot or app update. -->
-        <receiver
-            android:name=".phone.background.PrivilegedKeepJob$Receiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
-        <service
-            android:name=".phone.background.PrivilegedKeepJob"
-            android:permission="android.permission.BIND_JOB_SERVICE"
-            android:exported="false" />
+        <!-- Builtin shell helper Binder handoff provider (shell UID only). -->
+        <provider
+            android:name=".phone.shell.PietoHelperHandoffProvider"
+            android:authorities="${applicationId}.helper"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <!-- Initialized on demand by an admitted local OCR call, never at app startup. -->
         <provider
             android:name="com.google.mlkit.common.internal.MlKitInitProvider"
             android:authorities="${applicationId}.mlkitinitprovider"
             tools:node="remove" />
+
+        <!-- Secure content:// file sharing for AI artifact / media cards on Android 7+. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/pieto_file_paths" />
+        </provider>
     </application>
 
 </manifest>

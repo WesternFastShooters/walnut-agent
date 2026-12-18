@@ -14,11 +14,41 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    val releaseStoreFilePath = providers.gradleProperty("pietoReleaseStoreFile").orNull
+    val releaseStorePassword = providers.gradleProperty("pietoReleaseStorePassword").orNull
+    val releaseKeyAlias = providers.gradleProperty("pietoReleaseKeyAlias").orNull
+    val releaseKeyPassword = providers.gradleProperty("pietoReleaseKeyPassword").orNull ?: releaseStorePassword
+    val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank() &&
+        file(releaseStoreFilePath).isFile
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -34,11 +64,12 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
 
-    // Bundled Alpine 3.22.7 rootfs (assets/runtime/rootfs.tar.xz) is already xz-compressed; do not double-compress.
+    // Bundled Alpine rootfs (.xz) and ambient speech models (.bz2, .onnx) are already compressed/binary; do not double-compress.
     androidResources {
-        noCompress += "xz"
+        noCompress += listOf("xz", "bz2", "onnx")
     }
 
     packaging {
@@ -74,6 +105,9 @@ dependencies {
     implementation("org.conscrypt:conscrypt-android:2.8.0")
     implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
 
+    // On-device ambient speech (Sherpa-ONNX: Silero VAD + SenseVoice ASR + 3D-Speaker embedding).
+    implementation(files("libs/sherpa-onnx-2.0.4.aar"))
+
     // On-device Linux sandbox (Mika Alpine 3.22.7 rootfs extraction + coroutine runtime).
     implementation("org.tukaani:xz:1.10")
     implementation("org.apache.commons:commons-compress:1.28.0")
@@ -83,3 +117,22 @@ dependencies {
     testImplementation("org.json:json:20240303")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }
+
+// Release 构建完成后自动输出带版本号的正式包：app/build/outputs/apk/release/Pieto-v<versionName>-arm64.apk
+val copyVersionedReleaseApk by tasks.registering {
+    description = "Copies the signed release APK to Pieto-v<versionName>-arm64.apk."
+    val version = android.defaultConfig.versionName ?: "0.1.0"
+    val releaseDir = layout.buildDirectory.dir("outputs/apk/release")
+    doLast {
+        val dir = releaseDir.get().asFile
+        val src = dir.resolve("app-release.apk")
+        if (src.isFile) {
+            val dest = dir.resolve("Pieto-v$version-arm64.apk")
+            src.copyTo(dest, overwrite = true)
+            println("[release] Signed APK ready: ${dest.absolutePath}")
+        } else {
+            println("[release] Unsigned APK only (configure pietoRelease* in ~/.gradle/gradle.properties to sign).")
+        }
+    }
+}
+tasks.matching { it.name == "assembleRelease" }.configureEach { finalizedBy(copyVersionedReleaseApk) }
