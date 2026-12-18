@@ -18,12 +18,14 @@ import ai.pieto.app.ui.components.SelectTextOverlay
 import ai.pieto.app.ui.components.UsageAndBalanceSheet
 import ai.pieto.app.ui.components.openDeepSeekTopUp
 import ai.pieto.app.ui.drawer.PietoSideDrawer
+import ai.pieto.app.ui.model.AiPlainTaskMenuEntry
 import ai.pieto.app.ui.model.ChatMessage
 import ai.pieto.app.ui.model.EngineState
 import ai.pieto.app.ui.model.GlobalAttentionItem
 import ai.pieto.app.ui.model.HomeTab
 import ai.pieto.app.ui.model.QuoteRef
 import ai.pieto.app.ui.model.previewText
+import ai.pieto.app.ui.model.resolveAiPlainTaskMenuEntry
 import ai.pieto.app.ui.model.rememberPietoUiState
 import ai.pieto.app.ui.settings.QuickSetupOnboardingOverlay
 import ai.pieto.app.ui.settings.SubpageHost
@@ -385,46 +387,55 @@ fun PietoApp(
                                     add(BubbleContextAction(IconKind.Share, strings.shareText) { shareTextAction(menuMsg.text) })
                                 }
                                 add(BubbleContextAction(IconKind.Reply, strings.quote, onClick = quoteAction))
-                                val linkedTaskId = menuMsg.phoneTaskId ?: menuMsg.dispatchedTaskId ?: menuMsg.fromTaskId
-                                val linkedTask = linkedTaskId?.let { tid -> state.activeTasks.firstOrNull { it.id == tid } }
                                 val phoneFailed = menuMsg.phoneTaskId?.let { tid ->
                                     state.phoneLiveStates[tid]?.status?.lowercase() == "failed"
                                 } == true
-                                if (linkedTask != null) {
-                                    if (!linkedTask.done) {
+                                when (
+                                    val entry = resolveAiPlainTaskMenuEntry(
+                                        message = menuMsg,
+                                        activeTasks = state.activeTasks,
+                                        phoneFailed = phoneFailed,
+                                    )
+                                ) {
+                                    is AiPlainTaskMenuEntry.DispatchedTask -> {
+                                        val linkedTask = entry.task
+                                        if (!linkedTask.done) {
+                                            add(
+                                                BubbleContextAction(
+                                                    icon = IconKind.Close,
+                                                    label = strings.todoStopTask,
+                                                    tint = colors.danger,
+                                                    dividerBefore = true,
+                                                ) {
+                                                    state.dismissContextMenu()
+                                                    state.stopTask(linkedTask.id)
+                                                },
+                                            )
+                                        }
                                         add(
                                             BubbleContextAction(
-                                                icon = IconKind.Close,
-                                                label = strings.todoStopTask,
-                                                tint = colors.danger,
-                                                dividerBefore = true,
+                                                icon = IconKind.Checklist,
+                                                label = strings.viewTask,
+                                                dividerBefore = linkedTask.done,
                                             ) {
                                                 state.dismissContextMenu()
-                                                state.stopTask(linkedTask.id)
+                                                state.expandedTask = linkedTask
                                             },
                                         )
                                     }
-                                    add(
-                                        BubbleContextAction(
-                                            icon = IconKind.Checklist,
-                                            label = strings.viewTask,
-                                            dividerBefore = linkedTask.done,
-                                        ) {
-                                            state.dismissContextMenu()
-                                            state.expandedTask = linkedTask
-                                        },
-                                    )
-                                } else if (phoneFailed && menuMsg.phoneTaskId != null) {
-                                    add(
-                                        BubbleContextAction(
-                                            icon = IconKind.Refresh,
-                                            label = strings.retry,
-                                            dividerBefore = true,
-                                        ) {
-                                            state.dismissContextMenu()
-                                            state.retryFailedTask(menuMsg.phoneTaskId)
-                                        },
-                                    )
+                                    AiPlainTaskMenuEntry.RetryPhoneTask -> {
+                                        add(
+                                            BubbleContextAction(
+                                                icon = IconKind.Refresh,
+                                                label = strings.retry,
+                                                dividerBefore = true,
+                                            ) {
+                                                state.dismissContextMenu()
+                                                menuMsg.phoneTaskId?.let { state.retryFailedTask(it) }
+                                            },
+                                        )
+                                    }
+                                    AiPlainTaskMenuEntry.None -> Unit
                                 }
                             }
                         }
