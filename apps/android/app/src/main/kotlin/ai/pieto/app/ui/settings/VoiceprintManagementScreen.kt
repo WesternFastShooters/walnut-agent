@@ -694,26 +694,15 @@ private fun PendingVoiceprintRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
+            Text(
+                text = "${s.voiceprintPendingSpeaker(item.clusterLabel)} · $timeLabel",
+                color = c.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = "${s.voiceprintPendingSpeaker(item.clusterLabel)} · $timeLabel",
-                    color = c.textPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                if (item.sampleText.isNotBlank()) {
-                    Text(
-                        text = "“${item.sampleText}”",
-                        color = c.textSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            )
             if (item.hasSampleAudio) {
                 VoiceprintPillButton(
                     text = if (isActive) "■ ${s.voiceprintStopSample}" else "▶ ${s.voiceprintPlaySample}",
@@ -721,6 +710,20 @@ private fun PendingVoiceprintRow(
                     onClick = onTogglePlay,
                 )
             }
+            VoiceprintPillButton(
+                text = s.voiceprintClaimAction,
+                accent = true,
+                onClick = onClaim,
+            )
+            Text(
+                text = s.voiceprintIgnoreAction,
+                color = c.textMuted,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onIgnore() }
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            )
         }
         VoiceprintInlinePlayer(
             visible = isActive,
@@ -729,24 +732,14 @@ private fun PendingVoiceprintRow(
             onSeekTo = onSeekTo,
             onStop = onStop,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        if (item.sampleText.isNotBlank()) {
             Text(
-                text = s.voiceprintIgnoreAction,
-                color = c.textMuted,
+                text = "“${item.sampleText}”",
+                color = c.textSecondary,
                 fontSize = 12.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { onIgnore() }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-            VoiceprintPillButton(
-                text = s.voiceprintClaimAction,
-                accent = true,
-                onClick = onClaim,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
