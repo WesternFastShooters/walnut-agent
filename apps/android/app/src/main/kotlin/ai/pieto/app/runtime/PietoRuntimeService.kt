@@ -45,7 +45,11 @@ object PietoRuntimeController {
     private const val KEY_QWEN_REGION = "qwen_region"
     private const val KEY_QWEN_WORKSPACE_ID = "qwen_workspace_id"
     private const val KEY_QWEN_MODEL = "qwen_realtime_model"
+    private const val KEY_DOUBAO_API_KEY = "doubao_api_key"
+    private const val KEY_DOUBAO_MODEL = "doubao_realtime_model"
+    private const val KEY_REALTIME_PROVIDER = "realtime_provider"
     const val QWEN_DEFAULT_MODEL = "qwen3.8-omni-flash-realtime"
+    const val DOUBAO_DEFAULT_MODEL = "1.3.0.0"
 
     const val ACTION_START = "ai.pieto.app.runtime.START"
     const val ACTION_RESTART = "ai.pieto.app.runtime.RESTART"
@@ -157,6 +161,51 @@ object PietoRuntimeController {
         if (restartNow) restart(context)
     }
 
+    data class DoubaoConfig(
+        val apiKey: String = "",
+        val model: String = DOUBAO_DEFAULT_MODEL,
+    ) {
+        val configured: Boolean
+            get() = apiKey.isNotBlank()
+    }
+
+    fun getDoubaoConfig(context: Context): DoubaoConfig {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val model = prefs.getString(KEY_DOUBAO_MODEL, DOUBAO_DEFAULT_MODEL)?.trim()?.ifEmpty { DOUBAO_DEFAULT_MODEL } ?: DOUBAO_DEFAULT_MODEL
+        return DoubaoConfig(
+            apiKey = prefs.getString(KEY_DOUBAO_API_KEY, "") ?: "",
+            model = model,
+        )
+    }
+
+    fun hasDoubaoConfig(context: Context): Boolean = getDoubaoConfig(context).configured
+
+    fun saveDoubaoConfig(context: Context, config: DoubaoConfig, restartNow: Boolean = true) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_DOUBAO_API_KEY, config.apiKey.trim())
+            .putString(KEY_DOUBAO_MODEL, config.model.trim().ifEmpty { DOUBAO_DEFAULT_MODEL })
+            .apply()
+        if (restartNow) restart(context)
+    }
+
+    /** 当前用于主动响应的实时语音提供方：qwen 或 doubao。 */
+    fun getRealtimeProvider(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val v = prefs.getString(KEY_REALTIME_PROVIDER, "qwen")?.trim()?.lowercase() ?: "qwen"
+        return if (v == "doubao") "doubao" else "qwen"
+    }
+
+    fun setRealtimeProvider(context: Context, provider: String, restartNow: Boolean = true) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val normalized = if (provider.trim().lowercase() == "doubao") "doubao" else "qwen"
+        prefs.edit().putString(KEY_REALTIME_PROVIDER, normalized).apply()
+        if (restartNow) restart(context)
+    }
+
+    fun hasActiveRealtimeConfig(context: Context): Boolean =
+        if (getRealtimeProvider(context) == "doubao") hasDoubaoConfig(context) else hasQwenConfig(context)
+
     private fun startServiceCompat(context: Context, intent: Intent) {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -187,6 +236,7 @@ class PietoRuntimeService : Service() {
             "api.moonshot.cn",
             "dashscope.aliyuncs.com",
             "*.maas.aliyuncs.com",
+            "openspeech.bytedance.com",
             "ark.cn-beijing.volces.com",
             "api.minimax.chat",
             "api.siliconflow.cn",
@@ -530,6 +580,12 @@ class PietoRuntimeService : Service() {
             env["PIETO_QWEN_WORKSPACE_ID"] = qwen.workspaceId.trim()
         }
         env["PIETO_QWEN_MODEL"] = qwen.model.ifBlank { PietoRuntimeController.QWEN_DEFAULT_MODEL }
+        val doubao = PietoRuntimeController.getDoubaoConfig(this)
+        if (doubao.apiKey.isNotBlank()) {
+            env["DOUBAO_API_KEY"] = doubao.apiKey.trim()
+        }
+        env["PIETO_DOUBAO_MODEL"] = doubao.model.ifBlank { PietoRuntimeController.DOUBAO_DEFAULT_MODEL }
+        env["PIETO_REALTIME_PROVIDER"] = PietoRuntimeController.getRealtimeProvider(this)
         val bridge = ensurePhoneBridgeStarted()
         if (bridge != null && bridge.baseUrl.isNotBlank()) {
             env["PIETO_PHONE_BRIDGE_URL"] = bridge.baseUrl

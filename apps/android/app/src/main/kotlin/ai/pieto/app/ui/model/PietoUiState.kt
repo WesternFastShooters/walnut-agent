@@ -456,10 +456,12 @@ sealed class ChatMessage(
 
 enum class Subpage {
     Settings,
+    DeepSeekModel,
     UsageBalance,
     EventListening,
     AmbientListening,
     QwenModel,
+    DoubaoModel,
     VoiceprintManagement,
     CrossApp,
     Reminders,
@@ -923,6 +925,8 @@ class PietoUiState(
     }
     var expandedSummary by mutableStateOf<LivingSummaryItem?>(null)
     var expandedTask by mutableStateOf<ActiveTaskItem?>(null)
+    var todoFocusTaskId by mutableStateOf<String?>(null)
+    var todoFocusSeq by mutableIntStateOf(0)
     var livePhoneTaskId by mutableStateOf<String?>(null)
     var expandedSchedule by mutableStateOf<ScheduledTaskItem?>(null)
     var highlightedMsgId by mutableStateOf<Long?>(null)
@@ -1172,7 +1176,7 @@ class PietoUiState(
             ambientMode = AmbientMode.parse(savedAmbient)
         }
         ambientConsentGranted = PietoConsentStore.hasQwenAudioConsent(app)
-        ambientQwenConfigured = PietoRuntimeController.hasQwenConfig(app)
+        ambientQwenConfigured = PietoRuntimeController.hasActiveRealtimeConfig(app)
         val deletedPrefs = app.getSharedPreferences(AMBIENT_PREFS_NAME, Context.MODE_PRIVATE)
         deletedTaskIds.clear()
         deletedTaskIds.addAll(deletedPrefs.getStringSet(KEY_DELETED_TASK_IDS, emptySet()).orEmpty())
@@ -1705,6 +1709,9 @@ class PietoUiState(
                 bootstrapJob?.cancel()
             }
         }
+        runCatching { api.fetchAmbientStatus() }.getOrNull()?.let { dto ->
+            withContext(mainDispatcher) { applyAmbientStatusDto(dto) }
+        }
     }
 
     internal fun handleSseDisconnected() {
@@ -1936,6 +1943,7 @@ class PietoUiState(
         activeHomeTab = tab
         if (tab != HomeTab.Todo) {
             expandedTask = null
+            todoFocusTaskId = null
             livePhoneTaskId = null
         }
         if (engineState != EngineState.Ready) return
@@ -2498,10 +2506,16 @@ class PietoUiState(
         if (taskId.isBlank()) return
         val task = activeTasks.firstOrNull { it.id == taskId }
         selectHomeTab(HomeTab.Todo)
+        todoFocusTaskId = taskId
+        todoFocusSeq += 1
         if (task != null) {
             expandedTask = task
             refreshPhoneState(task.id)
         }
+    }
+
+    fun clearTodoFocus() {
+        todoFocusTaskId = null
     }
 
     fun onReceiptAction(receipt: ReceiptItem) {

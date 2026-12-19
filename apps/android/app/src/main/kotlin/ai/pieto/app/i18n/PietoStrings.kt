@@ -137,11 +137,14 @@ interface PietoStrings {
     val notifProgressSubtitle: String
     val toastNotifPermissionDenied: String
     val toastNotifSettingsUnavailable: String
-    // Quick Setup Onboarding (5 Steps)
+    // Quick Setup Onboarding (6 Steps)
     val onboardTitle: String
     val onboardSubtitle: String
     val onboardStep1Title: String
     val onboardStep1Desc: String
+    val onboardStepLocationTitle: String
+    val onboardStepLocationDesc: String
+    val onboardLocationDenied: String
     val onboardStep2Title: String
     val onboardStep2Desc: String
     val onboardStep3Title: String
@@ -542,9 +545,25 @@ interface PietoStrings {
     val qwenTesting: String
     val qwenTestSuccess: String
     val qwenTestFailed: (String) -> String
+    val qwenTestEngineStarting: String
+    val apiKeyClear: String
+    val qwenUsageTitle: String
+    val qwenUsageConnection: String
+    val qwenUsageConnected: String
+    val qwenUsageDisconnected: String
+    val qwenUsageUploaded: String
+    val qwenUsageSeconds: (String) -> String
     val qwenSaved: String
     val qwenNeedKey: String
     val qwenNeedWorkspace: String
+    val doubaoTitle: String
+    val doubaoIntroNote: String
+    val doubaoApiKeyPlaceholder: String
+    val doubaoModelHint: String
+    val doubaoNeedKey: String
+    val realtimeUseThis: String
+    val realtimeInUse: String
+    val ambientTacticalNeedsDoubao: String
     val consentTitle: String
     val consentBody: String
     val consentAgree: String
@@ -781,7 +800,7 @@ interface PietoStrings {
             override val drawerSettings = "设置"
             override val settingsTitle = "设置"
             override val sectionEngine = "模型与引擎"
-            override val engineApiKey = "API Key"
+            override val engineApiKey = "DeepSeek API Key"
             override val engineStatusLive = "正常"
             override val engineStatusUnconfigured = "未配置 API Key"
             override val engineStatusBooting = "启动中…"
@@ -796,7 +815,7 @@ interface PietoStrings {
             override val engineAgentUsageDetail: (String) -> String = { used ->
                 "今天已用 $used Token"
             }
-            override val engineUsageAndBalance = "用量与余额"
+            override val engineUsageAndBalance = "DeepSeek 用量与余额"
             override val usageSheetTitle = "用量与余额"
             override val usageSectionContext = "上下文窗口"
             override val usageContextWaiting = "发起对话后显示当前上下文占用"
@@ -896,7 +915,10 @@ interface PietoStrings {
             override val toastNotifPermissionDenied = "未授予通知权限，可在系统设置中开启"
             override val toastNotifSettingsUnavailable = "无法打开系统通知设置"
             override val onboardTitle = "快速启用"
-            override val onboardSubtitle = "开启以下 5 项即进入满血状态；原生基础能力安装即默认可用，任一项也可先跳过。"
+            override val onboardSubtitle = "开启以下 6 项即进入满血状态；原生基础能力安装即默认可用，任一项也可先跳过。"
+            override val onboardStepLocationTitle = "允许使用位置信息"
+            override val onboardStepLocationDesc = "查天气、找附近地点等需要位置的提问会用到，只在你提问时读取。"
+            override val onboardLocationDenied = "未授予定位权限，可在系统设置中开启"
             override val onboardStep1Title = "允许发送通知"
             override val onboardStep1Desc = "有重要提醒或需确认时，在系统通知栏通知你。"
             override val onboardStep2Title = "开启短信监听"
@@ -919,7 +941,7 @@ interface PietoStrings {
             override val onboardPairPortHint = "端口（IP 后面的数字）"
             override val onboardPairSubmit = "确认配对"
             override val onboardPairInvalid = "配对码或端口格式不对，请重新输入"
-            override val onboardPairFailA11y = "请先完成第 4 步「开启跨应用操作」"
+            override val onboardPairFailA11y = "请先完成第 5 步「开启跨应用操作」"
             override val onboardPairFailOld = "这台手机系统版本太旧，无法开启后台手机操作"
             override val onboardPairFailSettings = "没能自动打开系统设置，请手动打开「无线调试」后再试"
             override val onboardPairFailPairing = "配对没成功，请再试一次"
@@ -1296,7 +1318,7 @@ interface PietoStrings {
             override val ambientModeActive = "主动响应"
             override val ambientModeSwitched: (String) -> String = { "环境监听已切换为「$it」" }
             override val ambientBucketHint: (Int) -> String = { "已暂存 $it 段" }
-            override val qwenTitle = "通义千问（听你所听）"
+            override val qwenTitle = "Qwen API Key"
             override val qwenStatusNotConfigured = "未配置"
             override val qwenStatusConfigured = "已配置"
             override val qwenIntroNote = "只在主动响应时调用；被动监听只用手机本地识别。"
@@ -1316,16 +1338,32 @@ interface PietoStrings {
             override val qwenTesting = "正在测试连接…"
             override val qwenTestSuccess = "连接成功"
             override val qwenTestFailed: (String) -> String = { "连接失败：$it" }
+            override val qwenTestEngineStarting = "本地服务正在启动，请稍后再试"
+            override val apiKeyClear = "清除 Key"
+            override val qwenUsageTitle = "用量管理"
+            override val qwenUsageConnection = "云端连接"
+            override val qwenUsageConnected = "已连接"
+            override val qwenUsageDisconnected = "未连接"
+            override val qwenUsageUploaded = "本次主动响应已上传语音"
+            override val qwenUsageSeconds: (String) -> String = { "$it 秒" }
             override val qwenSaved = "已保存，正在重新连接引擎"
             override val qwenNeedKey = "请填写 API Key"
             override val qwenNeedWorkspace = "请填写业务空间 ID"
+            override val doubaoTitle = "豆包实时语音"
+            override val doubaoIntroNote = "只在主动响应时调用；被动监听只用手机本地识别。使用前需在火山引擎控制台「开通管理」里开通 Doubao-Seed-Realtime-1.0。"
+            override val doubaoApiKeyPlaceholder = "粘贴火山引擎豆包语音 API Key"
+            override val doubaoModelHint = "一般保持默认 1.3.0.0 即可。"
+            override val doubaoNeedKey = "请填写豆包 API Key"
+            override val realtimeUseThis = "设为当前实时模型"
+            override val realtimeInUse = "当前使用中"
+            override val ambientTacticalNeedsDoubao = "开启主动响应前，请先配置豆包实时语音"
             override val consentTitle = "开启主动响应前，请确认"
-            override val consentBody = "开启「主动响应」后，手机周围的声音会实时发送到阿里云（通义千问），用来生成提醒。\n「被动监听」只在手机本地转写，不上传声音。\n你可以随时切换到关闭或被动监听。"
+            override val consentBody = "开启「主动响应」后，手机周围的声音会实时发送给你选择的云端实时模型（阿里云通义千问或火山引擎豆包），用来生成提醒。\n「被动监听」只在手机本地转写，不上传声音。\n你可以随时切换到关闭或被动监听。"
             override val consentAgree = "同意并开启"
             override val consentDecline = "先不开启"
             override val consentRevoked = "已撤回授权，主动响应已转为被动监听"
             override val ambientConsentManage = "云端音频授权"
-            override val ambientConsentGranted = "已同意上传旁人声音到阿里云"
+            override val ambientConsentGranted = "已同意上传你和旁人的声音到所选云端实时模型"
             override val ambientConsentNotGranted = "未同意上传声音，主动响应不可用"
             override val ambientConsentRevoke = "撤回授权"
             override val ambientTacticalNeedsConsent = "开启主动响应前，需要先同意云端音频授权"
@@ -1481,7 +1519,7 @@ interface PietoStrings {
             override val drawerSettings = "設定"
             override val settingsTitle = "設定"
             override val sectionEngine = "模型與引擎"
-            override val engineApiKey = "API Key"
+            override val engineApiKey = "DeepSeek API Key"
             override val engineStatusLive = "正常"
             override val engineStatusUnconfigured = "未配置 API Key"
             override val engineStatusBooting = "啟動中…"
@@ -1496,7 +1534,7 @@ interface PietoStrings {
             override val engineAgentUsageDetail: (String) -> String = { used ->
                 "今天已用 $used Token"
             }
-            override val engineUsageAndBalance = "用量與餘額"
+            override val engineUsageAndBalance = "DeepSeek 用量與餘額"
             override val usageSheetTitle = "用量與餘額"
             override val usageSectionContext = "上下文視窗"
             override val usageContextWaiting = "發起對話後顯示目前上下文佔用"
@@ -1596,7 +1634,10 @@ interface PietoStrings {
             override val toastNotifPermissionDenied = "未授予通知權限，可在系統設定中開啟"
             override val toastNotifSettingsUnavailable = "無法開啟系統通知設定"
             override val onboardTitle = "快速啟用"
-            override val onboardSubtitle = "開啟以下 5 項即進入滿血狀態；原生基礎能力安裝即預設可用，任一項也可先跳過。"
+            override val onboardSubtitle = "開啟以下 6 項即進入滿血狀態；原生基礎能力安裝即預設可用，任一項也可先跳過。"
+            override val onboardStepLocationTitle = "允許使用位置資訊"
+            override val onboardStepLocationDesc = "查天氣、找附近地點等需要位置的提問會用到，只在你提問時讀取。"
+            override val onboardLocationDenied = "未授予定位權限，可在系統設定中開啟"
             override val onboardStep1Title = "允許傳送通知"
             override val onboardStep1Desc = "有重要提醒或需確認時，在系統通知欄通知你。"
             override val onboardStep2Title = "開啟簡訊監聽"
@@ -1619,7 +1660,7 @@ interface PietoStrings {
             override val onboardPairPortHint = "連接埠（IP 後面的數字）"
             override val onboardPairSubmit = "確認配對"
             override val onboardPairInvalid = "配對碼或連接埠格式不對，請重新輸入"
-            override val onboardPairFailA11y = "請先完成第 4 步「開啟跨應用操作」"
+            override val onboardPairFailA11y = "請先完成第 5 步「開啟跨應用操作」"
             override val onboardPairFailOld = "這台手機系統版本太舊，無法開啟背景手機操作"
             override val onboardPairFailSettings = "沒能自動開啟系統設定，請手動開啟「無線偵錯」後再試"
             override val onboardPairFailPairing = "配對沒成功，請再試一次"
@@ -1996,7 +2037,7 @@ interface PietoStrings {
             override val ambientModeActive = "主動回應"
             override val ambientModeSwitched: (String) -> String = { "環境監聽已切換為「$it」" }
             override val ambientBucketHint: (Int) -> String = { "已暫存 $it 段" }
-            override val qwenTitle = "通義千問（聽你所聽）"
+            override val qwenTitle = "Qwen API Key"
             override val qwenStatusNotConfigured = "未設定"
             override val qwenStatusConfigured = "已設定"
             override val qwenIntroNote = "只在主動回應時呼叫；被動監聽只用手機本機辨識。"
@@ -2016,16 +2057,32 @@ interface PietoStrings {
             override val qwenTesting = "正在測試連線…"
             override val qwenTestSuccess = "連線成功"
             override val qwenTestFailed: (String) -> String = { "連線失敗：$it" }
+            override val qwenTestEngineStarting = "本機服務正在啟動，請稍後再試"
+            override val apiKeyClear = "清除 Key"
+            override val qwenUsageTitle = "用量管理"
+            override val qwenUsageConnection = "雲端連線"
+            override val qwenUsageConnected = "已連線"
+            override val qwenUsageDisconnected = "未連線"
+            override val qwenUsageUploaded = "本次主動回應已上傳語音"
+            override val qwenUsageSeconds: (String) -> String = { "$it 秒" }
             override val qwenSaved = "已儲存，正在重新連線引擎"
             override val qwenNeedKey = "請填寫 API Key"
             override val qwenNeedWorkspace = "請填寫業務空間 ID"
+            override val doubaoTitle = "豆包即時語音"
+            override val doubaoIntroNote = "只在主動回應時呼叫；被動監聽只用手機本機辨識。使用前需在火山引擎控制台「開通管理」裡開通 Doubao-Seed-Realtime-1.0。"
+            override val doubaoApiKeyPlaceholder = "貼上火山引擎豆包語音 API Key"
+            override val doubaoModelHint = "一般保持預設 1.3.0.0 即可。"
+            override val doubaoNeedKey = "請填寫豆包 API Key"
+            override val realtimeUseThis = "設為目前即時模型"
+            override val realtimeInUse = "目前使用中"
+            override val ambientTacticalNeedsDoubao = "開啟主動回應前，請先設定豆包即時語音"
             override val consentTitle = "開啟主動回應前，請確認"
-            override val consentBody = "開啟「主動回應」後，手機周圍的聲音會即時傳送到阿里雲（通義千問），用來產生提醒。\n「被動監聽」只在手機本機轉寫，不上傳聲音。\n你可以隨時切換到關閉或被動監聽。"
+            override val consentBody = "開啟「主動回應」後，手機周圍的聲音會即時傳送給你選擇的雲端即時模型（阿里雲通義千問或火山引擎豆包），用來產生提醒。\n「被動監聽」只在手機本機轉寫，不上傳聲音。\n你可以隨時切換到關閉或被動監聽。"
             override val consentAgree = "同意並開啟"
             override val consentDecline = "先不開啟"
             override val consentRevoked = "已撤回授權，主動回應已轉為被動監聽"
             override val ambientConsentManage = "雲端音訊授權"
-            override val ambientConsentGranted = "已同意上傳旁人聲音到阿里雲"
+            override val ambientConsentGranted = "已同意上傳你和旁人的聲音到所選雲端即時模型"
             override val ambientConsentNotGranted = "未同意上傳聲音，主動回應不可用"
             override val ambientConsentRevoke = "撤回授權"
             override val ambientTacticalNeedsConsent = "開啟主動回應前，需要先同意雲端音訊授權"
@@ -2181,7 +2238,7 @@ interface PietoStrings {
             override val drawerSettings = "Settings"
             override val settingsTitle = "Settings"
             override val sectionEngine = "Model & Engine"
-            override val engineApiKey = "API Key"
+            override val engineApiKey = "DeepSeek API Key"
             override val engineStatusLive = "Ready"
             override val engineStatusUnconfigured = "API Key required"
             override val engineStatusBooting = "Starting…"
@@ -2196,7 +2253,7 @@ interface PietoStrings {
             override val engineAgentUsageDetail: (String) -> String = { used ->
                 "Today: $used Tokens"
             }
-            override val engineUsageAndBalance = "Usage & Balance"
+            override val engineUsageAndBalance = "DeepSeek Usage & Balance"
             override val usageSheetTitle = "Usage & Balance"
             override val usageSectionContext = "Context Window"
             override val usageContextWaiting = "Context usage appears after your first turn"
@@ -2296,7 +2353,10 @@ interface PietoStrings {
             override val toastNotifPermissionDenied = "Notification permission denied; enable it in System Settings"
             override val toastNotifSettingsUnavailable = "Unable to open system notification settings"
             override val onboardTitle = "Quick Setup"
-            override val onboardSubtitle = "Enable these 5 items for full capabilities; native capabilities work out of the box, and any step can be skipped."
+            override val onboardSubtitle = "Enable these 6 items for full capabilities; native capabilities work out of the box, and any step can be skipped."
+            override val onboardStepLocationTitle = "Allow Location"
+            override val onboardStepLocationDesc = "Used for weather and nearby-place questions, and only read when you ask."
+            override val onboardLocationDenied = "Location permission denied; enable it in System Settings"
             override val onboardStep1Title = "Allow Notifications"
             override val onboardStep1Desc = "Alert you in the notification shade for important updates or approvals."
             override val onboardStep2Title = "Enable SMS Listening"
@@ -2319,7 +2379,7 @@ interface PietoStrings {
             override val onboardPairPortHint = "Port (digits after the IP)"
             override val onboardPairSubmit = "Pair"
             override val onboardPairInvalid = "Invalid pairing code or port"
-            override val onboardPairFailA11y = "Complete step 4 first: Enable Cross-App Control"
+            override val onboardPairFailA11y = "Complete step 5 first: Enable Cross-App Control"
             override val onboardPairFailOld = "This Android version is too old for background phone control"
             override val onboardPairFailSettings = "Could not open Settings automatically; open Wireless debugging manually and try again"
             override val onboardPairFailPairing = "Pairing failed. Please try again."
@@ -2696,7 +2756,7 @@ interface PietoStrings {
             override val ambientModeActive = "Active"
             override val ambientModeSwitched: (String) -> String = { "Ambient mode switched to $it" }
             override val ambientBucketHint: (Int) -> String = { "$it buffered" }
-            override val qwenTitle = "Qwen (Hear What You Hear)"
+            override val qwenTitle = "Qwen API Key"
             override val qwenStatusNotConfigured = "Not configured"
             override val qwenStatusConfigured = "Configured"
             override val qwenIntroNote = "Used only in Active mode; Passive listening uses on-device recognition only."
@@ -2716,16 +2776,32 @@ interface PietoStrings {
             override val qwenTesting = "Testing connection…"
             override val qwenTestSuccess = "Connection succeeded"
             override val qwenTestFailed: (String) -> String = { "Connection failed: $it" }
+            override val qwenTestEngineStarting = "Local service is starting, please try again shortly"
+            override val apiKeyClear = "Clear key"
+            override val qwenUsageTitle = "Usage"
+            override val qwenUsageConnection = "Cloud connection"
+            override val qwenUsageConnected = "Connected"
+            override val qwenUsageDisconnected = "Disconnected"
+            override val qwenUsageUploaded = "Audio uploaded in this active session"
+            override val qwenUsageSeconds: (String) -> String = { "$it s" }
             override val qwenSaved = "Saved, reconnecting engine"
             override val qwenNeedKey = "Enter an API Key"
             override val qwenNeedWorkspace = "Enter a Workspace ID"
+            override val doubaoTitle = "Doubao Realtime Voice"
+            override val doubaoIntroNote = "Used only in Active mode; Passive listening uses on-device recognition only. Enable Doubao-Seed-Realtime-1.0 in the Volcengine console under Activation Management before use."
+            override val doubaoApiKeyPlaceholder = "Paste the Volcengine Doubao Speech API Key"
+            override val doubaoModelHint = "Usually keep the default 1.3.0.0."
+            override val doubaoNeedKey = "Enter the Doubao API Key"
+            override val realtimeUseThis = "Use as active realtime model"
+            override val realtimeInUse = "Currently active"
+            override val ambientTacticalNeedsDoubao = "Configure Doubao Realtime Voice before enabling Active mode"
             override val consentTitle = "Before turning on Active mode"
-            override val consentBody = "After enabling Active mode, sounds around the phone are sent in real time to Alibaba Cloud (Qwen) to generate reminders.\nPassive listening transcribes on-device only and uploads no audio.\nYou can switch to Off or Passive listening at any time."
+            override val consentBody = "After enabling Active mode, sounds around the phone are sent in real time to the cloud realtime model you choose (Alibaba Cloud Qwen or Volcengine Doubao) to generate reminders.\nPassive listening transcribes on-device only and uploads no audio.\nYou can switch to Off or Passive listening at any time."
             override val consentAgree = "Agree and enable"
             override val consentDecline = "Not now"
             override val consentRevoked = "Consent revoked; Active mode switched to Passive listening"
             override val ambientConsentManage = "Cloud audio consent"
-            override val ambientConsentGranted = "Consent granted to upload nearby voices to Alibaba Cloud"
+            override val ambientConsentGranted = "Consent granted to upload your voice and nearby voices to the selected cloud realtime model"
             override val ambientConsentNotGranted = "Consent not granted; Active mode unavailable"
             override val ambientConsentRevoke = "Revoke consent"
             override val ambientTacticalNeedsConsent = "Agree to cloud audio consent before enabling Active mode"

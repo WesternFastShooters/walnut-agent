@@ -216,6 +216,14 @@ object PietoAppLinkStore {
         return app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == pm
     }
 
+    /** 检查是否已授予定位权限（精确或大致位置任一即可）。 */
+    fun hasLocationPermission(context: Context): Boolean {
+        val app = context.applicationContext ?: context
+        val pm = android.content.pm.PackageManager.PERMISSION_GRANTED
+        return app.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == pm ||
+            app.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == pm
+    }
+
     fun readTodayUsage(context: Context): AppLinkUsage {
         return usageStore(context).read()
     }

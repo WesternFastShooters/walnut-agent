@@ -428,7 +428,7 @@ fun UsageAndBalanceSheet(
 }
 
 @Composable
-private fun UsageAndBalanceCards(
+fun UsageAndBalanceCards(
     usage: AppLinkUsage,
     balanceState: BalanceUiState,
     onTopUp: () -> Unit,

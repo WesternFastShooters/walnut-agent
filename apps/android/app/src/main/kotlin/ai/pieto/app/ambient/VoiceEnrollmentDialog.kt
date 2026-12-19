@@ -1,5 +1,7 @@
 package ai.pieto.app.ambient
 
+import android.util.Log
+
 import ai.pieto.app.i18n.LocalPietoStrings
 import ai.pieto.app.ui.theme.LocalPietoColors
 import androidx.compose.foundation.background
@@ -174,6 +176,11 @@ fun VoiceEnrollmentDialog(
                             if (sample == null) {
                                 tipState = VoiceEnrollTip.Retry
                             } else {
+                                val prevAvg = SpeakerRouter.averageEmbeddings(collected)
+                                val sampleSim = if (prevAvg != null && prevAvg.size == sample.embedding.size) {
+                                    SpeakerRouter.cosineSimilarity(prevAvg, sample.embedding)
+                                } else null
+                                Log.i("PietoVoiceprint", "[enroll] sample=${collected.size + 1}/${prompts.size} peakRms=${"%.4f".format(sample.peakRms)} simToAvg=${sampleSim?.let { "%.3f".format(it) } ?: "-"}")
                                 collected.add(sample.embedding)
                                 if (sample.peakRms >= bestSampleRms || bestSamplePcm == null) {
                                     bestSampleRms = sample.peakRms

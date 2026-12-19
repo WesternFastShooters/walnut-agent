@@ -1,5 +1,6 @@
 package ai.pieto.app.ui.settings
 
+import java.util.Locale
 import ai.pieto.app.BuildConfig
 import ai.pieto.app.data.BalanceStatus
 import ai.pieto.app.i18n.AppLanguage
@@ -89,6 +90,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -119,10 +121,12 @@ fun SubpageHost(
     ) {
         when (page) {
             Subpage.Settings -> SettingsCenterPage(state)
+            Subpage.DeepSeekModel -> DeepSeekModelPage(state)
             Subpage.UsageBalance -> UsageBalancePage(state)
             Subpage.EventListening -> EventListeningPage(state)
             Subpage.AmbientListening -> AmbientListeningPage(state)
             Subpage.QwenModel -> QwenModelPage(state)
+            Subpage.DoubaoModel -> DoubaoModelPage(state)
             Subpage.VoiceprintManagement -> VoiceprintManagementPage(state)
             Subpage.CrossApp -> CrossAppPage(state)
             Subpage.Reminders -> RemindersPage(state)
@@ -190,15 +194,12 @@ private fun SettingsCenterPage(state: PietoUiState) {
     var notifOverview by remember { mutableStateOf(PietoNotifications.readOverview(context)) }
     var listenConfig by remember { mutableStateOf(PietoAppLinkStore.loadConfig(context)) }
     val ambientRuntimeState by PietoAmbientAudioService.runtimeState.collectAsState()
-    var editingKey by remember { mutableStateOf(state.autoOpenApiKeyEditor) }
-    var keyDraft by remember { mutableStateOf(PietoRuntimeController.getApiKey(context)) }
-    val savedKey = remember(editingKey, state.engineState) { PietoRuntimeController.getApiKey(context) }
+    val savedKey = PietoRuntimeController.getApiKey(context)
 
     LaunchedEffect(state.autoOpenApiKeyEditor) {
         if (state.autoOpenApiKeyEditor) {
-            keyDraft = PietoRuntimeController.getApiKey(context)
-            editingKey = true
             state.autoOpenApiKeyEditor = false
+            state.openSubpage(Subpage.DeepSeekModel)
         }
     }
 
@@ -271,7 +272,7 @@ private fun SettingsCenterPage(state: PietoUiState) {
                 .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // 1. 模型与引擎（内联编辑 API Key）
+            // 1. 模型与引擎（DeepSeek 与 Qwen 各一个子页面）
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SectionLabel(s.sectionEngine)
                 TonalGroupCard {
@@ -283,98 +284,42 @@ private fun SettingsCenterPage(state: PietoUiState) {
                             EngineState.NeedsApiKey, EngineState.Offline -> c.amber
                             else -> c.textSecondary
                         },
-                        onClick = {
-                            keyDraft = PietoRuntimeController.getApiKey(context)
-                            editingKey = !editingKey
-                        },
+                        forceStack = true,
+                        onClick = { state.openSubpage(Subpage.DeepSeekModel) },
                     )
-                    if (editingKey) {
-                        HairlineDivider()
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            PietoTextField(
-                                value = keyDraft,
-                                onValueChange = { keyDraft = it },
-                                placeholder = s.apiKeyPlaceholder,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(c.inputPill)
-                                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = s.cancel,
-                                    color = c.textMuted,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { editingKey = false }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = s.saveAndRestartEngine,
-                                    color = c.accent.primary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(c.accent.primary.copy(alpha = 0.14f))
-                                        .clickable {
-                                            PietoRuntimeController.saveApiKey(context, keyDraft)
-                                            editingKey = false
-                                            state.restartBackendSync()
-                                            state.refreshBalance(force = true, explicitApiKey = keyDraft)
-                                            state.showToast(if (keyDraft.isBlank()) s.toastApiKeyCleared else s.toastApiKeySaved)
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                    }
                     HairlineDivider()
-                    val balState = state.balanceState
-                    val bal = balState.balance
-                    val usageTokenText = formatTokenCount(state.todayUsage.tokensUsed)
-                    val usageSummaryText = when {
-                        balState.status == BalanceStatus.InvalidKey -> "${s.balanceInvalidKeyShort} · $usageTokenText Token"
-                        bal != null -> "${s.balancePrefix}${bal.formatAmount()} · $usageTokenText Token"
-                        else -> s.engineAgentUsageDetail(usageTokenText)
-                    }
-                    val usageSummaryColor = if (balState.status == BalanceStatus.InvalidKey || balState.isLow) {
-                        c.amber
+                    val qwenConfig = PietoRuntimeController.getQwenConfig(context)
+                    val qwenConfigured = state.ambientQwenConfigured || qwenConfig.configured
+                    val qwenStatus = if (qwenConfigured) s.qwenStatusConfigured else s.qwenStatusNotConfigured
+                    val qwenValue = if (qwenConfig.apiKey.length > 8) {
+                        "${qwenConfig.apiKey.take(5)}…${qwenConfig.apiKey.takeLast(4)} · $qwenStatus"
                     } else {
-                        c.textSecondary
+                        qwenStatus
                     }
                     NavRow(
-                        icon = IconKind.Layers,
-                        title = s.engineUsageAndBalance,
-                        value = usageSummaryText,
-                        valueColor = usageSummaryColor,
-                        onClick = {
-                            state.openUsageSheet {
-                                withContext(Dispatchers.IO) { PietoAppLinkStore.readTodayUsage(context) }
-                            }
-                        },
+                        icon = IconKind.ChatBubble,
+                        title = s.qwenTitle,
+                        value = if (PietoRuntimeController.getRealtimeProvider(context) == "qwen") "$qwenValue · ${s.realtimeInUse}" else qwenValue,
+                        valueColor = if (qwenConfigured) c.textSecondary else c.amber,
+                        forceStack = true,
+                        onClick = { state.openSubpage(Subpage.QwenModel) },
                     )
                     HairlineDivider()
-                    val qwenConfigured = state.ambientQwenConfigured || PietoRuntimeController.hasQwenConfig(context)
+                    val doubaoConfig = PietoRuntimeController.getDoubaoConfig(context)
+                    val doubaoConfigured = doubaoConfig.configured
+                    val doubaoStatus = if (doubaoConfigured) s.qwenStatusConfigured else s.qwenStatusNotConfigured
+                    val doubaoValue = if (doubaoConfig.apiKey.length > 8) {
+                        "${doubaoConfig.apiKey.take(5)}…${doubaoConfig.apiKey.takeLast(4)} · $doubaoStatus"
+                    } else {
+                        doubaoStatus
+                    }
                     NavRow(
-                        icon = IconKind.Mic,
-                        title = s.qwenTitle,
-                        value = if (qwenConfigured) s.qwenStatusConfigured else s.qwenStatusNotConfigured,
-                        valueColor = if (qwenConfigured) c.textSecondary else c.amber,
-                        onClick = { state.openSubpage(Subpage.QwenModel) },
+                        icon = IconKind.ChatBubble,
+                        title = s.doubaoTitle,
+                        value = if (PietoRuntimeController.getRealtimeProvider(context) == "doubao") "$doubaoValue · ${s.realtimeInUse}" else doubaoValue,
+                        valueColor = if (doubaoConfigured) c.textSecondary else c.amber,
+                        forceStack = true,
+                        onClick = { state.openSubpage(Subpage.DoubaoModel) },
                     )
                 }
             }
@@ -439,6 +384,128 @@ private fun SettingsCenterPage(state: PietoUiState) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DeepSeekModelPage(state: PietoUiState) {
+    val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var savedKey by remember { mutableStateOf(PietoRuntimeController.getApiKey(context)) }
+    var keyDraft by remember { mutableStateOf(savedKey) }
+    var showKey by remember { mutableStateOf(false) }
+
+    fun refreshUsageAndBalance(force: Boolean = false) {
+        state.refreshTodayUsage {
+            withContext(Dispatchers.IO) { PietoAppLinkStore.readTodayUsage(context) }
+        }
+        state.refreshBalance(force = force)
+    }
+
+    LaunchedEffect(Unit) {
+        refreshUsageAndBalance(force = true)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SubpageTopBar(
+            title = s.engineApiKey,
+            onBack = { state.popSubpage() },
+            trailingAction = {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(c.surfaceCard)
+                        .clickable { refreshUsageAndBalance(force = true) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PietoIcon(IconKind.Refresh, tint = c.textSecondary, size = 15.dp)
+                }
+            },
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            TonalGroupCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = s.qwenApiKeyLabel, color = c.textSecondary, fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.inputPill)
+                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PietoTextField(
+                            value = keyDraft,
+                            onValueChange = { keyDraft = it },
+                            placeholder = s.apiKeyPlaceholder,
+                            modifier = Modifier.weight(1f),
+                            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable { showKey = !showKey },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            PietoIcon(
+                                kind = if (showKey) IconKind.Eye else IconKind.EyeOff,
+                                tint = c.textMuted,
+                                size = 17.dp,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = s.saveAndRestartEngine,
+                            color = c.accent.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.accent.primary.copy(alpha = 0.14f))
+                                .clickable {
+                                    val trimmed = keyDraft.trim()
+                                    PietoRuntimeController.saveApiKey(context, trimmed)
+                                    savedKey = trimmed
+                                    keyDraft = trimmed
+                                    state.restartBackendSync()
+                                    state.refreshBalance(force = trimmed.isNotBlank(), explicitApiKey = trimmed)
+                                    state.showToast(if (trimmed.isBlank()) s.toastApiKeyCleared else s.toastApiKeySaved)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+            ai.pieto.app.ui.components.UsageAndBalanceCards(
+                usage = state.todayUsage,
+                balanceState = state.balanceState,
+                onTopUp = { ai.pieto.app.ui.components.openDeepSeekTopUp(context, state) },
+                onSelectThreshold = { state.setLowBalanceThreshold(it) },
+            )
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
@@ -695,12 +762,24 @@ private fun QwenModelPage(state: PietoUiState) {
     val scope = rememberCoroutineScope()
 
     var saved by remember { mutableStateOf(PietoRuntimeController.getQwenConfig(context)) }
-    var apiKeyDraft by remember { mutableStateOf("") }
-    var region by remember { mutableStateOf(saved.region.ifBlank { "beijing" }) }
+    var apiKeyDraft by remember { mutableStateOf(saved.apiKey) }
+    var showKey by remember { mutableStateOf(false) }
+    val region = "beijing"
     var workspaceId by remember { mutableStateOf(saved.workspaceId) }
     var model by remember { mutableStateOf(saved.model.ifBlank { PietoRuntimeController.QWEN_DEFAULT_MODEL }) }
     var testUi by remember { mutableStateOf<QwenTestUiState>(QwenTestUiState.Idle) }
     var savedToast by remember { mutableStateOf<String?>(null) }
+    var audioSeconds by remember { mutableStateOf<Double?>(null) }
+    var qwenConnection by remember { mutableStateOf(state.ambientQwenConnection) }
+    var activeProvider by remember { mutableStateOf(PietoRuntimeController.getRealtimeProvider(context)) }
+
+    LaunchedEffect(saved) {
+        runCatching { state.api.fetchAmbientStatus() }.onSuccess { st ->
+            audioSeconds = st.audioSeconds
+            qwenConnection = st.qwenConnection ?: qwenConnection
+            st.qwenConfigured?.let { state.ambientQwenConfigured = it }
+        }
+    }
 
     fun effectiveKey(): String = apiKeyDraft.trim().ifBlank { saved.apiKey }
     fun defaultModel(): String = model.trim().ifBlank { PietoRuntimeController.QWEN_DEFAULT_MODEL }
@@ -730,45 +809,33 @@ private fun QwenModelPage(state: PietoUiState) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(text = s.qwenApiKeyLabel, color = c.textSecondary, fontSize = 12.sp)
-                    if (saved.apiKey.isNotBlank()) {
-                        Text(text = s.qwenApiKeySaved, color = c.emerald, fontSize = 12.sp)
-                    }
-                    PietoTextField(
-                        value = apiKeyDraft,
-                        onValueChange = { apiKeyDraft = it; savedToast = null },
-                        placeholder = s.qwenApiKeyPlaceholder,
-                        modifier = fieldModifier,
-                        visualTransformation = PasswordVisualTransformation(),
-                    )
-                    if (saved.apiKey.isNotBlank()) {
-                        Text(text = s.qwenApiKeyKeepHint, color = c.textMuted, fontSize = 11.5.sp)
-                    }
-                }
-            }
-            TonalGroupCard {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(text = s.qwenRegionLabel, color = c.textSecondary, fontSize = 12.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            "beijing" to s.qwenRegionBeijing,
-                            "singapore" to s.qwenRegionSingapore,
-                        ).forEach { (id, label) ->
-                            val selected = region == id
-                            Text(
-                                text = label,
-                                color = if (selected) Color.White else c.textSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) c.accent.primary else c.background)
-                                    .clickable { region = id; savedToast = null }
-                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.inputPill)
+                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PietoTextField(
+                            value = apiKeyDraft,
+                            onValueChange = { apiKeyDraft = it; savedToast = null },
+                            placeholder = s.qwenApiKeyPlaceholder,
+                            modifier = Modifier.weight(1f),
+                            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable { showKey = !showKey },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            PietoIcon(
+                                kind = if (showKey) IconKind.Eye else IconKind.EyeOff,
+                                tint = c.textMuted,
+                                size = 17.dp,
                             )
                         }
                     }
@@ -819,6 +886,24 @@ private fun QwenModelPage(state: PietoUiState) {
                 fontSize = 12.5.sp,
                 lineHeight = 18.sp,
             )
+            Text(
+                text = if (activeProvider == "qwen") s.realtimeInUse else s.realtimeUseThis,
+                color = if (activeProvider == "qwen") c.emerald else c.accent.primary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (activeProvider == "qwen") c.emerald.copy(alpha = 0.14f) else c.accent.primary.copy(alpha = 0.14f))
+                    .clickable {
+                        if (activeProvider != "qwen") {
+                            PietoRuntimeController.setRealtimeProvider(context, "qwen")
+                            activeProvider = "qwen"
+                            state.restartBackendSync()
+                            state.showToast(s.realtimeInUse)
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -848,7 +933,7 @@ private fun QwenModelPage(state: PietoUiState) {
                                 )
                                 PietoRuntimeController.saveQwenConfig(context, next)
                                 saved = next
-                                apiKeyDraft = ""
+                                apiKeyDraft = key
                                 state.ambientQwenConfigured = true
                                 state.restartBackendSync()
                                 savedToast = s.qwenSaved
@@ -874,13 +959,24 @@ private fun QwenModelPage(state: PietoUiState) {
                             } else if (ws.isBlank()) {
                                 state.showToast(s.qwenNeedWorkspace)
                             } else {
+                                savedToast = null
                                 testUi = QwenTestUiState.Testing
                                 scope.launch {
-                                    val result = withContext(Dispatchers.IO) {
+                                    var result = withContext(Dispatchers.IO) {
                                         state.api.testQwenConnection(key, region, ws, defaultModel())
+                                    }
+                                    var retries = 0
+                                    while (!result.ok && result.code == "ENGINE_UNAVAILABLE" && retries < 12) {
+                                        delay(1000)
+                                        retries += 1
+                                        result = withContext(Dispatchers.IO) {
+                                            state.api.testQwenConnection(key, region, ws, defaultModel())
+                                        }
                                     }
                                     testUi = if (result.ok) {
                                         QwenTestUiState.Success
+                                    } else if (result.code == "ENGINE_UNAVAILABLE") {
+                                        QwenTestUiState.Failure(s.qwenTestEngineStarting)
                                     } else {
                                         QwenTestUiState.Failure(result.error ?: result.code ?: "unknown")
                                     }
@@ -902,6 +998,315 @@ private fun QwenModelPage(state: PietoUiState) {
             }
             savedToast?.let {
                 Text(text = it, color = c.emerald, fontSize = 12.5.sp)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SectionLabel(s.qwenUsageTitle)
+                TonalGroupCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(text = s.qwenUsageConnection, color = c.textSecondary, fontSize = 13.sp)
+                            val connected = qwenConnection == "connected"
+                            Text(
+                                text = if (connected) s.qwenUsageConnected else s.qwenUsageDisconnected,
+                                color = if (connected) c.emerald else c.textSecondary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                        HairlineDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(text = s.qwenUsageUploaded, color = c.textSecondary, fontSize = 13.sp)
+                            val secs = audioSeconds
+                            Text(
+                                text = if (secs != null) s.qwenUsageSeconds(String.format(Locale.ROOT, "%.1f", secs)) else "—",
+                                color = c.textPrimary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                        Text(
+                            text = s.qwenIntroNote,
+                            color = c.textMuted,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DoubaoModelPage(state: PietoUiState) {
+    val c = LocalPietoColors.current
+    val s = LocalPietoStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var saved by remember { mutableStateOf(PietoRuntimeController.getDoubaoConfig(context)) }
+    var apiKeyDraft by remember { mutableStateOf(saved.apiKey) }
+    var showKey by remember { mutableStateOf(false) }
+    var model by remember { mutableStateOf(saved.model.ifBlank { PietoRuntimeController.DOUBAO_DEFAULT_MODEL }) }
+    var testUi by remember { mutableStateOf<QwenTestUiState>(QwenTestUiState.Idle) }
+    var savedToast by remember { mutableStateOf<String?>(null) }
+    var audioSeconds by remember { mutableStateOf<Double?>(null) }
+    var qwenConnection by remember { mutableStateOf(state.ambientQwenConnection) }
+    var activeProvider by remember { mutableStateOf(PietoRuntimeController.getRealtimeProvider(context)) }
+
+    LaunchedEffect(saved) {
+        runCatching { state.api.fetchAmbientStatus() }.onSuccess { st ->
+            audioSeconds = st.audioSeconds
+            qwenConnection = st.qwenConnection ?: qwenConnection
+            st.qwenConfigured?.let { state.ambientQwenConfigured = it }
+        }
+    }
+
+    fun effectiveKey(): String = apiKeyDraft.trim().ifBlank { saved.apiKey }
+    fun defaultModel(): String = model.trim().ifBlank { PietoRuntimeController.DOUBAO_DEFAULT_MODEL }
+
+    val fieldModifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(10.dp))
+        .background(c.inputPill)
+        .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
+        .padding(horizontal = 12.dp, vertical = 10.dp)
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SubpageTopBar(title = s.doubaoTitle, onBack = { state.popSubpage() })
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TonalGroupCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = s.qwenApiKeyLabel, color = c.textSecondary, fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.inputPill)
+                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PietoTextField(
+                            value = apiKeyDraft,
+                            onValueChange = { apiKeyDraft = it; savedToast = null },
+                            placeholder = s.doubaoApiKeyPlaceholder,
+                            modifier = Modifier.weight(1f),
+                            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable { showKey = !showKey },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            PietoIcon(
+                                kind = if (showKey) IconKind.Eye else IconKind.EyeOff,
+                                tint = c.textMuted,
+                                size = 17.dp,
+                            )
+                        }
+                    }
+                }
+            }
+            TonalGroupCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = s.qwenModelLabel, color = c.textSecondary, fontSize = 12.sp)
+                    PietoTextField(
+                        value = model,
+                        onValueChange = { model = it; savedToast = null },
+                        placeholder = PietoRuntimeController.DOUBAO_DEFAULT_MODEL,
+                        modifier = fieldModifier,
+                    )
+                    Text(text = s.doubaoModelHint, color = c.textMuted, fontSize = 11.5.sp)
+                }
+            }
+            Text(
+                text = s.doubaoIntroNote,
+                color = c.textSecondary,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+            )
+            Text(
+                text = if (activeProvider == "doubao") s.realtimeInUse else s.realtimeUseThis,
+                color = if (activeProvider == "doubao") c.emerald else c.accent.primary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (activeProvider == "doubao") c.emerald.copy(alpha = 0.14f) else c.accent.primary.copy(alpha = 0.14f))
+                    .clickable {
+                        if (activeProvider != "doubao") {
+                            if (!PietoRuntimeController.hasDoubaoConfig(context)) {
+                                state.showToast(s.doubaoNeedKey)
+                            } else {
+                                PietoRuntimeController.setRealtimeProvider(context, "doubao")
+                                activeProvider = "doubao"
+                                state.restartBackendSync()
+                                state.showToast(s.realtimeInUse)
+                            }
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = s.saveAndRestartEngine,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.accent.primary)
+                        .clickable {
+                            val key = effectiveKey()
+                            if (key.isBlank()) {
+                                state.showToast(s.doubaoNeedKey)
+                            } else {
+                                val next = PietoRuntimeController.DoubaoConfig(apiKey = key, model = defaultModel())
+                                PietoRuntimeController.saveDoubaoConfig(context, next, restartNow = false)
+                                PietoRuntimeController.setRealtimeProvider(context, "doubao", restartNow = true)
+                                saved = next
+                                apiKeyDraft = key
+                                activeProvider = "doubao"
+                                state.ambientQwenConfigured = true
+                                state.restartBackendSync()
+                                savedToast = s.qwenSaved
+                                state.showToast(s.qwenSaved)
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                )
+                Text(
+                    text = s.qwenTestConnection,
+                    color = c.accent.primary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.accent.primary.copy(alpha = 0.14f))
+                        .clickable {
+                            if (testUi is QwenTestUiState.Testing) return@clickable
+                            val key = effectiveKey()
+                            if (key.isBlank()) {
+                                state.showToast(s.doubaoNeedKey)
+                            } else {
+                                savedToast = null
+                                testUi = QwenTestUiState.Testing
+                                scope.launch {
+                                    var result = withContext(Dispatchers.IO) {
+                                        state.api.testDoubaoConnection(key, defaultModel())
+                                    }
+                                    var retries = 0
+                                    while (!result.ok && result.code == "ENGINE_UNAVAILABLE" && retries < 12) {
+                                        delay(1000)
+                                        retries += 1
+                                        result = withContext(Dispatchers.IO) {
+                                            state.api.testDoubaoConnection(key, defaultModel())
+                                        }
+                                    }
+                                    testUi = if (result.ok) {
+                                        QwenTestUiState.Success
+                                    } else if (result.code == "ENGINE_UNAVAILABLE") {
+                                        QwenTestUiState.Failure(s.qwenTestEngineStarting)
+                                    } else {
+                                        QwenTestUiState.Failure(result.error ?: result.code ?: "unknown")
+                                    }
+                                }
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                )
+            }
+            when (val ui = testUi) {
+                QwenTestUiState.Idle -> Unit
+                QwenTestUiState.Testing -> Text(text = s.qwenTesting, color = c.textSecondary, fontSize = 12.5.sp)
+                QwenTestUiState.Success -> Text(text = s.qwenTestSuccess, color = c.emerald, fontSize = 12.5.sp)
+                is QwenTestUiState.Failure -> Text(
+                    text = s.qwenTestFailed(ui.message),
+                    color = c.amber,
+                    fontSize = 12.5.sp,
+                )
+            }
+            savedToast?.let {
+                Text(text = it, color = c.emerald, fontSize = 12.5.sp)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SectionLabel(s.qwenUsageTitle)
+                TonalGroupCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(text = s.qwenUsageConnection, color = c.textSecondary, fontSize = 13.sp)
+                            val connected = qwenConnection == "connected" || qwenConnection == "ready"
+                            Text(
+                                text = if (connected) s.qwenUsageConnected else s.qwenUsageDisconnected,
+                                color = if (connected) c.emerald else c.textSecondary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                        HairlineDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(text = s.qwenUsageUploaded, color = c.textSecondary, fontSize = 13.sp)
+                            val secs = audioSeconds
+                            Text(
+                                text = if (secs != null) s.qwenUsageSeconds(String.format(Locale.ROOT, "%.1f", secs)) else "—",
+                                color = c.textPrimary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                        Text(
+                            text = s.qwenIntroNote,
+                            color = c.textMuted,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        )
+                    }
+                }
             }
         }
     }
@@ -934,11 +1339,13 @@ private fun AmbientListeningPage(state: PietoUiState) {
             val text = when (code) {
                 "CONSENT_REQUIRED" -> s.ambientTacticalNeedsConsent
                 "QWEN_KEY_MISSING", "QWEN_WORKSPACE_ID_MISSING", "QWEN_NOT_CONFIGURED", "QWEN_DISABLED" -> s.ambientTacticalNeedsQwen
+                "DOUBAO_KEY_MISSING" -> s.ambientTacticalNeedsDoubao
                 "LOCAL_MODEL_NOT_READY" -> s.ambientTacticalNeedsModel
                 else -> s.ambientEnableFailed(msg.ifBlank { code })
             }
             state.showToast(text)
             if (code.startsWith("QWEN")) state.openSubpage(Subpage.QwenModel)
+            if (code.startsWith("DOUBAO")) state.openSubpage(Subpage.DoubaoModel)
         }
     }
 
@@ -947,9 +1354,10 @@ private fun AmbientListeningPage(state: PietoUiState) {
             showConsentDialog = true
             return
         }
-        if (!PietoRuntimeController.hasQwenConfig(context) && !state.ambientQwenConfigured) {
-            state.showToast(s.ambientTacticalNeedsQwen)
-            state.openSubpage(Subpage.QwenModel)
+        if (!PietoRuntimeController.hasActiveRealtimeConfig(context)) {
+            val provider = PietoRuntimeController.getRealtimeProvider(context)
+            state.showToast(if (provider == "doubao") s.ambientTacticalNeedsDoubao else s.ambientTacticalNeedsQwen)
+            state.openSubpage(if (provider == "doubao") Subpage.DoubaoModel else Subpage.QwenModel)
             return
         }
         val modelReady = runCatching {
@@ -1099,16 +1507,16 @@ private fun AmbientListeningPage(state: PietoUiState) {
                             }
                         }
                         if (state.ambientEnabled && state.ambientMode == AmbientMode.Tactical) {
-                            val statusText = when (state.ambientQwenConnection) {
-                                "ready" -> s.socialConnected
-                                "connecting" -> s.socialConnecting
-                                "reconnecting" -> s.socialReconnecting
-                                "error" -> s.socialDegraded
-                                else -> s.socialConnecting
+                            val qwenConnected = state.ambientQwenConnection == "connected" || state.ambientQwenConnection == "ready"
+                            val statusText = when {
+                                qwenConnected -> s.socialConnected
+                                state.ambientQwenConnection == "connecting" -> s.socialConnecting
+                                state.ambientQwenConnection == "reconnecting" -> s.socialReconnecting
+                                else -> s.socialDegraded
                             }
                             Text(
                                 text = if (state.ambientDegradedReason.isNotBlank()) "$statusText · ${state.ambientDegradedReason}" else statusText,
-                                color = if (state.ambientQwenConnection == "ready") c.emerald else c.amber,
+                                color = if (qwenConnected) c.emerald else c.amber,
                                 fontSize = 12.sp,
                             )
                         }
@@ -1621,6 +2029,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
     val scope = rememberCoroutineScope()
 
     var notifyReady by remember { mutableStateOf(PietoNotifications.readOverview(context).appAllowed) }
+    var locationReady by remember { mutableStateOf(PietoAppLinkStore.hasLocationPermission(context)) }
     var smsReady by remember { mutableStateOf(PietoAppLinkStore.hasSmsPermission(context)) }
     var listenReady by remember { mutableStateOf(PietoAppLinkStore.isNotificationAccessGranted(context)) }
     var crossAppReady by remember { mutableStateOf(false) }
@@ -1632,6 +2041,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
 
     fun refreshAll() {
         notifyReady = PietoNotifications.readOverview(context).appAllowed
+        locationReady = PietoAppLinkStore.hasLocationPermission(context)
         smsReady = PietoAppLinkStore.hasSmsPermission(context)
         listenReady = PietoAppLinkStore.isNotificationAccessGranted(context)
         if (listenReady) {
@@ -1653,6 +2063,21 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
         } else {
             state.showToast(s.toastNotifPermissionDenied)
             PietoNotifications.openAppNotificationSettings(context)
+        }
+        refreshAll()
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val granted = results.values.any { it } || PietoAppLinkStore.hasLocationPermission(context)
+        if (!granted) {
+            state.showToast(s.onboardLocationDenied)
+            openSystemSettingsIntent(
+                context,
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.provider.Settings.ACTION_SETTINGS,
+            )
         }
         refreshAll()
     }
@@ -1693,6 +2118,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
     }
 
     val doneCount = (if (notifyReady) 1 else 0) +
+        (if (locationReady) 1 else 0) +
         (if (smsReady) 1 else 0) +
         (if (listenReady) 1 else 0) +
         (if (crossAppReady) 1 else 0) +
@@ -1736,7 +2162,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
                     if (doneCount > 0) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(doneCount / 5f)
+                                .fillMaxWidth(doneCount / 6f)
                                 .height(6.dp)
                                 .clip(CircleShape)
                                 .background(c.accent.primary),
@@ -1744,7 +2170,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
                     }
                 }
                 Text(
-                    text = "$doneCount/5",
+                    text = "$doneCount/6",
                     color = c.textMuted,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
@@ -1772,6 +2198,28 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
 
         OnboardingStepCard(
             stepNum = "2",
+            title = s.onboardStepLocationTitle,
+            desc = s.onboardStepLocationDesc,
+            done = locationReady,
+            enableLabel = s.onboardGoEnable,
+            enabledLabel = s.onboardEnabled,
+            autoHint = s.onboardAutoEffective,
+            onEnable = {
+                if (!PietoAppLinkStore.hasLocationPermission(context)) {
+                    locationPermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                        ),
+                    )
+                } else {
+                    refreshAll()
+                }
+            },
+        )
+
+        OnboardingStepCard(
+            stepNum = "3",
             title = s.onboardStep2Title,
             desc = s.onboardStep2Desc,
             done = smsReady,
@@ -1792,7 +2240,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
         )
 
         OnboardingStepCard(
-            stepNum = "3",
+            stepNum = "4",
             title = s.onboardStep3Title,
             desc = s.onboardStep3Desc,
             done = listenReady,
@@ -1809,7 +2257,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
         )
 
         OnboardingStepCard(
-            stepNum = "4",
+            stepNum = "5",
             title = s.onboardStep4Title,
             desc = s.onboardStep4Desc,
             done = crossAppReady,
@@ -1853,7 +2301,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
         }
 
         OnboardingStepCard(
-            stepNum = "5",
+            stepNum = "6",
             title = s.onboardStep5Title,
             desc = s.onboardStep5Desc,
             done = backgroundReady,
@@ -1931,7 +2379,7 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
 
         Spacer(Modifier.height(6.dp))
 
-        val allDone = doneCount == 5
+        val allDone = doneCount == 6
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2018,7 +2466,7 @@ fun PhoneControlReauthOverlay(state: PietoUiState, onSkip: () -> Unit) {
         }
 
         OnboardingStepCard(
-            stepNum = "4",
+            stepNum = "5",
             title = s.onboardStep4Title,
             desc = s.crossAppNeedAuthBody,
             done = false,
@@ -2540,11 +2988,12 @@ private fun NavRow(
     title: String,
     value: String?,
     valueColor: Color? = null,
+    forceStack: Boolean = false,
     onClick: () -> Unit,
 ) {
     val c = LocalPietoColors.current
     val stackValueBelow = value != null && (
-        value.length > 14 || (title.length + value.length) > 24
+        forceStack || value.length > 14 || (title.length + value.length) > 24
     )
     Row(
         modifier = Modifier

@@ -200,6 +200,7 @@ data class ServerAmbientStatusDto(
     val degradedReason: String? = null,
     val consentGranted: Boolean? = null,
     val qwenConfigured: Boolean? = null,
+    val audioSeconds: Double? = null,
 )
 
 data class QwenTestResult(
@@ -648,6 +649,32 @@ open class PietoApiClient(
                 error = res.optString("error", "").ifBlank { null },
                 model = res.optString("model", "").ifBlank { null },
                 region = res.optString("region", "").ifBlank { null },
+                sessionId = res.optString("sessionId", "").ifBlank { null },
+            )
+        } catch (e: PietoApiException) {
+            QwenTestResult(ok = false, code = e.code, error = e.errorMessage)
+        } catch (t: Throwable) {
+            QwenTestResult(ok = false, code = "ENGINE_UNAVAILABLE", error = t.message ?: "无法连接引擎")
+        }
+    }
+
+    open suspend fun testDoubaoConnection(
+        apiKey: String,
+        model: String,
+    ): QwenTestResult = withContext(ioDispatcher) {
+        try {
+            val res = requestJson(
+                "POST",
+                "/api/models/doubao/test",
+                JSONObject()
+                    .put("apiKey", apiKey)
+                    .put("model", model),
+            )
+            QwenTestResult(
+                ok = res.optBoolean("ok", true),
+                code = res.optString("code", "").ifBlank { null },
+                error = res.optString("error", "").ifBlank { null },
+                model = res.optString("model", "").ifBlank { null },
                 sessionId = res.optString("sessionId", "").ifBlank { null },
             )
         } catch (e: PietoApiException) {
@@ -1310,6 +1337,7 @@ open class PietoApiClient(
                 degradedReason = statusObj.optString("degradedReason", "").ifBlank { null },
                 consentGranted = if (statusObj.has("consentGranted") && !statusObj.isNull("consentGranted")) statusObj.optBoolean("consentGranted") else null,
                 qwenConfigured = if (statusObj.has("qwenConfigured") && !statusObj.isNull("qwenConfigured")) statusObj.optBoolean("qwenConfigured") else null,
+                audioSeconds = if (statusObj.has("audioSeconds") && !statusObj.isNull("audioSeconds")) statusObj.optDouble("audioSeconds", 0.0).takeIf { it.isFinite() } else null,
             )
         }
 

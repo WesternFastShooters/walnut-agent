@@ -271,12 +271,12 @@ fun ChatHomeScreen(
     val ambientModels = remember(context) { AmbientModelManager(context) }
     var pendingAmbientMode by remember { mutableStateOf(AmbientMode.Passive) }
     var showAmbientConsentDialog by remember { mutableStateOf(false) }
-    var showAmbientModePicker by remember { mutableStateOf(false) }
     var onAmbientMicGranted by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun ambientErrorText(code: String, msg: String): String = when (code) {
         "CONSENT_REQUIRED" -> s.ambientTacticalNeedsConsent
         "QWEN_KEY_MISSING", "QWEN_WORKSPACE_ID_MISSING", "QWEN_NOT_CONFIGURED", "QWEN_DISABLED" -> s.ambientTacticalNeedsQwen
+        "DOUBAO_KEY_MISSING" -> s.ambientTacticalNeedsDoubao
         "LOCAL_MODEL_NOT_READY" -> s.ambientTacticalNeedsModel
         else -> s.ambientEnableFailed(msg.ifBlank { code })
     }
@@ -285,6 +285,7 @@ fun ChatHomeScreen(
         state.applyAmbientMode(context, enabled, mode) { code, msg ->
             state.showToast(ambientErrorText(code, msg))
             if (code.startsWith("QWEN")) state.openSubpage(ai.pieto.app.ui.model.Subpage.QwenModel)
+            if (code.startsWith("DOUBAO")) state.openSubpage(ai.pieto.app.ui.model.Subpage.DoubaoModel)
         }
     }
 
@@ -293,9 +294,10 @@ fun ChatHomeScreen(
             showAmbientConsentDialog = true
             return
         }
-        if (!PietoRuntimeController.hasQwenConfig(context) && !state.ambientQwenConfigured) {
-            state.showToast(s.ambientTacticalNeedsQwen)
-            state.openSubpage(ai.pieto.app.ui.model.Subpage.QwenModel)
+        if (!PietoRuntimeController.hasActiveRealtimeConfig(context)) {
+            val provider = PietoRuntimeController.getRealtimeProvider(context)
+            state.showToast(if (provider == "doubao") s.ambientTacticalNeedsDoubao else s.ambientTacticalNeedsQwen)
+            state.openSubpage(if (provider == "doubao") ai.pieto.app.ui.model.Subpage.DoubaoModel else ai.pieto.app.ui.model.Subpage.QwenModel)
             return
         }
         val modelsReady = runCatching {
@@ -323,7 +325,6 @@ fun ChatHomeScreen(
     }
 
     fun requestAmbientMode(mode: AmbientMode) {
-        showAmbientModePicker = false
         when (mode) {
             AmbientMode.Off -> {
                 if (state.ambientEnabled) {
@@ -990,16 +991,9 @@ fun ChatHomeScreen(
                 if (state.activeHomeTab == HomeTab.Chat) {
                     val ambientOn = state.ambientEnabled
                     val isActive = ambientOn && state.ambientMode == AmbientMode.Tactical
-                    val tacticalStatus = when (state.ambientQwenConnection) {
-                        "ready" -> ""
-                        "connecting" -> s.socialConnecting
-                        "reconnecting" -> s.socialReconnecting
-                        "error" -> s.socialDegraded
-                        else -> ""
-                    }
                     val modeLabel = when {
                         !ambientOn -> s.ambientModeOff
-                        isActive -> if (tacticalStatus.isNotBlank()) "${s.ambientModeActive} · $tacticalStatus" else s.ambientModeActive
+                        isActive -> s.ambientModeActive
                         else -> s.ambientModePassive
                     }
                     val chipText = if (ambientOn && state.ambientBucketCount > 0) {
@@ -1031,7 +1025,12 @@ fun ChatHomeScreen(
                                 )
                                 .clickable {
                                     dismissKeyboard()
-                                    showAmbientModePicker = true
+                                    val nextMode = when {
+                                        !ambientOn -> AmbientMode.Passive
+                                        state.ambientMode == AmbientMode.Passive -> AmbientMode.Tactical
+                                        else -> AmbientMode.Off
+                                    }
+                                    requestAmbientMode(nextMode)
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1061,45 +1060,6 @@ fun ChatHomeScreen(
                                 color = if (isActive) c.accent.primary else c.emerald,
                             )
                         }
-                    }
-                    if (showAmbientModePicker) {
-                        val currentChoice = when {
-                            !ambientOn -> AmbientMode.Off
-                            state.ambientMode == AmbientMode.Tactical -> AmbientMode.Tactical
-                            else -> AmbientMode.Passive
-                        }
-                        AlertDialog(
-                            onDismissRequest = { showAmbientModePicker = false },
-                            title = { Text(text = s.ambientModePickerTitle) },
-                            text = {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    listOf(
-                                        AmbientMode.Off to s.ambientModeOff,
-                                        AmbientMode.Passive to s.ambientModePassive,
-                                        AmbientMode.Tactical to s.ambientModeActive,
-                                    ).forEach { (mode, label) ->
-                                        val selected = mode == currentChoice
-                                        Text(
-                                            text = if (selected) "✓ $label" else label,
-                                            color = if (selected) c.accent.primary else c.textPrimary,
-                                            fontSize = 15.sp,
-                                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .clickable { requestAmbientMode(mode) }
-                                                .padding(horizontal = 8.dp, vertical = 10.dp),
-                                        )
-                                    }
-                                }
-                            },
-                            confirmButton = {},
-                            dismissButton = {
-                                TextButton(onClick = { showAmbientModePicker = false }) {
-                                    Text(text = s.cancel)
-                                }
-                            },
-                        )
                     }
                     if (showAmbientConsentDialog) {
                         AlertDialog(
@@ -1985,9 +1945,40 @@ private fun TodoBoardView(state: PietoUiState) {
     val scheduled = state.visibleSchedules
     val stopped = state.visibleTasks.filter { it.rawStatus == "stopped" }
     var todoMenu by remember { mutableStateOf<TodoMenuState?>(null) }
+    val listState = rememberLazyListState()
+
+    val todoKeys = buildList {
+        if (!state.currentChannel.isRoot) add("todo_scope")
+        if (attention.isNotEmpty()) {
+            add("todo_hdr_attn")
+            attention.forEach { add(it.id) }
+        }
+        if (running.isNotEmpty()) {
+            add("todo_hdr_run")
+            running.forEach { add(it.id) }
+        }
+        if (scheduled.isNotEmpty()) {
+            add("todo_hdr_sched")
+            scheduled.forEach { add("sched_${it.id}") }
+        }
+        if (attention.isEmpty() && running.isEmpty() && scheduled.isEmpty()) add("todo_empty")
+        if (stopped.isNotEmpty()) {
+            add("todo_hdr_done")
+            stopped.forEach { add(it.id) }
+        }
+    }
+    LaunchedEffect(state.todoFocusSeq, state.todoFocusTaskId, todoKeys) {
+        val focusId = state.todoFocusTaskId ?: return@LaunchedEffect
+        val idx = todoKeys.indexOf(focusId)
+        if (idx >= 0) {
+            listState.animateScrollToItem(idx)
+            state.clearTodoFocus()
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding(),
@@ -2228,7 +2219,7 @@ private fun TodoBoardView(state: PietoUiState) {
                             },
                         )
                     }
-                    if (task.rawStatus != "stopped") {
+                    if (task.rawStatus == "working" || task.rawStatus == "queued" || task.rawStatus == "needs_input") {
                         add(
                             BubbleContextAction(IconKind.Close, s.todoStopTask) {
                                 dismiss()
@@ -2350,6 +2341,8 @@ private fun TodoTaskCard(
     val phoneState = state.phoneLiveStates[task.id]
     val isPhoneTask = task.cardType == "phone_live" ||
         (phoneState != null && phoneState.status != "idle")
+    // 只有真正拿到过实时画面（或已有最后一帧）时才展示入口，避免出现永远等待的黑屏。
+    val hasLiveScreen = phoneState != null && phoneState.frameSeq > 0L
     val toneColor = when (task.tone) {
         TaskTone.Amber -> c.amber
         TaskTone.Emerald -> c.emerald
@@ -2458,6 +2451,7 @@ private fun TodoTaskCard(
                 task = task,
                 toneColor = toneColor,
                 isPhoneTask = isPhoneTask,
+                hasLiveScreen = hasLiveScreen,
                 phoneState = phoneState,
                 onCollapse = { state.expandedTask = null },
                 onOpenLive = {
@@ -2476,6 +2470,7 @@ private fun TodoTaskExpandedContent(
     task: ActiveTaskItem,
     toneColor: Color,
     isPhoneTask: Boolean,
+    hasLiveScreen: Boolean,
     phoneState: PhoneLiveCardState?,
     onCollapse: () -> Unit,
     onOpenLive: () -> Unit,
@@ -2831,7 +2826,7 @@ private fun TodoTaskExpandedContent(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (isPhoneTask) {
+            if (hasLiveScreen) {
                 TodoMenuAction(
                     label = s.todoLiveScreen,
                     color = c.accent.light,
@@ -2846,7 +2841,8 @@ private fun TodoTaskExpandedContent(
                     onClick = { submitReply("请重新尝试执行该任务。") },
                 )
             }
-            if (task.rawStatus != "stopped") {
+            val canStopTask = task.rawStatus == "working" || task.rawStatus == "queued" || task.rawStatus == "needs_input"
+            if (canStopTask) {
                 TodoMenuAction(
                     label = s.todoStopTask,
                     color = c.danger,
@@ -2856,7 +2852,7 @@ private fun TodoTaskExpandedContent(
             }
             TodoMenuAction(
                 label = s.todoCollapse,
-                color = c.textSecondary,
+                color = c.textPrimary,
                 onClick = onCollapse,
             )
         }
@@ -3460,11 +3456,7 @@ private fun MessageRow(
                         }
                         if (statusKind != null && (linkedTask != null || !msg.fromTaskId.isNullOrBlank())) {
                             val openTask = linkedTask?.let { task ->
-                                {
-                                    state.selectHomeTab(HomeTab.Todo)
-                                    state.expandedTask = task
-                                    state.refreshPhoneState(task.id)
-                                }
+                                { state.openTaskById(task.id) }
                             }
                             TaskStatusLine(
                                 kind = statusKind,
@@ -4519,7 +4511,7 @@ private fun TaskStatusLine(
             .background(tone.copy(alpha = 0.11f))
             .border(0.8.dp, tone.copy(alpha = 0.26f), RoundedCornerShape(10.dp))
             .then(
-                if (onOpen != null && kind != TaskStatusKind.Running) {
+                if (onOpen != null) {
                     Modifier.clickable { onOpen() }
                 } else {
                     Modifier

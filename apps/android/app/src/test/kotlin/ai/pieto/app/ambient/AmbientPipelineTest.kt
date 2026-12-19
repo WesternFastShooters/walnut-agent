@@ -147,7 +147,7 @@ class AmbientPipelineTest {
         val otherA = floatArrayOf(0f, 1f, 0f, 0f)
         val otherA2 = floatArrayOf(0.05f, 0.98f, 0.1f, 0f)
         val otherB = floatArrayOf(0f, 0f, 1f, 0f)
-        val ambiguous = floatArrayOf(0.55f, 0.83f, 0f, 0f) // cosine ~0.55 -> between 0.45 and 0.60
+        val ambiguous = floatArrayOf(0.40f, 0.9165f, 0f, 0f) // cosine ~0.40 -> between 0.35 and 0.50
 
         // Unenrolled -> always unknown
         assertEquals("unknown", router.resolve(userVec, 2_000L, now).speaker)

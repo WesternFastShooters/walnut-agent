@@ -26,14 +26,14 @@ data class KnownSpeakerProfile(
 
 /**
  * 纯 JVM 可测的说话人路由器（三层匹配 + 场内临时聚类）：
- * 1. 先比对本人声纹：余弦相似度 >= [userHighThreshold] (默认 0.60) → `user`（你）
+ * 1. 先比对本人声纹：余弦相似度 >= [userHighThreshold] (默认 0.45) → `user`（你）
  * 2. 再比对已入库熟人声纹：最高余弦相似度 >= [knownThreshold] (默认 0.58) → `known`（带真名 + 关系备注）
- * 3. 若未命中熟人且落在本人模糊区（(0.45, 0.60)）或片段 < [minDurationMs] (1.2s) → `unknown`
+ * 3. 若未命中熟人且落在本人模糊区（(0.35, 0.45)）或片段 < [minDurationMs] (1.2s) → `unknown`
  * 4. 其余确认为旁人：在内存里实时聚类贴上 `A..F` 临时编号，连续 [clusterResetSilenceMs] (默认 20 分钟) 无语音自动清零本场编号表。
  */
 class SpeakerRouter(
-    private val userHighThreshold: Float = 0.60f,
-    private val userLowThreshold: Float = 0.45f,
+    private val userHighThreshold: Float = 0.45f,
+    private val userLowThreshold: Float = 0.35f,
     private val knownThreshold: Float = 0.58f,
     private val otherClusterThreshold: Float = 0.55f,
     private val maxOtherClusters: Int = 6,

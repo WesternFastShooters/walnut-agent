@@ -19,6 +19,8 @@ data class UtteranceSegment(
 /** 端侧人声切句器接口（Spec 第三章 L1 + L2）。 */
 interface VadSegmenter {
     fun isAvailable(): Boolean = true
+    /** 当前是否处于连续说话态（用于流式上行门控，不等整句结束）。 */
+    fun isSpeechActive(): Boolean = false
     fun acceptFrame(frame: FloatArray, sampleRate: Int = 16_000, nowMs: Long = System.currentTimeMillis()): List<UtteranceSegment>
     fun flush(sampleRate: Int = 16_000, nowMs: Long = System.currentTimeMillis()): List<UtteranceSegment>
     fun reset()
@@ -51,6 +53,8 @@ class EnergyVadSegmenter(
     private val preRoll = ArrayDeque<FloatArray>()
     private val activeChunks = ArrayList<FloatArray>()
     private var activeSampleCount = 0
+
+    override fun isSpeechActive(): Boolean = inSpeech
 
     override fun acceptFrame(frame: FloatArray, sampleRate: Int, nowMs: Long): List<UtteranceSegment> {
         if (frame.isEmpty()) return emptyList()
@@ -169,9 +173,9 @@ class EnergyVadSegmenter(
 class SherpaSileroVadSegmenter(
     private val modelFile: File,
     private val sampleRate: Int = 16_000,
-    private val minRmsGate: Float = 0.006f,
+    private val minRmsGate: Float = 0.0005f,
     private val minSilenceSec: Float = 0.8f,
-    private val minSpeechSec: Float = 0.25f,
+    private val minSpeechSec: Float = 0.12f,
     private val maxSpeechSec: Float = 15.0f,
 ) : VadSegmenter {
     companion object {
@@ -187,8 +191,18 @@ class SherpaSileroVadSegmenter(
     private val pendingSamples = FloatArray(WINDOW_SIZE)
     private var pendingOffset = 0
     private var inSpeech = false
+    // 流式上行用的连续人声状态：只用 Silero 的判定结果驱动，避免环境噪声把说话态置真。
+    // 短停顿由 hold 窗口桥接，hold 时长短于引擎一次提交所需的最小语音时长，防止噪声尾帧凑成一句话。
+    private var speechActive = false
+    private var lastSpeechAtMs = Long.MIN_VALUE
+    private val speechHoldMs = 220L
+    // 远场/小音量时把送检音频自适应放大，让 Silero 在小音量下也能判定人声（上限 12 倍，避免放大底噪）。
+    private var vadGain = 1f
+    private val scaledWindow = FloatArray(WINDOW_SIZE)
 
     override fun isAvailable(): Boolean = ensureVad() != null
+
+    override fun isSpeechActive(): Boolean = synchronized(lock) { speechActive }
 
     private fun ensureVad(): Vad? {
         synchronized(lock) {
@@ -201,7 +215,7 @@ class SherpaSileroVadSegmenter(
                 val cfg = VadModelConfig(
                     sileroVadModelConfig = SileroVadModelConfig(
                         model = modelFile.absolutePath,
-                        threshold = 0.5f,
+                        threshold = 0.65f,
                         minSilenceDuration = minSilenceSec,
                         minSpeechDuration = minSpeechSec,
                         windowSize = WINDOW_SIZE,
@@ -232,21 +246,46 @@ class SherpaSileroVadSegmenter(
             val engine = ensureVad() ?: return emptyList()
             if (frame.isEmpty()) return emptyList()
 
-            // L1 极轻音量门槛：当前不在说话态且整帧安静时直接跳过 Silero VAD 推理
-            if (!inSpeech && computeRms(frame) < minRmsGate) {
+            val frameRms = computeRms(frame)
+
+            // L1 极轻音量门槛：不在说话态且整帧安静时直接跳过 Silero VAD 推理。
+            // 说话态内照常送检，让 Silero 及时判定语音结束。
+            if (!inSpeech && !speechActive && frameRms < minRmsGate) {
+                pendingOffset = 0
+                return emptyList()
+            }
+            if (frameRms < minRmsGate && !inSpeech) {
+                pendingOffset = 0
+                if (speechActive && nowMs - lastSpeechAtMs > speechHoldMs) {
+                    speechActive = false
+                }
                 return emptyList()
             }
 
             val out = ArrayList<UtteranceSegment>(1)
             var cursor = 0
+            var sawWindow = false
             while (cursor < frame.size) {
                 val take = minOf(WINDOW_SIZE - pendingOffset, frame.size - cursor)
                 System.arraycopy(frame, cursor, pendingSamples, pendingOffset, take)
                 pendingOffset += take
                 cursor += take
                 if (pendingOffset == WINDOW_SIZE) {
-                    engine.acceptWaveform(pendingSamples)
+                    val windowRms = computeRms(pendingSamples)
+                    if (windowRms > 0.0002f) {
+                        val desired = (0.05f / windowRms).coerceIn(1f, 12f)
+                        vadGain += (desired - vadGain) * 0.3f
+                    }
+                    if (vadGain > 1.05f) {
+                        for (i in 0 until WINDOW_SIZE) {
+                            scaledWindow[i] = (pendingSamples[i] * vadGain).coerceIn(-1f, 1f)
+                        }
+                        engine.acceptWaveform(scaledWindow)
+                    } else {
+                        engine.acceptWaveform(pendingSamples)
+                    }
                     inSpeech = engine.isSpeechDetected()
+                    sawWindow = true
                     pendingOffset = 0
                     while (!engine.empty()) {
                         val seg = engine.front()
@@ -256,6 +295,13 @@ class SherpaSileroVadSegmenter(
                         out.add(UtteranceSegment(samples = samples, sampleRate = sampleRate, durationMs = durMs, endedAtMs = nowMs))
                     }
                 }
+            }
+
+            if (sawWindow && inSpeech) {
+                lastSpeechAtMs = nowMs
+                speechActive = true
+            } else if (speechActive && nowMs - lastSpeechAtMs > speechHoldMs) {
+                speechActive = false
             }
             return out
         }
@@ -276,6 +322,9 @@ class SherpaSileroVadSegmenter(
             }
             pendingOffset = 0
             inSpeech = false
+            speechActive = false
+            lastSpeechAtMs = Long.MIN_VALUE
+            vadGain = 1f
             return out
         }
     }
@@ -286,6 +335,9 @@ class SherpaSileroVadSegmenter(
             runCatching { vad?.reset() }
             pendingOffset = 0
             inSpeech = false
+            speechActive = false
+            lastSpeechAtMs = Long.MIN_VALUE
+            vadGain = 1f
         }
     }
 
@@ -297,6 +349,8 @@ class SherpaSileroVadSegmenter(
             vad = null
             pendingOffset = 0
             inSpeech = false
+            speechActive = false
+            lastSpeechAtMs = Long.MIN_VALUE
         }
     }
 

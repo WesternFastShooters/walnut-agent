@@ -15,6 +15,33 @@ class SherpaSpeakerExtractor(
 ) {
     companion object {
         private const val TAG = "SherpaSpeakerExtractor"
+        // 小声说话时原始响度低，声纹特征会变模糊；提取前把低音量片段放大到统一响度。
+        private const val EMBEDDING_TARGET_RMS = 0.08f
+        private const val EMBEDDING_MAX_GAIN = 8f
+
+        /** 仅在音量偏低时放大波形，避免削波；音量正常时原样返回。 */
+        internal fun normalizeForEmbedding(
+            samples: FloatArray,
+            targetRms: Float = EMBEDDING_TARGET_RMS,
+            maxGain: Float = EMBEDDING_MAX_GAIN,
+        ): FloatArray {
+            if (samples.isEmpty()) return samples
+            var sumSq = 0.0
+            var peak = 0f
+            for (s in samples) {
+                sumSq += s.toDouble() * s.toDouble()
+                val a = kotlin.math.abs(s)
+                if (a > peak) peak = a
+            }
+            if (peak <= 1e-5f) return samples
+            val rms = kotlin.math.sqrt(sumSq / samples.size).toFloat()
+            if (rms <= 1e-5f || rms >= targetRms) return samples
+            var gain = targetRms / rms
+            if (gain > maxGain) gain = maxGain
+            if (peak * gain > 0.98f) gain = 0.98f / peak
+            if (gain <= 1.01f) return samples
+            return FloatArray(samples.size) { (samples[it] * gain).coerceIn(-1f, 1f) }
+        }
     }
 
     private val lock = Any()
@@ -24,11 +51,12 @@ class SherpaSpeakerExtractor(
 
     fun extract(samples: FloatArray, sampleRate: Int = 16_000): FloatArray? {
         if (samples.isEmpty() || !isAvailable()) return null
+        val input = normalizeForEmbedding(samples)
         synchronized(lock) {
             val ext = ensureLoadedLocked() ?: return null
             val stream = ext.createStream()
             return try {
-                stream.acceptWaveform(samples, sampleRate)
+                stream.acceptWaveform(input, sampleRate)
                 stream.inputFinished()
                 if (!ext.isReady(stream)) null else ext.compute(stream)
             } catch (t: Throwable) {

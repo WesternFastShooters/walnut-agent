@@ -111,17 +111,19 @@ class AmbientAudioStreamer(
                 val statusLine = header.lineSequence().firstOrNull().orEmpty()
                 if (!statusLine.contains(" 101 ")) {
                     lastError = "WebSocket handshake failed: ${statusLine.take(80)}"
+                    Log.w(TAG, "ambient audio ws handshake failed: ${statusLine.take(120)}")
                     runCatching { s.close() }
                     return false
                 }
                 socket = s
                 connected = true
                 lastError = ""
+                Log.i(TAG, "ambient audio ws connected host=$host port=$port session=${sessionId.ifBlank { "-" }}")
                 startReader(s, input)
                 true
             } catch (t: Throwable) {
                 lastError = t.message ?: t.javaClass.simpleName
-                runCatching { Log.d(TAG, "ambient audio ws connect failed: ${t.message}") }
+                runCatching { Log.w(TAG, "ambient audio ws connect failed: ${t.message}") }
                 closeQuietly()
                 false
             }
@@ -178,6 +180,7 @@ class AmbientAudioStreamer(
                     val b1 = input.read()
                     if (b1 < 0) break
                     val opcode = b0 and 0x0F
+                    val masked = (b1 and 0x80) != 0
                     var len = b1 and 0x7F
                     if (len == 126) {
                         val hi = input.read()
@@ -194,12 +197,25 @@ class AmbientAudioStreamer(
                         if (big > 1024L * 1024L) break
                         len = big.toInt()
                     }
+                    val mask = if (masked) {
+                        val m = ByteArray(4)
+                        var got = 0
+                        while (got < 4) {
+                            val n = input.read(m, got, 4 - got)
+                            if (n < 0) throw IllegalStateException("eof")
+                            got += n
+                        }
+                        m
+                    } else null
                     val payload = ByteArray(len)
                     var read = 0
                     while (read < len) {
                         val n = input.read(payload, read, len - read)
                         if (n < 0) throw IllegalStateException("eof")
                         read += n
+                    }
+                    if (mask != null) {
+                        for (i in 0 until len) payload[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
                     }
                     when (opcode) {
                         0x8 -> {
@@ -213,20 +229,53 @@ class AmbientAudioStreamer(
             } catch (_: Throwable) {
                 // 连接断开由下次 ensureConnected 重连
             } finally {
+                val wasConnected = connected
                 connected = false
                 runCatching { s.close() }
+                if (wasConnected) Log.i(TAG, "ambient audio ws closed")
             }
         }, "pieto-ambient-audio-reader").apply { isDaemon = true }.start()
     }
 
-    /** 发送文本控制帧（audio.start / audio.pause / audio.stop / ping）。 */
+    /** 发送文本控制帧（audio.start / audio.pause / audio.stop / ping / speaker.marker）。 */
     fun sendControl(json: JSONObject): Boolean {
         if (!isConnected()) return false
         return sendFrame(0x1, json.toString().toByteArray(Charsets.UTF_8))
     }
 
-    /** 把一段已确认是旁人的音频按 20ms 一帧持续上行。 */
+    /** 在音频流中插入说话人变化标记；先于对应音频帧发出，让引擎知道接下来是谁在说。 */
+    fun sendSpeakerMarker(speaker: String, label: String? = null): Boolean {
+        if (!ensureConnected()) return false
+        val msg = JSONObject()
+            .put("type", "speaker.marker")
+            .put("speaker", speaker)
+        if (!label.isNullOrBlank()) msg.put("label", label)
+        return sendControl(msg)
+    }
+
+    /** 把一段已确认是旁人的音频按 20ms 一帧、接近实时地持续上行。 */
     fun sendPcm(samples: FloatArray, sampleRate: Int, frameMs: Int = 20): Boolean {
+        if (samples.isEmpty()) return false
+        if (!ensureConnected()) return false
+        val pcm = PcmFrameCodec.floatToPcm16Le(samples)
+        val frames = PcmFrameCodec.chunkFrames(pcm, PcmFrameCodec.frameSizeBytes(sampleRate, frameMs))
+        val startNs = System.nanoTime()
+        frames.forEachIndexed { index, frame ->
+            if (!isConnected()) return false
+            val targetNs = startNs + index.toLong() * frameMs * 1_000_000L
+            val waitMs = (targetNs - System.nanoTime()) / 1_000_000L
+            if (waitMs > 1L) runCatching { Thread.sleep(waitMs) }
+            if (!isConnected()) return false
+            if (!sendFrame(0x2, frame)) return false
+        }
+        return true
+    }
+
+    /**
+     * 立即把一段已确认是旁人的音频按 20ms 一帧连续上行，不做实时节流。
+     * 用于流式门控的 pre-roll 补发和实时帧上行。
+     */
+    fun sendPcmNow(samples: FloatArray, sampleRate: Int, frameMs: Int = 20): Boolean {
         if (samples.isEmpty()) return false
         if (!ensureConnected()) return false
         val pcm = PcmFrameCodec.floatToPcm16Le(samples)

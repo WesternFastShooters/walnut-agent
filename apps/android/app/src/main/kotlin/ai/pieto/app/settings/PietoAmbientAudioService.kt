@@ -11,8 +11,10 @@ import ai.pieto.app.ambient.MicAudioCapture
 import ai.pieto.app.ambient.SherpaSenseVoiceTranscriber
 import ai.pieto.app.ambient.SherpaSileroVadSegmenter
 import ai.pieto.app.ambient.SherpaSpeakerExtractor
+import ai.pieto.app.ambient.SpeakerDecision
 import ai.pieto.app.ambient.SpeakerRouter
 import ai.pieto.app.ambient.SpeechTranscriber
+import ai.pieto.app.ambient.StreamingAudioGate
 import ai.pieto.app.ambient.UtteranceSegment
 import ai.pieto.app.ambient.VadSegmenter
 import ai.pieto.app.ambient.VoiceprintStore
@@ -39,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +56,8 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 「听你所听」Android 前台监听服务（Spec Phase A）：
@@ -92,6 +97,8 @@ class PietoAmbientAudioService : Service() {
         }
 
         private const val ENGINE_PROBE_INTERVAL_MS = 15_000L
+        private const val SPEAKER_MARKER_STABLE_FRAMES = 10
+        private const val SPEAKER_SMOOTH_WINDOW_MS = 3_000L
         private const val INFERENCE_TIMEOUT_MS = 5_000L
         private const val POWER_SIGNAL_POLL_MS = 5_000L
 
@@ -171,8 +178,29 @@ class PietoAmbientAudioService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     private val segmentChannel = Channel<UtteranceSegment>(capacity = 8)
+    private val streamGateLock = Any()
+    private val streamGate = StreamingAudioGate()
+    private val uploadChannel = Channel<UploadChunk>(
+        capacity = 1024,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    private var streamSpeakerRouter: SpeakerRouter = SpeakerRouter(maxOtherClusters = 64)
     private var captureJob: Job? = null
     private var inferenceJob: Job? = null
+    private var streamUploadJob: Job? = null
+    private var streamClassifyJob: Job? = null
+    private var streamStatsJob: Job? = null
+    private val uploadFramesSent = AtomicLong(0L)
+    private val uploadBytesSent = AtomicLong(0L)
+    private val uploadDroppedFrames = AtomicLong(0L)
+    private val uploadSendFailures = AtomicLong(0L)
+    private val uploadQueueDepth = AtomicInteger(0)
+    @Volatile
+    private var lastUploadFailureLogMs = 0L
+    @Volatile
+    private var lastLoggedDecision = ""
+    @Volatile
+    private var lastDecisionLogMs = 0L
     private var probeJob: Job? = null
     private var sseJob: Job? = null
     @Volatile
@@ -220,6 +248,7 @@ class PietoAmbientAudioService : Service() {
         transcriber = SherpaSenseVoiceTranscriber(modelManager = modelManager, numThreads = 2)
         speakerExtractor = SherpaSpeakerExtractor(modelManager = modelManager, numThreads = 2)
         speakerRouter = SpeakerRouter()
+        streamSpeakerRouter = SpeakerRouter(maxOtherClusters = 64)
         reloadVoiceprintsIntoRouter()
         powerGovernor = AmbientPowerGovernor(this)
         vad = SherpaSileroVadSegmenter(modelFile = modelManager.vadModelFile)
@@ -314,6 +343,7 @@ class PietoAmbientAudioService : Service() {
         PietoEventForwarder.syncAmbientMode(_currentMode.value)
 
         startInferenceLoop()
+        startStreamingUploadLoops()
         micConflictBlocked = conflictMonitor?.isMicBusy() == true
         if (!userPaused && !micConflictBlocked) {
             healthMonitor.setState(AmbientRuntimeState.Running)
@@ -328,7 +358,7 @@ class PietoAmbientAudioService : Service() {
     }
 
     private fun reloadVoiceprintsIntoRouter() {
-        speakerRouter.setUserVoiceprint(voiceprintStore.loadUserVoiceprint())
+        val userVoiceprint = voiceprintStore.loadUserVoiceprint()
         val known = voiceprintStore.listKnown().map {
             KnownSpeakerProfile(
                 id = it.id,
@@ -337,7 +367,10 @@ class PietoAmbientAudioService : Service() {
                 embedding = it.embedding,
             )
         }
+        speakerRouter.setUserVoiceprint(userVoiceprint)
         speakerRouter.setKnownVoiceprints(known)
+        streamSpeakerRouter.setUserVoiceprint(userVoiceprint)
+        streamSpeakerRouter.setKnownVoiceprints(known)
     }
 
     override fun onTrimMemory(level: Int) {
@@ -360,6 +393,9 @@ class PietoAmbientAudioService : Service() {
         probeJob?.cancel()
         sseJob?.cancel()
         inferenceJob?.cancel()
+        streamUploadJob?.cancel()
+        streamClassifyJob?.cancel()
+        synchronized(streamGateLock) { streamGate.reset(emitTail = false) }
         segmentChannel.close()
         runCatching {
             runBlocking {
@@ -436,12 +472,14 @@ class PietoAmbientAudioService : Service() {
                     // 引擎不可用时保留麦会话但暂停 VAD 与推理，避免后台重开麦拿不到声音（Spec 7.3）
                     if (!engineAvailable) {
                         resetInputLevel()
+                        resetStreamGate(emitTail = false)
                         continue
                     }
                     // 功耗与防空转护栏：低电量 / 夜间静默 / 媒体外放 / 持续噪声稀疏抽检（Spec 6.3）
                     val pauseReason = powerGovernor.evaluatePauseReason(readPowerSignals())
                     if (pauseReason != null) {
                         resetInputLevel()
+                        resetStreamGate(emitTail = false)
                         if (healthMonitor.state.value != pauseReason) {
                             healthMonitor.setState(pauseReason)
                             vad.reset()
@@ -457,6 +495,11 @@ class PietoAmbientAudioService : Service() {
                     }
                     updateInputLevel(frame)
                     if (!powerGovernor.shouldProcessFrame(System.currentTimeMillis())) {
+                        if (_currentMode.value == AmbientMode.Tactical) {
+                            forwardStreamFrame(frame, capture.sampleRate, speakingNow = false)
+                        } else {
+                            resetStreamGate(emitTail = false)
+                        }
                         continue
                     }
 
@@ -465,9 +508,15 @@ class PietoAmbientAudioService : Service() {
                         modelManager.markSpeechActivity()
                         segmentChannel.trySend(seg)
                     }
+                    if (_currentMode.value == AmbientMode.Tactical) {
+                        forwardStreamFrame(frame, capture.sampleRate, vad.isSpeechActive())
+                    } else {
+                        resetStreamGate(emitTail = false)
+                    }
                 }
             } finally {
                 resetInputLevel()
+                resetStreamGate(emitTail = false)
                 capture.stop()
                 if (activeCapture === capture) activeCapture = null
             }
@@ -503,6 +552,245 @@ class PietoAmbientAudioService : Service() {
         activeCapture?.stop()
         activeCapture = null
         resetInputLevel()
+    }
+
+    private data class UploadChunk(
+        val samples: FloatArray,
+        val sampleRate: Int,
+        val speaker: String? = null,
+    )
+
+    private fun enqueueUpload(frames: List<StreamingAudioGate.LabeledFrame>, sampleRate: Int) {
+        for (frame in frames) {
+            if (frame.samples.isEmpty()) continue
+            if (uploadQueueDepth.get() >= 1024) {
+                uploadDroppedFrames.incrementAndGet()
+                continue
+            }
+            val result = uploadChannel.trySend(UploadChunk(frame.samples, sampleRate, frame.speaker))
+            if (result.isSuccess) {
+                uploadQueueDepth.incrementAndGet()
+            } else {
+                uploadDroppedFrames.incrementAndGet()
+            }
+        }
+    }
+
+    private fun resetStreamGate(emitTail: Boolean) {
+        synchronized(streamGateLock) { streamGate.reset(emitTail = emitTail) }
+    }
+
+    private fun forwardStreamFrame(frame: FloatArray, sampleRate: Int, speakingNow: Boolean) {
+        val outputs = synchronized(streamGateLock) {
+            streamGate.onFrameLabeled(
+                frame = frame,
+                sr = sampleRate,
+                speakingNow = speakingNow,
+            )
+        }
+        enqueueUpload(outputs, sampleRate)
+    }
+
+    private fun startStreamingUploadLoops() {
+        if (streamUploadJob?.isActive != true) {
+            streamUploadJob = serviceScope.launch(Dispatchers.IO) {
+                var lastSentSpeaker: String? = null
+                var pendingSpeaker: String? = null
+                var pendingCount = 0
+                for (chunk in uploadChannel) {
+                    uploadQueueDepth.decrementAndGet()
+                    if (!isActive) break
+                    if (_currentMode.value != AmbientMode.Tactical || !engineAvailable) {
+                        lastSentSpeaker = null
+                        pendingSpeaker = null
+                        pendingCount = 0
+                        if (_currentMode.value != AmbientMode.Tactical && audioStreamer.isConnected()) {
+                            runCatching { audioStreamer.close() }
+                        }
+                        continue
+                    }
+                    if (!audioStreamer.isConnected()) {
+                        // 重连后模型需要重新知道当前说话人
+                        lastSentSpeaker = null
+                        pendingSpeaker = null
+                        pendingCount = 0
+                    }
+                    val speaker = chunk.speaker
+                    if (!speaker.isNullOrBlank() && speaker != "unknown") {
+                        if (speaker == lastSentSpeaker) {
+                            pendingSpeaker = null
+                            pendingCount = 0
+                        } else {
+                            if (speaker == pendingSpeaker) {
+                                pendingCount += 1
+                            } else {
+                                pendingSpeaker = speaker
+                                pendingCount = 1
+                            }
+                            if (pendingCount >= SPEAKER_MARKER_STABLE_FRAMES) {
+                                val markerSent = runCatching { audioStreamer.sendSpeakerMarker(speaker) }.getOrDefault(false)
+                                if (markerSent) {
+                                    Log.i(TAG, "[stream] speaker marker sent speaker=$speaker")
+                                    lastSentSpeaker = speaker
+                                }
+                                pendingSpeaker = null
+                                pendingCount = 0
+                            }
+                        }
+                    }
+                    val sent = runCatching {
+                        audioStreamer.sendPcmNow(chunk.samples, chunk.sampleRate)
+                    }.getOrDefault(false)
+                    if (sent) {
+                        uploadFramesSent.incrementAndGet()
+                        uploadBytesSent.addAndGet(chunk.samples.size * 2L)
+                    } else {
+                        uploadSendFailures.incrementAndGet()
+                        val now = System.currentTimeMillis()
+                        if (now - lastUploadFailureLogMs >= 5_000L) {
+                            lastUploadFailureLogMs = now
+                            Log.w(TAG, "ambient stream chunk not sent: ${audioStreamer.lastError()}")
+                        }
+                    }
+                }
+            }
+        }
+        if (streamClassifyJob?.isActive != true) {
+            streamClassifyJob = serviceScope.launch(Dispatchers.Default) {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                // 音量忽大忽小时声纹分数会在阈值附近抖动；当前判定落在模糊区（unknown 且带有分数）时，
+                // 短时间沿用上一次明确判定（如 user），避免同一句话被切成时而有人标时而无标签。
+                var lastConfidentSpeaker: String? = null
+                var lastConfidentAtMs = 0L
+                while (isActive) {
+                    delay(120)
+                    if (_currentMode.value != AmbientMode.Tactical ||
+                        !engineAvailable ||
+                        userPaused ||
+                        micConflictBlocked
+                    ) {
+                        continue
+                    }
+                    val request = synchronized(streamGateLock) {
+                        streamGate.takeClassifyRequest()
+                    } ?: continue
+                    val embedding = runCatching {
+                        if ((streamSpeakerRouter.hasUserVoiceprint() || streamSpeakerRouter.hasKnownVoiceprints()) &&
+                            speakerExtractor.isAvailable()
+                        ) {
+                            speakerExtractor.extract(request.samples, request.sampleRate)
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                    val durationMs = ((request.samples.size * 1_000L) / request.sampleRate.coerceAtLeast(8_000))
+                    val nowMs = System.currentTimeMillis()
+                    val resolved = runCatching {
+                        streamSpeakerRouter.resolve(embedding, durationMs, nowMs)
+                    }.getOrDefault(SpeakerDecision("unknown"))
+                    val decision = if (
+                        resolved.speaker == "unknown" &&
+                        resolved.speakerScore != null &&
+                        lastConfidentSpeaker != null &&
+                        nowMs - lastConfidentAtMs <= SPEAKER_SMOOTH_WINDOW_MS
+                    ) {
+                        resolved.copy(speaker = lastConfidentSpeaker)
+                    } else {
+                        if (resolved.speaker != "unknown") {
+                            lastConfidentSpeaker = resolved.speaker
+                            lastConfidentAtMs = nowMs
+                        }
+                        resolved
+                    }
+                    synchronized(streamGateLock) {
+                        streamGate.onDecision(decision.speaker, request)
+                    }
+                    val speaker = decision.speaker
+                    val scoreText = decision.speakerScore?.let { String.format(java.util.Locale.US, "%.3f", it) } ?: "-"
+                    if (speaker != lastLoggedDecision || nowMs - lastDecisionLogMs >= 1_000L) {
+                        lastLoggedDecision = speaker
+                        lastDecisionLogMs = nowMs
+                        val smoothed = if (decision.speaker != resolved.speaker) " smoothedFrom=${resolved.speaker}" else ""
+                        Log.i(TAG, "[stream] speaker decision=$speaker score=$scoreText durationMs=$durationMs$smoothed hasUserVoiceprint=${streamSpeakerRouter.hasUserVoiceprint()} hasKnown=${streamSpeakerRouter.hasKnownVoiceprints()} embedded=${embedding != null}")
+                    }
+                }
+            }
+        }
+        if (streamStatsJob?.isActive != true) {
+            streamStatsJob = serviceScope.launch(Dispatchers.IO) {
+                var prevInput = 0L
+                var prevOut = 0L
+                var prevAudio = 0L
+                var prevSilence = 0L
+                var prevUndecided = 0L
+                var prevClassify = 0L
+                var prevUser = 0L
+                var prevOther = 0L
+                var prevKnown = 0L
+                var prevUnknown = 0L
+                var prevSent = 0L
+                var prevBytes = 0L
+                var prevDropped = 0L
+                var prevFailures = 0L
+                var prevMode = -1
+                while (isActive) {
+                    delay(10_000)
+                    val mode = _currentMode.value
+                    if (mode != AmbientMode.Tactical) {
+                        if (prevMode == AmbientMode.Tactical.ordinal) {
+                            Log.i(TAG, "[stream] stats paused mode=$mode")
+                        }
+                        prevMode = mode.ordinal
+                        continue
+                    }
+                    val stats = synchronized(streamGateLock) { streamGate.snapshotStats() }
+                    val sent = uploadFramesSent.get()
+                    val bytes = uploadBytesSent.get()
+                    val dropped = uploadDroppedFrames.get()
+                    val failures = uploadSendFailures.get()
+                    val dInput = stats.inputFrames - prevInput
+                    val dOut = stats.outputFrames - prevOut
+                    val dAudio = stats.outputAudioFrames - prevAudio
+                    val dSilence = stats.outputSilenceFrames - prevSilence
+                    val dUndecided = stats.outputUndecidedFrames - prevUndecided
+                    val dClassify = stats.classifyRequests - prevClassify
+                    val dUser = stats.decisionUser - prevUser
+                    val dOther = stats.decisionOther - prevOther
+                    val dKnown = stats.decisionKnown - prevKnown
+                    val dUnknown = stats.decisionUnknown - prevUnknown
+                    val dSent = sent - prevSent
+                    val dBytes = bytes - prevBytes
+                    val dDropped = dropped - prevDropped
+                    val dFailures = failures - prevFailures
+                    if (dInput > 0 || dOut > 0 || dSent > 0 || dDropped > 0 || dFailures > 0 || mode.ordinal != prevMode) {
+                        Log.i(
+                            TAG,
+                            "[stream] 10s mode=tactical connected=${audioStreamer.isConnected()} " +
+                                "inFrames=$dInput outFrames=$dOut outAudio=$dAudio outSilence=$dSilence outUndecided=$dUndecided " +
+                                "classifyReq=$dClassify dec(user=$dUser other=$dOther known=$dKnown unknown=$dUnknown) " +
+                                "lastDecision=${stats.lastDecision} latencyMs=${stats.lastDecisionLatencyMs} maxLatencyMs=${stats.maxDecisionLatencyMs} " +
+                                "sentFrames=$dSent sentBytes=$dBytes dropFrames=$dDropped sendFailures=$dFailures " +
+                                "queueEmpty=${uploadChannel.isEmpty}",
+                        )
+                    }
+                    prevInput = stats.inputFrames
+                    prevOut = stats.outputFrames
+                    prevAudio = stats.outputAudioFrames
+                    prevSilence = stats.outputSilenceFrames
+                    prevUndecided = stats.outputUndecidedFrames
+                    prevClassify = stats.classifyRequests
+                    prevUser = stats.decisionUser
+                    prevOther = stats.decisionOther
+                    prevKnown = stats.decisionKnown
+                    prevUnknown = stats.decisionUnknown
+                    prevSent = sent
+                    prevBytes = bytes
+                    prevDropped = dropped
+                    prevFailures = failures
+                    prevMode = mode.ordinal
+                }
+            }
+        }
     }
 
     private fun startInferenceLoop() {
@@ -563,7 +851,7 @@ class PietoAmbientAudioService : Service() {
                     if (asr != null && asr.text.isNotBlank()) {
                         if (currentMode == AmbientMode.Tactical && who.speaker == "user") {
                             if (useful) {
-                                // 本人声音不上传：只把本地转写文字交给社交前台当上下文
+                                // 本人声音已随音频流上传；同时把本地转写文字交给社交前台当上下文
                                 PietoEventForwarder.pushSelfSpeech(
                                     text = asr.text,
                                     startedMs = seg.endedAtMs - seg.durationMs,
@@ -584,15 +872,6 @@ class PietoAmbientAudioService : Service() {
                                 speakerScore = who.speakerScore,
                                 source = "phone_mic",
                             )
-                            // 只在主动响应下，且本地声纹确认是旁人（other/known）才上行音频；
-                            // unknown（不确定）与本人一律不上传。
-                            if (currentMode == AmbientMode.Tactical &&
-                                useful &&
-                                (who.speaker == "other" || who.speaker == "known")
-                            ) {
-                                runCatching { audioStreamer.sendPcm(seg.samples, seg.sampleRate) }
-                                    .onFailure { Log.d(TAG, "ambient audio upload skipped: ${it.message}") }
-                            }
                         }
                     }
                 } catch (t: Throwable) {
