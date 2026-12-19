@@ -1,0 +1,37 @@
+# Bilingual-pair consistency record for architecture.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/architecture.md
+/deepseek-harness-architecture:
+  en: 20678ed3f962afba
+  zh: 87a2b81675d93346
+/deepseek-harness-architecture/cordis:
+  en: da5060e577578ea7
+  zh: 2e77d570e32d8938
+/deepseek-harness-architecture/profiles-and-bundles:
+  en: ca630c86d77bcf46
+  zh: b4abd5d793077755
+/deepseek-harness-architecture/application-launch:
+  en: 439427ea91fc4a60
+  zh: 218b354ffc6b3a31
+/deepseek-harness-architecture/desktop-application:
+  en: b9eeb18645121a8b
+  zh: 70d87a12c43e042a
+/deepseek-harness-architecture/core-packages:
+  en: 085658309003d2c0
+  zh: 75aca89669eb91ed
+/deepseek-harness-architecture/events:
+  en: 8b87255d577187a5
+  zh: 026be77a9f3db68e
+/deepseek-harness-architecture/turn-flow:
+  en: e978837ac7b19b2e
+  zh: a07057ae8e73531b
+/deepseek-harness-architecture/session-log:
+  en: c619495ba84f5d9c
+  zh: 1e02f68d91977c1e
+/deepseek-harness-architecture/capability-seams:
+  en: 1d425c445bfcc931
+  zh: 834d486f88e68edf
+/deepseek-harness-architecture/where-new-behavior-goes:
+  en: 9242b0a1f24e7894
+  zh: 88cfd6e67f6637c5

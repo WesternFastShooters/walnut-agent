@@ -1,0 +1,34 @@
+{
+  "name": "@deepseek-ai/dsh-root",
+  "version": "0.3.0-rc.1",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "workspaces": [
+    "vendor/*",
+    "packages/*/*",
+    "packages/pieto-engine",
+    "native/system",
+    "native/system/packages/*"
+  ],
+  "scripts": {
+    "build:tsc": "tsc -b tsconfig.host.json",
+    "build:bundle": "tsdown --config-loader native",
+    "build:lib": "pnpm run build:tsc && pnpm run build:bundle",
+    "build": "pnpm run build:lib",
+    "typecheck": "tsc -b tsconfig.host.json"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.1",
+    "@types/semver": "^7.8.0",
+    "diff": "^9.0.0",
+    "semver": "^7.8.5",
+    "tsdown": "^0.22.2",
+    "tsx": "^4.23.13",
+    "typescript": "^6.0.3",
+    "zod": "4.6.6"
+  }
+}

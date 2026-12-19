@@ -1,0 +1,412 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rewriteRelativeImportExtensions": false
+  },
+  "files": [],
+  "references": [
+    {
+      "path": "./native/system/packages/entry"
+    },
+    {
+      "path": "./vendor/cordis"
+    },
+    {
+      "path": "./vendor/include"
+    },
+    {
+      "path": "./vendor/loader"
+    },
+    {
+      "path": "./vendor/cosmokit"
+    },
+    {
+      "path": "./packages/core/agent"
+    },
+    {
+      "path": "./packages/core/agent-default-model"
+    },
+    {
+      "path": "./packages/core/agent-loop"
+    },
+    {
+      "path": "./packages/identity/anonymous-user-id"
+    },
+    {
+      "path": "./packages/util/atomic-write"
+    },
+    {
+      "path": "./packages/attachment/attachment"
+    },
+    {
+      "path": "./packages/attachment/attachment-local"
+    },
+    {
+      "path": "./packages/credentials/authorization"
+    },
+    {
+      "path": "./packages/shell/bash-local"
+    },
+    {
+      "path": "./packages/util/brand"
+    },
+    {
+      "path": "./packages/util/chunked-list"
+    },
+    {
+      "path": "./packages/interaction/commands"
+    },
+    {
+      "path": "./packages/compaction/compaction"
+    },
+    {
+      "path": "./packages/compaction/compaction-basic"
+    },
+    {
+      "path": "./packages/compaction/compaction-image-offload"
+    },
+    {
+      "path": "./packages/compaction/compaction-tool-result-pruner"
+    },
+    {
+      "path": "./packages/credentials/credentials"
+    },
+    {
+      "path": "./packages/credentials/deepseek-auth"
+    },
+    {
+      "path": "./packages/llm/deepseek-llm-api-extensions"
+    },
+    {
+      "path": "./packages/deliverables/deliverable-file-references"
+    },
+    {
+      "path": "./packages/util/error"
+    },
+    {
+      "path": "./packages/fs/fs"
+    },
+    {
+      "path": "./packages/fs/fs-exec-host"
+    },
+    {
+      "path": "./packages/fs/fs-local"
+    },
+    {
+      "path": "./packages/fs/fs-patch"
+    },
+    {
+      "path": "./packages/fs/fs-sandbox"
+    },
+    {
+      "path": "./packages/ssh/fs-ssh"
+    },
+    {
+      "path": "./packages/goal/goal"
+    },
+    {
+      "path": "./packages/goal/goal-round-driver"
+    },
+    {
+      "path": "./packages/util/home-paths"
+    },
+    {
+      "path": "./packages/util/http-proxy"
+    },
+    {
+      "path": "./packages/jobs/jobs"
+    },
+    {
+      "path": "./packages/jobs/jobs-local"
+    },
+    {
+      "path": "./packages/util/launch-environment"
+    },
+    {
+      "path": "./packages/util/lazy-require"
+    },
+    {
+      "path": "./packages/llm/llm"
+    },
+    {
+      "path": "./packages/llm/llm-deepseek"
+    },
+    {
+      "path": "./packages/llm/llm-deepseek-api-key"
+    },
+    {
+      "path": "./packages/llm/llm-retry"
+    },
+    {
+      "path": "./packages/mcp/mcp-client"
+    },
+    {
+      "path": "./packages/mcp/mcp-resources"
+    },
+    {
+      "path": "./packages/util/output-retention"
+    },
+    {
+      "path": "./packages/util/package-manifest"
+    },
+    {
+      "path": "./packages/interaction/permission-presets"
+    },
+    {
+      "path": "./packages/plan/plan-mode"
+    },
+    {
+      "path": "./packages/ptc-runtime/ptc-runtime"
+    },
+    {
+      "path": "./packages/ptc-runtime/ptc-runtime-node"
+    },
+    {
+      "path": "./packages/guard/repeat-tool-reminder"
+    },
+    {
+      "path": "./packages/sandbox/sandbox"
+    },
+    {
+      "path": "./packages/sandbox/sandbox-local"
+    },
+    {
+      "path": "./packages/sandbox/sandbox-policy"
+    },
+    {
+      "path": "./packages/ssh/sandbox-ssh"
+    },
+    {
+      "path": "./packages/schedule/schedule"
+    },
+    {
+      "path": "./packages/core/scope"
+    },
+    {
+      "path": "./packages/core/session"
+    },
+    {
+      "path": "./packages/session/session-checkpoint-policy"
+    },
+    {
+      "path": "./packages/core/session-data"
+    },
+    {
+      "path": "./packages/session/session-data-persisted"
+    },
+    {
+      "path": "./packages/session/session-format"
+    },
+    {
+      "path": "./packages/session/session-format-catalog"
+    },
+    {
+      "path": "./packages/session/session-format-v0-to-v1"
+    },
+    {
+      "path": "./packages/session/session-format-v1-to-v2"
+    },
+    {
+      "path": "./packages/session/session-format-v2-to-v3"
+    },
+    {
+      "path": "./packages/session/session-format-v3-to-v4"
+    },
+    {
+      "path": "./packages/session/session-persistence"
+    },
+    {
+      "path": "./packages/session/session-persistence-jsonl"
+    },
+    {
+      "path": "./packages/session/session-projection"
+    },
+    {
+      "path": "./packages/session/session-projection-cache"
+    },
+    {
+      "path": "./packages/session-query/session-query"
+    },
+    {
+      "path": "./packages/session-query/session-query-sqlite"
+    },
+    {
+      "path": "./packages/core/session-store"
+    },
+    {
+      "path": "./packages/session/session-title"
+    },
+    {
+      "path": "./packages/shell/shell"
+    },
+    {
+      "path": "./packages/shell/shell-env"
+    },
+    {
+      "path": "./packages/skill/skill"
+    },
+    {
+      "path": "./packages/skill/skill-filesystem"
+    },
+    {
+      "path": "./packages/spill/spill"
+    },
+    {
+      "path": "./packages/spill/spill-local"
+    },
+    {
+      "path": "./packages/spill/spill-policy"
+    },
+    {
+      "path": "./packages/ssh/ssh"
+    },
+    {
+      "path": "./packages/storage/storage"
+    },
+    {
+      "path": "./packages/storage/storage-domain"
+    },
+    {
+      "path": "./packages/subagent/subagent"
+    },
+    {
+      "path": "./packages/subagent/subagent-fork-in-process"
+    },
+    {
+      "path": "./packages/subagent/subagent-spawn-in-process"
+    },
+    {
+      "path": "./packages/subprocess/subprocess"
+    },
+    {
+      "path": "./packages/subprocess/subprocess-local"
+    },
+    {
+      "path": "./packages/ssh/subprocess-ssh"
+    },
+    {
+      "path": "./packages/core/system-prompt"
+    },
+    {
+      "path": "./packages/context/time-context"
+    },
+    {
+      "path": "./packages/util/timeout"
+    },
+    {
+      "path": "./packages/llm/token-meter"
+    },
+    {
+      "path": "./packages/shell/tool-bash"
+    },
+    {
+      "path": "./packages/guard/timeout-policy"
+    },
+    {
+      "path": "./packages/fs/tool-fs"
+    },
+    {
+      "path": "./packages/fs/tool-fs-search"
+    },
+    {
+      "path": "./packages/goal/tool-goal"
+    },
+    {
+      "path": "./packages/jobs/tool-jobs"
+    },
+    {
+      "path": "./packages/deliverables/tool-present"
+    },
+    {
+      "path": "./packages/core/tool-registry-native"
+    },
+    {
+      "path": "./packages/core/tool-registry-ptc"
+    },
+    {
+      "path": "./packages/schedule/tool-schedule"
+    },
+    {
+      "path": "./packages/skill/tool-skill"
+    },
+    {
+      "path": "./packages/subagent/tool-subagent"
+    },
+    {
+      "path": "./packages/subagent/tool-subagent-control"
+    },
+    {
+      "path": "./packages/todo/tool-todo"
+    },
+    {
+      "path": "./packages/web/tool-web"
+    },
+    {
+      "path": "./packages/workflow/tool-workflow"
+    },
+    {
+      "path": "./packages/core/tools"
+    },
+    {
+      "path": "./packages/typert/protocol"
+    },
+    {
+      "path": "./packages/interaction/user-approval"
+    },
+    {
+      "path": "./packages/interaction/user-questions"
+    },
+    {
+      "path": "./packages/util/bwrap"
+    },
+    {
+      "path": "./packages/util/code-language"
+    },
+    {
+      "path": "./packages/util/crypto"
+    },
+    {
+      "path": "./packages/util/file-operations"
+    },
+    {
+      "path": "./packages/util/ripgrep"
+    },
+    {
+      "path": "./packages/util/time"
+    },
+    {
+      "path": "./packages/util/values"
+    },
+    {
+      "path": "./packages/web/web"
+    },
+    {
+      "path": "./packages/web/web-deepseek-api"
+    },
+    {
+      "path": "./packages/web/web-fetch-http"
+    },
+    {
+      "path": "./packages/web/web-search-deepseek"
+    },
+    {
+      "path": "./packages/workflow/workflow"
+    },
+    {
+      "path": "./packages/workflow/workflow-ptc"
+    },
+    {
+      "path": "./packages/session/working-directory"
+    },
+    {
+      "path": "./packages/workspace/workspace"
+    },
+    {
+      "path": "./vendor/schemastery"
+    },
+    {
+      "path": "./packages/storage/storage-sqlite"
+    }
+  ]
+}

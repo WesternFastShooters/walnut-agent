@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "revokedVersions": {},
+  "apps": [
+    {
+      "id": "canva",
+      "displayName": {
+        "zh": "Canva",
+        "zh-Hant": "Canva",
+        "en": "Canva"
+      },
+      "aliases": ["canva", "可画"],
+      "summary": {
+        "zh": "海报、演示文稿与平面设计",
+        "zh-Hant": "海報、簡報與平面設計",
+        "en": "Posters, presentations, and graphic design"
+      },
+      "channel": "A",
+      "mcp": {
+        "transport": "streamable-http",
+        "url": "https://mcp.canva.com/mcp",
+        "toolLoading": "on-demand",
+        "oauth": {
+          "credentialKey": "mcp-client/canva",
+          "allowedAuthHosts": [
+            "www.canva.com",
+            "canva.com",
+            "mcp.canva.com",
+            "accounts.canva.com"
+          ]
+        }
+      },
+      "actions": [
+        { "rawToolRegex": "(share|publish|send|invite|comment)", "risk": "external-send" },
+        { "rawToolRegex": "(delete|remove|trash)", "risk": "delete" },
+        { "rawToolRegex": "^(list|get|search|find|read|export|browse|view)[_-]", "risk": "read" },
+        { "rawToolRegex": "^(create|generate|update|edit|resize|autofill|import|upload)[_-]", "risk": "write" }
+      ],
+      "fallback": "web_search"
+    },
+    {
+      "id": "feishu",
+      "displayName": {
+        "zh": "飞书",
+        "zh-Hant": "飛書",
+        "en": "Lark"
+      },
+      "aliases": ["飞书", "飛書", "lark", "feishu"],
+      "summary": {
+        "zh": "日程、云文档、消息、多维表格与任务",
+        "zh-Hant": "行程、雲端文件、訊息、多維表格與任務",
+        "en": "Calendar, docs, messages, bitable, and tasks"
+      },
+      "channel": "C",
+      "actions": [
+        { "argvPrefix": ["im", "+send"], "risk": "external-send" },
+        { "argvPrefix": ["im", "+reply"], "risk": "external-send" },
+        { "argvPrefix": ["mail", "+send"], "risk": "external-send" },
+        { "argvRegex": "\\+delete|remove", "risk": "delete" },
+        { "argvRegex": ".*", "risk": "read" }
+      ],
+      "fallback": "phone"
+    },
+    {
+      "id": "github",
+      "displayName": {
+        "zh": "GitHub",
+        "zh-Hant": "GitHub",
+        "en": "GitHub"
+      },
+      "aliases": ["github", "gh"],
+      "summary": {
+        "zh": "代码仓库、Issue、PR 与代码检索",
+        "zh-Hant": "程式碼倉庫、Issue、PR 與程式碼檢索",
+        "en": "Repositories, issues, PRs, and code search"
+      },
+      "channel": "D",
+      "actions": [
+        { "argvPrefix": ["issue", "comment"], "risk": "external-send" },
+        { "argvPrefix": ["pr", "create"], "risk": "external-send" },
+        { "argvPrefix": ["pr", "comment"], "risk": "external-send" },
+        { "argvRegex": "delete|remove", "risk": "delete" },
+        { "argvRegex": ".*", "risk": "read" }
+      ],
+      "fallback": "web_search"
+    },
+    {
+      "id": "figma",
+      "displayName": {
+        "zh": "Figma",
+        "zh-Hant": "Figma",
+        "en": "Figma"
+      },
+      "aliases": ["figma"],
+      "summary": {
+        "zh": "设计稿查看与标注提取",
+        "zh-Hant": "設計稿查看與標註提取",
+        "en": "Design inspection and specs extraction"
+      },
+      "channel": "B",
+      "actions": [
+        { "rawToolRegex": "(comment|share|post|send)", "risk": "external-send" },
+        { "rawToolRegex": "(delete|remove)", "risk": "delete" },
+        { "rawToolRegex": "^(get|list|read|search|inspect)[_-]", "risk": "read" }
+      ],
+      "fallback": "web_search"
+    }
+  ]
+}

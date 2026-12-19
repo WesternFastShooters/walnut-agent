@@ -1,0 +1,28 @@
+packages:
+  - vendor/*
+  - packages/*/*
+  - packages/pieto-engine
+  - native/system
+  - native/system/packages/*
+
+overrides:
+  'undici@^6': '6.29.1'
+  'undici@^7': '7.30.2'
+  'undici@^8': '8.12.4'
+  '@deepseek-ai/cosmokit': 'link:vendor/cosmokit'
+  '@deepseek-ai/schemastery': 'link:vendor/schemastery'
+
+peerDependencyRules:
+  allowedVersions:
+    typescript: '>=5 <7'
+
+allowBuilds:
+  esbuild: true
+  node-pty: true
+  koffi: true
+  sharp: true
+  '@vscode/ripgrep': true
+  '@deepseek-ai/dsh-subprocess-local': true
+
+patchedDependencies:
+  node-pty@1.2.0-beta.15: patches/node-pty@1.2.0-beta.15.patch
