@@ -2,6 +2,8 @@ package ai.walnut.app.ui.settings
 
 import ai.walnut.app.ambient.AmbientModelManager
 import ai.walnut.app.ambient.ModelDownloadState
+import ai.walnut.app.ambient.WakeVoiceStyle
+import ai.walnut.app.ambient.WalnutVoiceSpeaker
 import ai.walnut.app.ambient.WalnutWakeOverlayController
 import ai.walnut.app.ambient.VoiceEnrollmentDialog
 import ai.walnut.app.ambient.VoiceprintAudioPlayer
@@ -365,6 +367,105 @@ internal fun VoiceWakeWordPage(state: WalnutUiState) {
                             enabled = preparingPct == null,
                             onClick = { startEnrollPrimaryUser() },
                         )
+                    }
+                }
+            }
+
+            // 2.5 回答语音风格（免费系统语音播报）
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SectionLabel("回答语音播报与语风")
+                TonalGroupCard {
+                    val activeStyle = WakeVoiceStyle.fromId(config.wakeVoiceStyleId)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = "语音播报风格",
+                                    color = c.textPrimary,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "唤出回答后自动朗读（免费调用本机系统语音引擎）",
+                                    color = c.textSecondary,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                            if (activeStyle != WakeVoiceStyle.Muted) {
+                                WakePillButton(
+                                    text = "▶ 试听",
+                                    accent = false,
+                                    onClick = {
+                                        val phrase = config.wakeWordPhrase.ifBlank { "罗汉果" }
+                                        WalnutVoiceSpeaker.speak(
+                                            context,
+                                            "你好呀，我是$phrase，有什么可以帮你的吗？",
+                                            activeStyle,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WakeVoiceStyle.entries.forEach { style ->
+                                val selected = style == activeStyle
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) c.accent.primary.copy(alpha = 0.16f) else c.background)
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (selected) c.accent.primary else c.hairline,
+                                            shape = RoundedCornerShape(12.dp),
+                                        )
+                                        .clickable {
+                                            saveAndSync(config.copy(wakeVoiceStyleId = style.id))
+                                            if (style != WakeVoiceStyle.Muted) {
+                                                val phrase = config.wakeWordPhrase.ifBlank { "罗汉果" }
+                                                WalnutVoiceSpeaker.speak(
+                                                    context,
+                                                    "已切换为${style.label}，我是$phrase。",
+                                                    style,
+                                                )
+                                            } else {
+                                                WalnutVoiceSpeaker.stop()
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = if (style == WakeVoiceStyle.CampusGirl) "${style.label}（默认）" else style.label,
+                                        color = if (selected) c.accent.primary else c.textPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                    if (selected) {
+                                        Text(
+                                            text = "使用中",
+                                            color = c.accent.primary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

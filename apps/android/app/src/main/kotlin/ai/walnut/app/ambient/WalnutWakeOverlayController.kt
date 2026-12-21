@@ -209,6 +209,7 @@ object WalnutWakeOverlayController {
 
     private fun submitQueryOnMain(app: Context, query: String) {
         cancelAutoHide()
+        WalnutVoiceSpeaker.stop()
         ensureTopCardOnMain(app)
         topQueryView?.text = query
         topReplyView?.text = "正在思考…"
@@ -254,6 +255,10 @@ object WalnutWakeOverlayController {
                     withContext(Dispatchers.Main) {
                         topReplyView?.text = "已发给 $currentWakePhrase，请点右上角打开对话查看详情。"
                     }
+                } else {
+                    val cfg = ai.walnut.app.settings.WalnutAppLinkStore.loadConfig(app)
+                    val style = WakeVoiceStyle.fromId(cfg.wakeVoiceStyleId)
+                    WalnutVoiceSpeaker.speak(app, lastText, style)
                 }
             }.onFailure { err ->
                 withContext(Dispatchers.Main) {
@@ -501,6 +506,7 @@ object WalnutWakeOverlayController {
 
     private fun dismissOnMain() {
         cancelAutoHide()
+        WalnutVoiceSpeaker.stop()
         activeQueryJob?.cancel()
         activeQueryJob = null
         awaitingSpeechUntilMs.set(0L)

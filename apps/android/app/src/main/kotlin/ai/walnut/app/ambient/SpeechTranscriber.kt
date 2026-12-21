@@ -45,12 +45,28 @@ class SherpaZipformerTranscriber(
     companion object {
         private const val TAG = "SherpaZipformer"
 
-        /** 将中文呼唤词转为 sherpa-onnx cjkchar 热词格式（如「罗汉果」→「罗 汉 果 :3.0」）。 */
-        fun formatCjkHotwords(rawPhrase: String, boostScore: Float = 3.0f): String {
+        /** 将中文呼唤词转为 sherpa-onnx cjkchar 热词格式（如「罗汉果」→「罗 汉 果 :4.5」）。 */
+        fun formatCjkHotwords(rawPhrase: String, boostScore: Float = 4.5f): String {
             val cleaned = rawPhrase.trim().filter { !it.isWhitespace() }
             if (cleaned.length < 2) return ""
             val spaced = cleaned.toCharArray().joinToString(" ")
             return "$spaced :$boostScore"
+        }
+
+        /**
+         * 远场音频响度归一化：离手机 1~3 米时原始 RMS 往往只有 0.003~0.01，
+         * 统一放大到目标 RMS 0.08（最大增益 15x，软限幅防削波），显著提升远场识别率。
+         */
+        fun normalizeFarField(samples: FloatArray, targetRms: Float = 0.08f, maxGain: Float = 15f): FloatArray {
+            if (samples.isEmpty()) return samples
+            var sumSq = 0.0
+            for (s in samples) sumSq += (s * s).toDouble()
+            val rms = kotlin.math.sqrt(sumSq / samples.size).toFloat()
+            if (rms < 1e-4f || rms >= targetRms * 0.85f) return samples
+            val gain = (targetRms / rms).coerceIn(1f, maxGain)
+            return FloatArray(samples.size) { i ->
+                (samples[i] * gain).coerceIn(-0.98f, 0.98f)
+            }
         }
     }
 
@@ -81,13 +97,14 @@ class SherpaZipformerTranscriber(
                 rec.createStream("")
             }
             return try {
-                val inputSamples = if (samples.size < (sampleRate * 3) / 2) {
+                val boosted = normalizeFarField(samples)
+                val inputSamples = if (boosted.size < (sampleRate * 3) / 2) {
                     val pad = sampleRate / 5
-                    FloatArray(samples.size + pad * 2).also { dst ->
-                        System.arraycopy(samples, 0, dst, pad, samples.size)
+                    FloatArray(boosted.size + pad * 2).also { dst ->
+                        System.arraycopy(boosted, 0, dst, pad, boosted.size)
                     }
                 } else {
-                    samples
+                    boosted
                 }
                 stream.acceptWaveform(inputSamples, sampleRate)
                 stream.acceptWaveform(FloatArray((sampleRate * 3) / 10), sampleRate)
@@ -142,7 +159,7 @@ class SherpaZipformerTranscriber(
                 ),
                 decodingMethod = "modified_beam_search",
                 maxActivePaths = 4,
-                hotwordsScore = 2.5f,
+                hotwordsScore = 3.5f,
             )
             val created = OnlineRecognizer(assetManager = null, config = cfg)
             recognizer = created

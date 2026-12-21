@@ -27,6 +27,7 @@ data class AppLinkConfig(
     val wakeWordEnabled: Boolean = false,
     val wakeWordPhrase: String = "",
     val wakeWordRequireVoiceprint: Boolean = true,
+    val wakeVoiceStyleId: String = ai.walnut.app.ambient.WakeVoiceStyle.CampusGirl.id,
 ) {
     /** 语音唤醒是否已实际激活（总开关开启且唤醒词非空）。 */
     val isWakeWordActive: Boolean
@@ -181,6 +182,7 @@ object WalnutAppLinkStore {
     private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
     private const val KEY_WAKE_WORD_PHRASE = "wake_word_phrase"
     private const val KEY_WAKE_WORD_REQUIRE_VOICEPRINT = "wake_word_require_voiceprint"
+    private const val KEY_WAKE_VOICE_STYLE = "wake_voice_style"
 
     private fun prefs(context: Context): SharedPreferences =
         (context.applicationContext ?: context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -202,6 +204,8 @@ object WalnutAppLinkStore {
             wakeWordEnabled = p.getBoolean(KEY_WAKE_WORD_ENABLED, false),
             wakeWordPhrase = p.getString(KEY_WAKE_WORD_PHRASE, "").orEmpty().trim(),
             wakeWordRequireVoiceprint = p.getBoolean(KEY_WAKE_WORD_REQUIRE_VOICEPRINT, true),
+            wakeVoiceStyleId = p.getString(KEY_WAKE_VOICE_STYLE, ai.walnut.app.ambient.WakeVoiceStyle.CampusGirl.id).orEmpty()
+                .ifBlank { ai.walnut.app.ambient.WakeVoiceStyle.CampusGirl.id },
         )
     }
 
@@ -218,6 +222,7 @@ object WalnutAppLinkStore {
             .putBoolean(KEY_WAKE_WORD_ENABLED, normalized.wakeWordEnabled)
             .putString(KEY_WAKE_WORD_PHRASE, normalized.wakeWordPhrase)
             .putBoolean(KEY_WAKE_WORD_REQUIRE_VOICEPRINT, normalized.wakeWordRequireVoiceprint)
+            .putString(KEY_WAKE_VOICE_STYLE, normalized.wakeVoiceStyleId)
             .apply()
 
         WalnutNoticeListenerService.syncBinding(context, normalized.shouldBindNoticeListener)

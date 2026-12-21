@@ -521,6 +521,12 @@ class WalnutAmbientAudioService : Service() {
                         continue
                     }
 
+                    // 语音播报回复期间跳过收音与切句，防止把自己的播报声录进去自言自语
+                    if (ai.walnut.app.ambient.WalnutVoiceSpeaker.isSpeaking()) {
+                        liveLen = 0
+                        resetInputLevel()
+                        continue
+                    }
                     val segments = vad.acceptFrame(frame, capture.sampleRate)
                     val nowMs = System.currentTimeMillis()
                     if (WalnutWakeOverlayController.isListeningForFollowup(nowMs)) {

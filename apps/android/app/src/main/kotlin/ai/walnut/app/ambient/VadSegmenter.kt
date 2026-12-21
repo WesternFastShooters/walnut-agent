@@ -173,8 +173,8 @@ class EnergyVadSegmenter(
 class SherpaSileroVadSegmenter(
     private val modelFile: File,
     private val sampleRate: Int = 16_000,
-    private val minRmsGate: Float = 0.0005f,
-    private val minSilenceSec: Float = 0.8f,
+    private val minRmsGate: Float = 0.00025f,
+    private val minSilenceSec: Float = 0.7f,
     private val minSpeechSec: Float = 0.12f,
     private val maxSpeechSec: Float = 15.0f,
 ) : VadSegmenter {
@@ -215,7 +215,7 @@ class SherpaSileroVadSegmenter(
                 val cfg = VadModelConfig(
                     sileroVadModelConfig = SileroVadModelConfig(
                         model = modelFile.absolutePath,
-                        threshold = 0.65f,
+                        threshold = 0.45f,
                         minSilenceDuration = minSilenceSec,
                         minSpeechDuration = minSpeechSec,
                         windowSize = WINDOW_SIZE,

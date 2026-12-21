@@ -37,8 +37,11 @@ class WakeWordMatcherTest {
     fun rejectsEmptyOrSingleCharWakePhrase() {
         assertFalse(WakeWordMatcher.match("罗汉果", "").matched)
         assertFalse(WakeWordMatcher.match("罗汉果", "罗").matched)
-        assertEquals("罗 汉 果 :3.0", SherpaZipformerTranscriber.formatCjkHotwords("罗汉果"))
+        assertEquals("罗 汉 果 :4.5", SherpaZipformerTranscriber.formatCjkHotwords("罗汉果"))
         assertEquals("", SherpaZipformerTranscriber.formatCjkHotwords("罗"))
+        val quiet = FloatArray(1600) { 0.005f }
+        val norm = SherpaZipformerTranscriber.normalizeFarField(quiet)
+        assertTrue(norm[0] > 0.05f)
     }
 
     @Test
