@@ -1,4 +1,4 @@
-# 撇脱 · Pieto
+# 核桃 Agent · Walnut Agent
 
 > 活不沾身：把杂事交给 Agent，把时间留给自己。
 
@@ -7,10 +7,10 @@
 ## 目录结构
 
 ```text
-pieto/
+walnut/
 ├── deepseek-harness/
 │   ├── packages/
-│   │   ├── pieto-engine/   # 撇脱核心引擎（前台受理 + 后台项目经理 Worker + 内置 Code Mode + 手机桥接）
+│   │   ├── walnut-agent-engine/   # 核桃 Agent核心引擎（前台受理 + 后台项目经理 Worker + 内置 Code Mode + 手机桥接）
 │   │   └── ...             # 深度剪裁后的纯净 DSH 底座（零 Windows / Team / Client / Host / API / Office / 终端包）
 │   └── vendor/             # Cordis / Cosmokit / Schemastery 极简内核
 └── apps/

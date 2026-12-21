@@ -1,4 +1,4 @@
-# 撇脱 · Pieto 多 Agent 与听你所听 Spec（v3.0 面向 Agent 开工版）
+# 核桃 Agent · Walnut Agent 多 Agent 与听你所听 Spec（v3.0 面向 Agent 开工版）
 
 本版替代已删除的 v2.0 草稿。实现以本文档为准。
 
@@ -116,7 +116,7 @@ Android 本地音频链路：
 
 ### 4.2 现有代码映射
 
-**引擎（`deepseek-harness/packages/pieto-engine/src/`）**
+**引擎（`deepseek-harness/packages/walnut-agent-engine/src/`）**
 
 | 现有文件 | 作用 | 本次改动 |
 |---|---|---|
@@ -127,23 +127,23 @@ Android 本地音频链路：
 | `plugins/event-consumer.mjs` | 环境事件消费 | 保留被动监听的摘要路径；主动响应的提词改由社交前台产生，不再走 DeepSeek 合成提词 |
 | `plugins/event-hub.mjs` | 事件入口 | 接收本地识别事件、模式配置 |
 | `summary-organizer.mjs` | 阶段摘要 | 复用为被动监听摘要与滚动摘要的执行者 |
-| `store/pieto-store.mjs` | SQLite 存储 | 新增 `social_sessions`、`social_turns`、`social_state`、`consents` 表及消息 meta 字段 |
+| `store/walnut-store.mjs` | SQLite 存储 | 新增 `social_sessions`、`social_turns`、`social_state`、`consents` 表及消息 meta 字段 |
 | 新增 `social-agent.mjs` | 社交前台 | 会话状态机、门控输入、触发策略、提词过滤与落库 |
 | 新增 `qwen-realtime.mjs` | Qwen 实时客户端 | WebSocket 连接、事件收发、工具调用、重连与会话重建 |
 
-**Android（`apps/android/app/src/main/kotlin/ai/pieto/app/`）**
+**Android（`apps/android/app/src/main/kotlin/ai/walnut/app/`）**
 
 | 现有文件 | 作用 | 本次改动 |
 |---|---|---|
-| `settings/PietoAmbientAudioService.kt` | 听你所听前台服务 | 三态支持；主动响应时建立到引擎的音频上行 WebSocket；按模式改通知栏文案 |
+| `settings/WalnutAmbientAudioService.kt` | 听你所听前台服务 | 三态支持；主动响应时建立到引擎的音频上行 WebSocket；按模式改通知栏文案 |
 | `settings/AmbientSpeechPolicy.kt` | 模式与事件构造 | 新增关闭态；保持事件契约 |
 | `ambient/SpeakerRouter.kt`、`VoiceprintStore.kt` | 声纹分人 | 复用为门控判断；输出本人/旁人标签 |
 | `ambient/SpeechTranscriber.kt`、`VadSegmenter.kt`、`AmbientModelManager.kt` | 本地识别与模型 | 主动响应时继续产生本地文字记录和本人发言文字 |
-| `settings/PietoEventForwarder.kt` | 事件转发到引擎 | 主动响应时同时上传放行音频与本地文字 |
-| `runtime/PietoRuntimeService.kt` | 引擎配置、DeepSeek Key | 新增千问 Key、区域、模型名、授权的读写与下发 |
+| `settings/WalnutEventForwarder.kt` | 事件转发到引擎 | 主动响应时同时上传放行音频与本地文字 |
+| `runtime/WalnutRuntimeService.kt` | 引擎配置、DeepSeek Key | 新增千问 Key、区域、模型名、授权的读写与下发 |
 | `ui/settings/SettingsScreens.kt` | 设置页 | 模型板块增加千问入口与子页；听你所听页增加配置引导 |
-| `ui/model/PietoUiState.kt`、`ui/chat/ChatHomeScreen.kt` | 状态与聊天页 | 三态切换；提词气泡标签；缺配置提示 |
-| `i18n/PietoStrings.kt` | 文案 | 新增授权文案、模式文案、通知栏文案、模型配置文案 |
+| `ui/model/WalnutUiState.kt`、`ui/chat/ChatHomeScreen.kt` | 状态与聊天页 | 三态切换；提词气泡标签；缺配置提示 |
+| `i18n/WalnutStrings.kt` | 文案 | 新增授权文案、模式文案、通知栏文案、模型配置文案 |
 
 ### 4.3 总体规则
 
@@ -321,7 +321,7 @@ Android 负责，在音频离开手机之前完成：
 
 - 模型输出完整后，引擎过滤首尾空白与 `SILENT`。
 - 写入 `messages`：`role=assistant`，`meta.agentId=social`，`meta.agentKind=ambient.cue`，带 `cueId`、`triggerReason`、`triggerEventIds`、`headline`、模型名。
-- 同时发 `pieto/ambient-cue` 供后台通知（沿用现有通知策略）。
+- 同时发 `walnut/ambient-cue` 供后台通知（沿用现有通知策略）。
 - 同一次提词只写一条消息，前端不重复追加。
 - 用户输入框消息的回复也用普通 assistant 消息写入，`meta.agentKind=chat.reply`、`agentId=social`。
 
@@ -575,7 +575,7 @@ CREATE TABLE IF NOT EXISTS consents (
 
 ### 8.5 现有隐私文案的修改
 
-`PietoAmbientAudioService.kt` 的通知栏文案与 `PietoStrings.kt` 中的「仅本地处理人声，不上传原始音频」只能在 `passive` 显示。`tactical` 必须显示含「声音会实时上传云端」的文案。`off` 不显示该通知。
+`WalnutAmbientAudioService.kt` 的通知栏文案与 `WalnutStrings.kt` 中的「仅本地处理人声，不上传原始音频」只能在 `passive` 显示。`tactical` 必须显示含「声音会实时上传云端」的文案。`off` 不显示该通知。
 
 ---
 
@@ -772,5 +772,5 @@ CREATE TABLE IF NOT EXISTS consents (
 - Qwen-Omni-Realtime 实时接口与事件：[阿里云帮助中心 · Qwen-Omni-Realtime](https://help.aliyun.com/zh/model-studio/realtime)、[客户端事件](https://help.aliyun.com/zh/model-studio/client-events.md)、[服务端事件](https://help.aliyun.com/zh/model-studio/server-events.md)、[WebSocket 接入](https://help.aliyun.com/zh/model-studio/omni-realtime-websocket-access.md)
 - Qwen3.8-Omni-Flash 模型说明与价格：[阿里云百炼模型文档](https://help.aliyun.com/zh/model-studio/realtime)
 - DeepSeek Flash 模型与价格：DeepSeek 官方 API 文档
-- 引擎现有实现：`deepseek-harness/packages/pieto-engine/src/`
-- Android 现有实现：`apps/android/app/src/main/kotlin/ai/pieto/app/`
+- 引擎现有实现：`deepseek-harness/packages/walnut-agent-engine/src/`
+- Android 现有实现：`apps/android/app/src/main/kotlin/ai/walnut/app/`

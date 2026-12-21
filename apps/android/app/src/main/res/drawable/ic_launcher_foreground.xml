@@ -5,7 +5,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Outer arc: mirrored 1:1 from PietoLogoIcon -->
+    <!-- Outer arc: mirrored 1:1 from WalnutLogoIcon -->
     <path
         android:pathData="M 66.98,70.61 A 21.08,21.08 0 1,1 66.98,37.39"
         android:strokeWidth="4.35"

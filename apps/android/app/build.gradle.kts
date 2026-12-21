@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "ai.pieto.app"
+    namespace = "ai.walnut.app"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "ai.pieto.app"
+        applicationId = "ai.walnut.app"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
@@ -19,10 +19,10 @@ android {
         }
     }
 
-    val releaseStoreFilePath = providers.gradleProperty("pietoReleaseStoreFile").orNull
-    val releaseStorePassword = providers.gradleProperty("pietoReleaseStorePassword").orNull
-    val releaseKeyAlias = providers.gradleProperty("pietoReleaseKeyAlias").orNull
-    val releaseKeyPassword = providers.gradleProperty("pietoReleaseKeyPassword").orNull ?: releaseStorePassword
+    val releaseStoreFilePath = providers.gradleProperty("walnutReleaseStoreFile").orNull
+    val releaseStorePassword = providers.gradleProperty("walnutReleaseStorePassword").orNull
+    val releaseKeyAlias = providers.gradleProperty("walnutReleaseKeyAlias").orNull
+    val releaseKeyPassword = providers.gradleProperty("walnutReleaseKeyPassword").orNull ?: releaseStorePassword
     val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
         !releaseStorePassword.isNullOrBlank() &&
         !releaseKeyAlias.isNullOrBlank() &&
@@ -74,7 +74,7 @@ android {
 
     packaging {
         jniLibs {
-            // Extract libpieto_node.so, libproot.so, libproot_loader.so, libmikarun.so into nativeLibraryDir so Android permits execve()
+            // Extract libwalnut_node.so, libproot.so, libproot_loader.so, libmikarun.so into nativeLibraryDir so Android permits execve()
             useLegacyPackaging = true
         }
         // BouncyCastle's Picnic signature tables (1.2 MB compressed) & Kotlin metadata excludes.
@@ -118,20 +118,20 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }
 
-// Release 构建完成后自动输出带版本号的正式包：app/build/outputs/apk/release/Pieto-v<versionName>-arm64.apk
+// Release 构建完成后自动输出带版本号的正式包：app/build/outputs/apk/release/Walnut-v<versionName>-arm64.apk
 val copyVersionedReleaseApk by tasks.registering {
-    description = "Copies the signed release APK to Pieto-v<versionName>-arm64.apk."
+    description = "Copies the signed release APK to Walnut-v<versionName>-arm64.apk."
     val version = android.defaultConfig.versionName ?: "0.1.0"
     val releaseDir = layout.buildDirectory.dir("outputs/apk/release")
     doLast {
         val dir = releaseDir.get().asFile
         val src = dir.resolve("app-release.apk")
         if (src.isFile) {
-            val dest = dir.resolve("Pieto-v$version-arm64.apk")
+            val dest = dir.resolve("Walnut-v$version-arm64.apk")
             src.copyTo(dest, overwrite = true)
             println("[release] Signed APK ready: ${dest.absolutePath}")
         } else {
-            println("[release] Unsigned APK only (configure pietoRelease* in ~/.gradle/gradle.properties to sign).")
+            println("[release] Unsigned APK only (configure walnutRelease* in ~/.gradle/gradle.properties to sign).")
         }
     }
 }

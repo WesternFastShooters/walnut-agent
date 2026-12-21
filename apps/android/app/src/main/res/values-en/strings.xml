@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Pieto</string>
-    <string name="phone_a11y_service_description">Allows Pieto to safely read the screen and perform controlled actions in the background. Sensitive actions such as payments or deletions require your confirmation.</string>
+    <string name="app_name">Walnut</string>
+    <string name="phone_a11y_service_description">Allows Walnut to safely read the screen and perform controlled actions in the background. Sensitive actions such as payments or deletions require your confirmation.</string>
 </resources>

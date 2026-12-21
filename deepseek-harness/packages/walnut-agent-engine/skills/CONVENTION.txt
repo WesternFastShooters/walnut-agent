@@ -1,0 +1,19 @@
+Walnut 技能目录约定（前后台严格隔离）
+====================================
+
+技能按「受众」分两类，靠技能名前缀区分（代码见 src/rsi/rules.mjs: classifySkillAudience，
+过滤见 src/rsi/skill-audience.mjs，在 DSH 技能注册表层按当前 Agent 身份过滤 catalog / skill 工具 / `/name` 手势）：
+
+1. 前台表达类：名字以 `frontdesk-` 开头
+   - 只给前台受理 Agent：面向用户的讲解 / 呈现 / 相处 / 受理决策规范。
+   - 内置：frontdesk-plain-explainer（通俗讲解）、frontdesk-visual-explainer（mermaid / html 图解呈现）、
+     frontdesk-dispatch-judgement（直接答 vs 派后台、派活带隐含条件）。
+   - RSI 学到的：`<技能根目录>/frontdesk-learned-*.md`（夜间做梦从当场纠偏 / 认可 / 派活教训里沉淀，不受手机步骤数限制）。
+
+2. 后台执行类：其余全部
+   - 只给后台 Worker / 一次性 Subagent / 手机操作子 Agent：手机操作、工具路由、执行流程。
+   - 内置：phone-app-routing。
+   - RSI 学到的：`<技能根目录>/learned-*.md`（全自动办成且 ≥3 步，或用户中途人工接管示范后办成）。
+
+前台永远看不到 learned-* 手机技能，后台永远看不到 frontdesk-* 表达技能。
+前台技能目录经过确定性过滤，摘要稳定，只在技能真的变化时以尾部消息追加一次，不破坏前台前缀 KV Cache。

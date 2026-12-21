@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Pieto 聊天气泡与卡片 · Storybook</title>
+<title>Walnut 聊天气泡与卡片 · Storybook</title>
 <style>
 :root{
   --bg:#0B0D11; --panel:#101319; --panel-2:#141821; --line:#1E2430;
@@ -362,7 +362,7 @@ body.show-anno .anno.good::before{background:#0F9F76}
   <aside class="sidebar">
     <div class="brand">
       <div class="brand-mark">P</div>
-      <div><b>Pieto Chat Bubbles</b><small>Storybook · 深色主题 · 390px</small></div>
+      <div><b>Walnut Chat Bubbles</b><small>Storybook · 深色主题 · 390px</small></div>
     </div>
     <nav id="nav"></nav>
   </aside>
@@ -410,7 +410,7 @@ function phone({chat, bottom='', overlay='', cls=''}) {
   </div>`;
 }
 
-function composer({quote='', dock='', media='', text='', placeholder='发消息给 Pieto...', send} = {}) {
+function composer({quote='', dock='', media='', text='', placeholder='发消息给 Walnut...', send} = {}) {
   const showSend = (send === undefined) ? !!text : send;
   return `
   ${dock}
@@ -544,7 +544,7 @@ function decisionCard({selected='B', custom='', later=true, disabled=false}) {
 
 const approvalNowCard = (ann=false) => `<div class="approval">
   <div class="ap-head">
-    <div class="ap-title"><span class="dot amber"></span>Pieto 请求操作确认</div>
+    <div class="ap-title"><span class="dot amber"></span>Walnut 请求操作确认</div>
     <div class="ap-meta"><span>剩 4:32</span><span class="${ann ? 'anno bad' : ''}" ${ann ? 'data-n="2"' : ''}>1/2</span></div>
   </div>
   <div class="ap-detail">在项目目录运行测试命令，验证刚才的修复是否通过。</div>
@@ -633,7 +633,7 @@ STORIES.push({
   render(){
     const chat = `
       ${tdiv('今天 16:12')}
-      ${userBubble(qstrip('Pieto：好的，我先看一下你下载目录里的发票。','user') + '按这个方案来吧，午饭就吃番茄牛腩面。')}
+      ${userBubble(qstrip('Walnut：好的，我先看一下你下载目录里的发票。','user') + '按这个方案来吧，午饭就吃番茄牛腩面。')}
       ${userBubble('把这张图和体检表一起发你 <span class="chip">🖼 体检报告</span> <span class="chip">📄 体检.xlsx</span>','anno bad" data-n="2')}
       ${userBubble('明早 8 点提醒我带体检报告')}`;
     return phone({chat, bottom: composer({text:'收到，我来整理', send:true})});

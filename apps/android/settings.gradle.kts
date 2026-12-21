@@ -16,5 +16,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "pieto-android"
+rootProject.name = "walnut-agent-android"
 include(":app")

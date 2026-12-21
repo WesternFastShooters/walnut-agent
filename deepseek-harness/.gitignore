@@ -58,4 +58,4 @@ native/system/test/bin/
 /Heap.*.heapsnapshot
 /report.*.json
 
-.pieto/
+.walnut-agent/

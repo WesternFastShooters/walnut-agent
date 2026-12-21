@@ -10,7 +10,7 @@
   "workspaces": [
     "vendor/*",
     "packages/*/*",
-    "packages/pieto-engine",
+    "packages/walnut-agent-engine",
     "native/system",
     "native/system/packages/*"
   ],
