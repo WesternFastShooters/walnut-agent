@@ -192,7 +192,7 @@ object PhoneToolCatalog {
         Tool(
             CLIPBOARD,
             // l10n:keep agent tool catalog
-            "读写剪贴板：set 写入文字；get:true 读取（系统只允许前台应用读，Walnut 不在前台时读不到）。",
+            "读写剪贴板：set 写入文字；get:true 读取（系统只允许前台应用读，核桃 AI 不在前台时读不到）。",
             // l10n:keep agent tool catalog
             linkedMapOf("set" to str("要写入的文字"), "get" to bool("读取剪贴板")),
             emptyList(),

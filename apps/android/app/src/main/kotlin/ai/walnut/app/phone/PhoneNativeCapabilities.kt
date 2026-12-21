@@ -101,7 +101,7 @@ class PhoneNativeCapabilities(
         if (!hasPerm(Manifest.permission.READ_SMS)) {
             return err(
                 "sms_permission_denied",
-                "还没有短信读取权限。请到 系统设置 → 应用 → Walnut → 权限 中开启「短信」后再试。",
+                "还没有短信读取权限。请到 系统设置 → 应用 → 核桃 AI → 权限 中开启「短信」后再试。",
             )
         }
         val maxItems = limit.coerceIn(1, 50)
@@ -178,7 +178,7 @@ class PhoneNativeCapabilities(
         if (!hasPerm(Manifest.permission.READ_CONTACTS)) {
             return err(
                 "contacts_permission_denied",
-                "还没有通讯录读取权限。请到 系统设置 → 应用 → Walnut → 权限 中开启「通讯录」后再试。",
+                "还没有通讯录读取权限。请到 系统设置 → 应用 → 核桃 AI → 权限 中开启「通讯录」后再试。",
             )
         }
         val q = query.trim()
@@ -243,7 +243,7 @@ class PhoneNativeCapabilities(
         if (!hasPerm(Manifest.permission.READ_CALL_LOG)) {
             return err(
                 "call_log_permission_denied",
-                "还没有通话记录读取权限。请到 系统设置 → 应用 → Walnut → 权限 中开启「通话记录」后再试。",
+                "还没有通话记录读取权限。请到 系统设置 → 应用 → 核桃 AI → 权限 中开启「通话记录」后再试。",
             )
         }
         val maxItems = limit.coerceIn(1, 50)
@@ -327,7 +327,7 @@ class PhoneNativeCapabilities(
         if (!hasFine && !hasCoarse) {
             return err(
                 "location_permission_denied",
-                "还没有定位权限。请到 系统设置 → 应用 → Walnut → 权限 中开启「位置信息（使用期间允许）」后再试。",
+                "还没有定位权限。请到 系统设置 → 应用 → 核桃 AI → 权限 中开启「位置信息（使用期间允许）」后再试。",
             )
         }
         val lm = app.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -543,7 +543,7 @@ class PhoneNativeCapabilities(
         if (!hasAudioReadPermission()) {
             return err(
                 "audio_permission_denied",
-                "还没有音频读取权限。请到 系统设置 → 应用 → Walnut → 权限 中开启「音乐和音频」后再试。",
+                "还没有音频读取权限。请到 系统设置 → 应用 → 核桃 AI → 权限 中开启「音乐和音频」后再试。",
             )
         }
         val maxItems = limit.coerceIn(1, 50)

@@ -122,6 +122,19 @@ class AmbientModelManager(context: Context) {
         }.getOrDefault(false)
     }
 
+    /** 仅准备声纹模型（27MB，约 0.2 秒完成），让录声纹弹窗秒开，不阻塞等待 161MB 语音模型解压。 */
+    suspend fun ensureSpeakerModelReady(): Boolean = withContext(Dispatchers.IO) {
+        if (isSpeakerModelReady()) return@withContext true
+        if (!hasBundledModels()) return@withContext false
+        runCatching {
+            rootDir.mkdirs()
+            copyAssetToFile(FILE_SPEAKER, speakerModelFile)
+            isSpeakerModelReady()
+        }.onFailure { t ->
+            Log.w(TAG, "Unpacking speaker model failed: ${t.message}")
+        }.getOrDefault(false)
+    }
+
     /** 将随 APK 内置的语音模型直接流式解压至本地私有目录（纯离线，不走网络）。 */
     suspend fun ensureBundledModelsReady(): Boolean = withContext(Dispatchers.IO) {
         unpackMutex.withLock {
@@ -257,7 +270,10 @@ class AmbientModelManager(context: Context) {
             BufferedInputStream(rawStream).use { fin ->
                 BZip2CompressorInputStream(fin).use { bzin ->
                     TarArchiveInputStream(bzin).use { tar ->
-                        val buf = ByteArray(16 * 1024)
+                        val buf = ByteArray(64 * 1024)
+                        val expectedTotalBytes = 167_500_000L
+                        var extractedBytes = 0L
+                        var lastPct = 45
                         while (true) {
                             val entry = tar.nextEntry ?: break
                             if (entry.isDirectory) continue
@@ -270,6 +286,12 @@ class AmbientModelManager(context: Context) {
                                         val n = tar.read(buf)
                                         if (n <= 0) break
                                         fout.write(buf, 0, n)
+                                        extractedBytes += n
+                                        val pct = (45 + ((extractedBytes * 53L) / expectedTotalBytes).toInt()).coerceIn(45, 98)
+                                        if (pct >= lastPct + 2) {
+                                            lastPct = pct
+                                            _downloadState.value = ModelDownloadState.Downloading(pct, "正在释放离线中文语音模型…")
+                                        }
                                     }
                                 }
                                 extractedTemps.add(tmpFile to outFile)

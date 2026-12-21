@@ -811,7 +811,7 @@ interface WalnutStrings {
             override val toastApiKeySaved = "已保存，正在生效…"
             override val toastApiKeyCleared = "已清空 API Key，请重新配置后再使用"
             override val toastApiKeyRequired = "请先配置 DeepSeek API Key"
-            override val engineAgentUsage = "核桃用量"
+            override val engineAgentUsage = "核桃 AI 用量"
             override val engineAgentUsageDetail: (String) -> String = { used ->
                 "今天已用 $used Token"
             }
@@ -865,7 +865,7 @@ interface WalnutStrings {
             override val listenEnableAll = "一键全部开启"
             override val listenDisableAll = "全部关闭"
             override val listenSearchPlaceholder = "搜索短信或已安装应用"
-            override val listenPageIntro = "打开开关后，核桃会帮你留意账单、取件码、行程变动等重要消息；验证码绝不记录。"
+            override val listenPageIntro = "打开开关后，核桃 AI 会帮你留意账单、取件码、行程变动等重要消息；验证码绝不记录。"
             override val listenSmsName = "短信"
             override val listenSmsTag = "原生"
             override val listenSmsTip = "账单、出票、取件码 · 不记录验证码"
@@ -928,7 +928,7 @@ interface WalnutStrings {
             override val onboardStep4Title = "开启跨应用操作"
             override val onboardStep4Desc = "允许后台操作其他应用；发消息与付款仍需你确认。"
             override val onboardStep5Title = "开启后台手机操作（配对一次）"
-            override val onboardStep5Desc = "让你刷别的 App 时，核桃也能自己在后台操作手机。点下面按钮后，跟着提示点一下系统弹窗就行。配对一次就好，需要先连上一个 Wi-Fi（不用能上网）。"
+            override val onboardStep5Desc = "让你刷别的 App 时，核桃 AI 也能自己在后台操作手机。点下面按钮后，跟着提示点一下系统弹窗就行。配对一次就好，需要先连上一个 Wi-Fi（不用能上网）。"
             override val onboardStep5Action = "开始配对"
             override val onboardStep5Repair = "重新配对"
             override val onboardPairPreparing = "正在打开设置…"
@@ -985,7 +985,7 @@ interface WalnutStrings {
             override val backupBusyExporting = "导出中…"
             override val backupBusyRestoring = "恢复中…"
             override val backupRestartNote = "恢复后会自动重新加载本地配置并生效；为保护隐私，导入完成后请删除该 ZIP 备份文件。"
-            override val chatInputPlaceholder = "发消息给核桃…"
+            override val chatInputPlaceholder = "发消息给核桃 AI…"
             override val chatVoiceListening = "正在聆听…"
             override val chatVoicePreparing = "正在准备离线语音模型…"
             override val chatVoiceTranscribing = "正在离线转写…"
@@ -1033,7 +1033,7 @@ interface WalnutStrings {
             override val drawerNewChannelTitle = "新建子频道"
             override val drawerChannelNameLabel = "频道名称"
             override val drawerChannelNamePlaceholder = "例如：买房看房 / 健身饮食"
-            override val drawerChannelDescLabel = "一句话说明（同时告诉 核桃本频道聚焦范围）"
+            override val drawerChannelDescLabel = "一句话说明（同时告诉核桃 AI 本频道聚焦范围）"
             override val drawerChannelDescPlaceholder = "例如：只聊房源对比、谈价和合同避坑"
             override val drawerChannelTemplateLabel = "常用模板（可选）"
             override val drawerChannelTemplates = listOf(
@@ -1067,7 +1067,7 @@ interface WalnutStrings {
             override val toastOpenFilePickerFailed = "无法打开文件选择器"
             override val chatBgDelivery: (String) -> String = { "后台交付 · $it" }
             override val chatApprovalConfirmTool: (String) -> String = { "请求确认：$it" }
-            override val chatApprovalRequestTitle = "核桃请求操作确认"
+            override val chatApprovalRequestTitle = "核桃 AI 请求操作确认"
             override val chatDecisionTitle = "等你拍板"
             override val chatDecisionTitleMultiple: (Int) -> String = { "有 $it 件事等你拍板" }
             override val chatDecisionCustomPlaceholder = "或者直接输入你的想法…"
@@ -1231,7 +1231,7 @@ interface WalnutStrings {
             override val toastPhoneConfirmAllowed = "已允许本次操作，继续执行"
             override val toastPhoneConfirmDenied = "已拒绝该敏感操作"
             override val toastPhoneConfirmFailed: (String) -> String = { "提交确认失败：$it" }
-            override val toastPhoneResumed = "已通知 核桃继续执行"
+            override val toastPhoneResumed = "已通知核桃 AI 继续执行"
             override val toastPhoneResumeFailed: (String) -> String = { "恢复执行失败：$it" }
             override val toastPhoneStopped = "已急停手机操控"
             override val toastPhoneStopFailed: (String) -> String = { "急停失败：$it" }
@@ -1257,7 +1257,7 @@ interface WalnutStrings {
             override val summarySaving = "保存中…"
             override val summarySaveFailed = "保存失败"
             override val summaryUpdatedByUser = "你手动编辑"
-            override val summaryUpdatedByAgent = "核桃更新"
+            override val summaryUpdatedByAgent = "核桃 AI 更新"
             override val summaryBlockHeading = "标题"
             override val summaryBlockBody = "正文"
             override val summaryBlockList = "• 列表"
@@ -1281,13 +1281,13 @@ interface WalnutStrings {
             override val toastSummaryUnpinned = "已取消置顶"
             override val toastSummaryQuoted: (String) -> String = { "已将「$it」引用到输入框" }
             override val toastTaskHandback = "已将你的补充需求转交主对话处理"
-            override val engineBootingMessage = "正在启动 核桃服务…"
-            override val engineReadyToast: (String) -> String = { "核桃已就绪（$it）" }
+            override val engineBootingMessage = "正在启动核桃 AI 服务…"
+            override val engineReadyToast: (String) -> String = { "核桃 AI 已就绪（$it）" }
             override val engineLabelDeepSeek = "DeepSeek"
             override val apiKeyMissingBanner = "未配置 DeepSeek API Key · 点击前往设置"
             override val chatInputPlaceholderMissingKey = "请先配置 API Key 后开始对话"
             override val toastBackendDisconnected = "服务暂时没连上，内容已退回输入框"
-            override val toastSendFailedEngineStarting = "核桃正在准备中，内容已保留在输入框，请稍后再试"
+            override val toastSendFailedEngineStarting = "核桃 AI 正在准备中，内容已保留在输入框，请稍后再试"
             override val toastSendFailedTimeout = "发送超时，内容已退回输入框，请重试"
             override val toastSendFailedServer: (Int, String) -> String = { _, msg ->
                 if (msg.isBlank()) "服务暂时没响应，内容已退回输入框，请稍后重试"
@@ -1304,7 +1304,7 @@ interface WalnutStrings {
             override val toastSendFailedGeneric: (String) -> String = { reason ->
                 "发送失败（$reason），内容已退回输入框"
             }
-            override val runtimeServiceNotifText = "核桃正在后台运行"
+            override val runtimeServiceNotifText = "核桃 AI 正在后台运行"
             override val runtimeServiceChannelName = "核桃 AI 后台服务"
             override val runtimeServiceChannelDesc = "保持手机本地后台服务与任务执行持续运行"
             override val backupCannotReadFile = "无法读取所选文件"
@@ -1415,7 +1415,7 @@ interface WalnutStrings {
             override val bgRefresh = "刷新"
             override val shellSection = "Android Shell 工具"
             override val shellToggleTitle = "启用 Android Shell"
-            override val shellToggleDesc = "允许 核桃通过 Shizuku 或无线调试执行本机 Shell 命令（执行前需确认）"
+            override val shellToggleDesc = "允许核桃 AI 通过 Shizuku 或无线调试执行本机 Shell 命令（执行前需确认）"
             override val shellConnect = "连接"
             override val shellConnectedUid: (Int) -> String = { "已连接 · UID $it" }
             override val ambientStateStopped = "未开启"
@@ -1530,7 +1530,7 @@ interface WalnutStrings {
             override val toastApiKeySaved = "已儲存，正在生效…"
             override val toastApiKeyCleared = "已清空 API Key，請重新配置後再使用"
             override val toastApiKeyRequired = "請先配置 DeepSeek API Key"
-            override val engineAgentUsage = "核桃用量"
+            override val engineAgentUsage = "核桃 AI 用量"
             override val engineAgentUsageDetail: (String) -> String = { used ->
                 "今天已用 $used Token"
             }
@@ -1584,7 +1584,7 @@ interface WalnutStrings {
             override val listenEnableAll = "一鍵全部開啟"
             override val listenDisableAll = "全部關閉"
             override val listenSearchPlaceholder = "搜尋簡訊或已安裝應用"
-            override val listenPageIntro = "打開開關後，核桃會幫你留意帳單、取件碼、行程變動等重要訊息；驗證碼絕不記錄。"
+            override val listenPageIntro = "打開開關後，核桃 AI 會幫你留意帳單、取件碼、行程變動等重要訊息；驗證碼絕不記錄。"
             override val listenSmsName = "簡訊"
             override val listenSmsTag = "原生"
             override val listenSmsTip = "帳單、出票、取件碼 · 不記錄驗證碼"
@@ -1647,7 +1647,7 @@ interface WalnutStrings {
             override val onboardStep4Title = "開啟跨應用操作"
             override val onboardStep4Desc = "允許背景操作其他應用；傳訊息與付款仍需你確認。"
             override val onboardStep5Title = "開啟背景手機操作（配對一次）"
-            override val onboardStep5Desc = "讓你在用其他 App 時，核桃也能自己在背景操作手機。點下面按鈕後，跟著提示點一下系統彈窗即可。配對一次就好，需要先連上一個 Wi-Fi（不用能上網）。"
+            override val onboardStep5Desc = "讓你在用其他 App 時，核桃 AI 也能自己在背景操作手機。點下面按鈕後，跟著提示點一下系統彈窗即可。配對一次就好，需要先連上一個 Wi-Fi（不用能上網）。"
             override val onboardStep5Action = "開始配對"
             override val onboardStep5Repair = "重新配對"
             override val onboardPairPreparing = "正在開啟設定…"
@@ -1704,7 +1704,7 @@ interface WalnutStrings {
             override val backupBusyExporting = "匯出中…"
             override val backupBusyRestoring = "還原中…"
             override val backupRestartNote = "還原後會自動重新載入本機設定並生效；為保護隱私，匯入完成後請刪除該 ZIP 備份檔案。"
-            override val chatInputPlaceholder = "傳訊息給核桃…"
+            override val chatInputPlaceholder = "傳訊息給核桃 AI…"
             override val chatVoiceListening = "正在聆聽…"
             override val chatVoicePreparing = "正在準備離線語音模型…"
             override val chatVoiceTranscribing = "正在離線轉寫…"
@@ -1752,7 +1752,7 @@ interface WalnutStrings {
             override val drawerNewChannelTitle = "新增子頻道"
             override val drawerChannelNameLabel = "頻道名稱"
             override val drawerChannelNamePlaceholder = "例如：買房看房 / 健身飲食"
-            override val drawerChannelDescLabel = "一句話說明（同時告訴 核桃本頻道聚焦範圍）"
+            override val drawerChannelDescLabel = "一句話說明（同時告訴核桃 AI 本頻道聚焦範圍）"
             override val drawerChannelDescPlaceholder = "例如：只聊房源比較、議價與合約避坑"
             override val drawerChannelTemplateLabel = "常用範本（可選）"
             override val drawerChannelTemplates = listOf(
@@ -1786,7 +1786,7 @@ interface WalnutStrings {
             override val toastOpenFilePickerFailed = "無法開啟檔案選擇器"
             override val chatBgDelivery: (String) -> String = { "背景交付 · $it" }
             override val chatApprovalConfirmTool: (String) -> String = { "請求確認：$it" }
-            override val chatApprovalRequestTitle = "核桃請求操作確認"
+            override val chatApprovalRequestTitle = "核桃 AI 請求操作確認"
             override val chatDecisionTitle = "等你決定"
             override val chatDecisionTitleMultiple: (Int) -> String = { "有 $it 件事等你決定" }
             override val chatDecisionCustomPlaceholder = "或者直接輸入你的想法…"
@@ -1950,7 +1950,7 @@ interface WalnutStrings {
             override val toastPhoneConfirmAllowed = "已允許本次操作，繼續執行"
             override val toastPhoneConfirmDenied = "已拒絕該敏感操作"
             override val toastPhoneConfirmFailed: (String) -> String = { "提交確認失敗：$it" }
-            override val toastPhoneResumed = "已通知 核桃繼續執行"
+            override val toastPhoneResumed = "已通知核桃 AI 繼續執行"
             override val toastPhoneResumeFailed: (String) -> String = { "恢復執行失敗：$it" }
             override val toastPhoneStopped = "已急停手機操控"
             override val toastPhoneStopFailed: (String) -> String = { "急停失敗：$it" }
@@ -1976,7 +1976,7 @@ interface WalnutStrings {
             override val summarySaving = "儲存中…"
             override val summarySaveFailed = "儲存失敗"
             override val summaryUpdatedByUser = "你手動編輯"
-            override val summaryUpdatedByAgent = "核桃更新"
+            override val summaryUpdatedByAgent = "核桃 AI 更新"
             override val summaryBlockHeading = "標題"
             override val summaryBlockBody = "正文"
             override val summaryBlockList = "• 清單"
@@ -2000,13 +2000,13 @@ interface WalnutStrings {
             override val toastSummaryUnpinned = "已取消釘選"
             override val toastSummaryQuoted: (String) -> String = { "已將「$it」引用到輸入框" }
             override val toastTaskHandback = "已將你的補充需求轉交主對話處理"
-            override val engineBootingMessage = "正在啟動 核桃服務…"
-            override val engineReadyToast: (String) -> String = { "核桃已就緒（$it）" }
+            override val engineBootingMessage = "正在啟動核桃 AI 服務…"
+            override val engineReadyToast: (String) -> String = { "核桃 AI 已就緒（$it）" }
             override val engineLabelDeepSeek = "DeepSeek"
             override val apiKeyMissingBanner = "未配置 DeepSeek API Key · 點擊前往設定"
             override val chatInputPlaceholderMissingKey = "請先配置 API Key 後開始對話"
             override val toastBackendDisconnected = "服務暫時沒連上，內容已退回輸入框"
-            override val toastSendFailedEngineStarting = "核桃正在準備中，內容已保留在輸入框，請稍後再試"
+            override val toastSendFailedEngineStarting = "核桃 AI 正在準備中，內容已保留在輸入框，請稍後再試"
             override val toastSendFailedTimeout = "傳送逾時，內容已退回輸入框，請重試"
             override val toastSendFailedServer: (Int, String) -> String = { _, msg ->
                 if (msg.isBlank()) "服務暫時沒有回應，內容已退回輸入框，請稍後重試"
@@ -2023,7 +2023,7 @@ interface WalnutStrings {
             override val toastSendFailedGeneric: (String) -> String = { reason ->
                 "傳送失敗（$reason），內容已退回輸入框"
             }
-            override val runtimeServiceNotifText = "核桃正在背景執行"
+            override val runtimeServiceNotifText = "核桃 AI 正在背景執行"
             override val runtimeServiceChannelName = "核桃 AI 背景服務"
             override val runtimeServiceChannelDesc = "維持手機本機背景服務與任務執行持續運作"
             override val backupCannotReadFile = "無法讀取所選檔案"
@@ -2134,7 +2134,7 @@ interface WalnutStrings {
             override val bgRefresh = "重新整理"
             override val shellSection = "Android Shell 工具"
             override val shellToggleTitle = "啟用 Android Shell"
-            override val shellToggleDesc = "允許 核桃透過 Shizuku 或無線偵錯執行本機 Shell 指令（執行前需確認）"
+            override val shellToggleDesc = "允許核桃 AI 透過 Shizuku 或無線偵錯執行本機 Shell 指令（執行前需確認）"
             override val shellConnect = "連線"
             override val shellConnectedUid: (Int) -> String = { "已連線 · UID $it" }
             override val ambientStateStopped = "未開啟"
@@ -2249,7 +2249,7 @@ interface WalnutStrings {
             override val toastApiKeySaved = "Saved, applying changes…"
             override val toastApiKeyCleared = "API Key cleared; configure a key to continue"
             override val toastApiKeyRequired = "Please configure your DeepSeek API Key first"
-            override val engineAgentUsage = "Walnut Usage"
+            override val engineAgentUsage = "Walnut AI Usage"
             override val engineAgentUsageDetail: (String) -> String = { used ->
                 "Today: $used Tokens"
             }
@@ -2303,7 +2303,7 @@ interface WalnutStrings {
             override val listenEnableAll = "Enable All"
             override val listenDisableAll = "Disable All"
             override val listenSearchPlaceholder = "Search SMS or installed apps"
-            override val listenPageIntro = "When enabled, Walnut watches for important updates like bills, pickup codes, and travel changes. Verification codes are never saved."
+            override val listenPageIntro = "When enabled, Walnut AI watches for important updates like bills, pickup codes, and travel changes. Verification codes are never saved."
             override val listenSmsName = "SMS"
             override val listenSmsTag = "Native"
             override val listenSmsTip = "Bills, tickets, pickup codes · OTPs never stored"
@@ -2324,7 +2324,7 @@ interface WalnutStrings {
             override val appLinkNoAppsFound = "No matching apps found"
             override val listenToastMicDenied = "Microphone permission denied; enable it in system app permissions"
             override val crossAppToggleTitle = "Allow Phone Control"
-            override val crossAppToggleDesc = "Let Walnut check orders, fill drafts, and handle everyday tasks for you."
+            override val crossAppToggleDesc = "Let Walnut AI check orders, fill drafts, and handle everyday tasks for you."
             override val crossAppSummaryOff = "Off"
             override val crossAppSummaryOn = "On"
             override val crossAppSummaryNeedGrant = "Permission needed"
@@ -2366,7 +2366,7 @@ interface WalnutStrings {
             override val onboardStep4Title = "Enable Cross-App Control"
             override val onboardStep4Desc = "Operate other apps in the background; messages and payments still need confirmation."
             override val onboardStep5Title = "Enable Background Phone Control (pair once)"
-            override val onboardStep5Desc = "Lets Walnut operate your phone in the background while you use other apps. Tap the button below and confirm the system prompts. Pairing is needed once, and requires a Wi-Fi connection (internet not required)."
+            override val onboardStep5Desc = "Lets Walnut AI operate your phone in the background while you use other apps. Tap the button below and confirm the system prompts. Pairing is needed once, and requires a Wi-Fi connection (internet not required)."
             override val onboardStep5Action = "Start Pairing"
             override val onboardStep5Repair = "Pair Again"
             override val onboardPairPreparing = "Opening Settings…"
@@ -2423,7 +2423,7 @@ interface WalnutStrings {
             override val backupBusyExporting = "Exporting…"
             override val backupBusyRestoring = "Restoring…"
             override val backupRestartNote = "Preferences reload and take effect automatically after restore. Delete the ZIP file afterwards to protect your privacy."
-            override val chatInputPlaceholder = "Ask Walnut…"
+            override val chatInputPlaceholder = "Ask Walnut AI…"
             override val chatVoiceListening = "Listening…"
             override val chatVoicePreparing = "Preparing offline speech model…"
             override val chatVoiceTranscribing = "Transcribing offline…"
@@ -2471,7 +2471,7 @@ interface WalnutStrings {
             override val drawerNewChannelTitle = "New Channel"
             override val drawerChannelNameLabel = "Channel Name"
             override val drawerChannelNamePlaceholder = "e.g. Home Buying / Fitness"
-            override val drawerChannelDescLabel = "Short description (guides Walnut's focus)"
+            override val drawerChannelDescLabel = "Short description (guides Walnut AI's focus)"
             override val drawerChannelDescPlaceholder = "e.g. Compare listings, pricing, and contracts"
             override val drawerChannelTemplateLabel = "Quick templates (optional)"
             override val drawerChannelTemplates = listOf(
@@ -2669,7 +2669,7 @@ interface WalnutStrings {
             override val toastPhoneConfirmAllowed = "Allowed, continuing…"
             override val toastPhoneConfirmDenied = "Sensitive action denied"
             override val toastPhoneConfirmFailed: (String) -> String = { "Confirmation failed: $it" }
-            override val toastPhoneResumed = "Notified Walnut to resume"
+            override val toastPhoneResumed = "Notified Walnut AI to resume"
             override val toastPhoneResumeFailed: (String) -> String = { "Resume failed: $it" }
             override val toastPhoneStopped = "Phone control stopped"
             override val toastPhoneStopFailed: (String) -> String = { "Stop failed: $it" }
@@ -2695,7 +2695,7 @@ interface WalnutStrings {
             override val summarySaving = "Saving…"
             override val summarySaveFailed = "Save failed"
             override val summaryUpdatedByUser = "Edited by you"
-            override val summaryUpdatedByAgent = "Updated by Walnut"
+            override val summaryUpdatedByAgent = "Updated by Walnut AI"
             override val summaryBlockHeading = "Heading"
             override val summaryBlockBody = "Text"
             override val summaryBlockList = "• List"
@@ -2719,13 +2719,13 @@ interface WalnutStrings {
             override val toastSummaryUnpinned = "Summary unpinned"
             override val toastSummaryQuoted: (String) -> String = { "Quoted \"$it\" to input" }
             override val toastTaskHandback = "Sent your follow-up to the main chat"
-            override val engineBootingMessage = "Starting Walnut…"
-            override val engineReadyToast: (String) -> String = { "Walnut is ready ($it)" }
+            override val engineBootingMessage = "Starting Walnut AI…"
+            override val engineReadyToast: (String) -> String = { "Walnut AI is ready ($it)" }
             override val engineLabelDeepSeek = "DeepSeek"
             override val apiKeyMissingBanner = "DeepSeek API Key not set · Tap to configure"
             override val chatInputPlaceholderMissingKey = "Configure API Key to start chatting"
             override val toastBackendDisconnected = "Service disconnected; draft restored to input"
-            override val toastSendFailedEngineStarting = "Walnut is starting up; draft kept in input, please try again shortly"
+            override val toastSendFailedEngineStarting = "Walnut AI is starting up; draft kept in input, please try again shortly"
             override val toastSendFailedTimeout = "Send timed out; draft restored to input, please retry"
             override val toastSendFailedServer: (Int, String) -> String = { _, msg ->
                 if (msg.isBlank()) "Service didn't respond; draft restored to input, please try again"
@@ -2742,7 +2742,7 @@ interface WalnutStrings {
             override val toastSendFailedGeneric: (String) -> String = { reason ->
                 "Send failed ($reason); draft restored to input"
             }
-            override val runtimeServiceNotifText = "Walnut is running"
+            override val runtimeServiceNotifText = "Walnut AI is running"
             override val runtimeServiceChannelName = "Walnut AI Background Service"
             override val runtimeServiceChannelDesc = "Keeps background services and tasks running"
             override val backupCannotReadFile = "Unable to read selected file"
@@ -2853,7 +2853,7 @@ interface WalnutStrings {
             override val bgRefresh = "Refresh"
             override val shellSection = "Android Shell Tool"
             override val shellToggleTitle = "Enable Android Shell"
-            override val shellToggleDesc = "Allow Walnut to run local shell commands via Shizuku or Wireless ADB (confirmation required)"
+            override val shellToggleDesc = "Allow Walnut AI to run local shell commands via Shizuku or Wireless ADB (confirmation required)"
             override val shellConnect = "Connect"
             override val shellConnectedUid: (Int) -> String = { "Connected · UID $it" }
             override val ambientStateStopped = "Off"

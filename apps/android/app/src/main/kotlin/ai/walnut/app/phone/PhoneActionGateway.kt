@@ -130,8 +130,8 @@ class PhoneActionGateway(
     private fun checkOwnApp(s: GatewaySession, screen: ScreenSnapshot?, tool: String): ToolOutput? {
         if (!ownApp(screen)) return null
         return refuse(
-            s.taskId, tool, screen?.packageName.orEmpty(), "OWN_APP_BLOCKED", "SELF_PROTECTION", "禁止操控 Walnut 自身界面",
-            "当前屏幕为 Walnut 自身界面，禁止自动操控。",
+            s.taskId, tool, screen?.packageName.orEmpty(), "OWN_APP_BLOCKED", "SELF_PROTECTION", "禁止操控核桃 AI 自身界面",
+            "当前屏幕为核桃 AI 自身界面，禁止自动操控。",
         )
     }
 
@@ -667,7 +667,7 @@ class PhoneActionGateway(
         }
         if (ownApp(null, targetPkg)) {
             return refuse(taskId, tool, targetPkg.orEmpty(), "OWN_APP_BLOCKED", "SELF_PROTECTION", "open self",
-                "禁止在后台虚拟屏打开 Walnut 自身，请直接回复或操作目标应用。")
+                "禁止在后台虚拟屏打开核桃 AI 自身，请直接回复或操作目标应用。")
         }
         if (attendance(args) == RunAttendance.Unattended) {
             val zone = SensitiveAppRegistry.classify(targetPkg)

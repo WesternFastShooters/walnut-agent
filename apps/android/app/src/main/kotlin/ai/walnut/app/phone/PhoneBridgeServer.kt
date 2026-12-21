@@ -1211,7 +1211,7 @@ class PhoneBridgeServer private constructor(
         .put("error", "confirm_channel_forbidden")
         .put(
             "message",
-            "$path 已禁用：敏感操作确认与人工接管恢复只能由用户在 Walnut 界面内亲手点击完成，不接受 HTTP 调用。",
+            "$path 已禁用：敏感操作确认与人工接管恢复只能由用户在核桃 AI 界面内亲手点击完成，不接受 HTTP 调用。",
         )
 
     private fun requireSandboxEnv(): WalnutSandboxEnv =

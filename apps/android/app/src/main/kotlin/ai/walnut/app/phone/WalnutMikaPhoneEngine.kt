@@ -416,7 +416,7 @@ class WalnutMikaPhoneEngine(
                     is IntentSpec.Timer -> "已在后台虚拟屏静默设置倒计时 ${spec.seconds} 秒"
                     is IntentSpec.TimerDismiss -> "已发送取消倒计时指令"
                     IntentSpec.TimersShow -> "已在后台虚拟屏打开计时器列表"
-                    is IntentSpec.Calendar -> "已在后台虚拟屏打开日程编辑：${spec.title}（如需静默写入，请在系统设置授予 Walnut 日历写入权限）"
+                    is IntentSpec.Calendar -> "已在后台虚拟屏打开日程编辑：${spec.title}（如需静默写入，请在系统设置授予核桃 AI 日历写入权限）"
                     else -> "已在后台虚拟屏执行系统动作"
                 }
                 return ToolOutput(detail, isError = false)
@@ -518,14 +518,14 @@ class WalnutMikaPhoneEngine(
         if (shell == null || !helperHub.isConnected()) {
             return Result.failure(
                 IllegalStateException(
-                    "手机操作还没准备好：当前手机还缺一步授权。请让用户打开 Walnut 的「手机操控」按提示完成授权后再试；如果用户已经授权过，就不要再重复尝试手机控制，改用浏览器或其他方式完成。给用户的说明里不要出现任何底层实现或系统权限术语，用普通话说明下一步。",
+                    "手机操作还没准备好：当前手机还缺一步授权。请让用户打开核桃 AI 的「手机操控」按提示完成授权后再试；如果用户已经授权过，就不要再重复尝试手机控制，改用浏览器或其他方式完成。给用户的说明里不要出现任何底层实现或系统权限术语，用普通话说明下一步。",
                 ),
             )
         }
         val a11y = PhoneA11yService.instance.value
             ?: return Result.failure(
                 IllegalStateException(
-                    "无障碍服务未连接，无法在后台虚拟屏读取与操控应用。请在系统设置开启「Walnut」无障碍服务后重试。",
+                    "无障碍服务未连接，无法在后台虚拟屏读取与操控应用。请在系统设置开启「核桃 AI」无障碍服务后重试。",
                 ),
             )
 
@@ -695,7 +695,7 @@ class WalnutMikaPhoneEngine(
                         val reason = if (restoreFailed) {
                             "还没能把「$label」收回后台。请先退出「$label」，再点「好了，继续」。"
                         } else {
-                            "「$label」正在你的手机上打开。请先退出它，再点「好了，继续」，Walnut 会接着操作。"
+                            "「$label」正在你的手机上打开。请先退出它，再点「好了，继续」，核桃 AI 会接着操作。"
                         }
                         val r = bubbleGate.handoff(
                             reason = reason,

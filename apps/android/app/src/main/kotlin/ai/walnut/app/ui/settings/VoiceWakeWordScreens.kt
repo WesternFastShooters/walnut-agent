@@ -141,12 +141,15 @@ internal fun VoiceWakeWordPage(state: WalnutUiState) {
                 val ready = if (modelManager.isSpeakerModelReady()) {
                     true
                 } else if (modelManager.hasBundledModels()) {
-                    modelManager.ensureBundledModelsReady()
+                    modelManager.ensureSpeakerModelReady()
                 } else {
                     modelManager.downloadDefaultModels(allowMetered = false)
                 }
                 if (ready) {
                     showEnrollDialog = true
+                    if (!modelManager.isAsrModelReady() && modelManager.hasBundledModels()) {
+                        launch(Dispatchers.IO) { modelManager.ensureBundledModelsReady() }
+                    }
                 } else {
                     state.showToast("声纹模型准备失败，请稍后重试")
                 }
@@ -312,7 +315,7 @@ internal fun VoiceWakeWordPage(state: WalnutUiState) {
                         HairlineDivider()
 
                         Text(
-                            text = "说明：开启后会在后台持续监听麦克风，小爱同学、小艺等手机自带原生语音助手的语音唤醒可能会受到影响（长按电源键仍可唤出）；关闭上方「语音唤醒」开关，即可重新使用手机原生语音助手。微信语音或通话时 Walnut 会自动退让。",
+                            text = "说明：开启后会在后台持续监听麦克风，小爱同学、小艺等手机自带原生语音助手的语音唤醒可能会受到影响（长按电源键仍可唤出）；关闭上方「语音唤醒」开关，即可重新使用手机原生语音助手。微信语音或通话时核桃 AI 会自动退让。",
                             color = c.textSecondary,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
@@ -618,12 +621,15 @@ internal fun WakeWordOnboardingStep(
                 val ready = if (modelManager.isSpeakerModelReady()) {
                     true
                 } else if (modelManager.hasBundledModels()) {
-                    modelManager.ensureBundledModelsReady()
+                    modelManager.ensureSpeakerModelReady()
                 } else {
                     modelManager.downloadDefaultModels(allowMetered = false)
                 }
                 if (ready) {
                     showEnrollDialog = true
+                    if (!modelManager.isAsrModelReady() && modelManager.hasBundledModels()) {
+                        launch(Dispatchers.IO) { modelManager.ensureBundledModelsReady() }
+                    }
                 } else {
                     state.showToast("声纹模型准备失败，请稍后重试")
                 }
@@ -808,7 +814,7 @@ internal fun WakeWordOnboardingStep(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "• 开启语音唤醒后，Walnut 会在后台持续监听呼唤词，小爱同学、小艺等安卓手机自带的原生语音助手可能会受到影响（长按电源键仍可正常唤出）。\n• 随时可在「设置 → 语音唤醒与声纹」关闭开关，关闭后即可重新使用手机原生语音助手；遇微信语音或通话时 Walnut 会自动退让。",
+                    text = "• 开启语音唤醒后，核桃 AI 会在后台持续监听呼唤词，小爱同学、小艺等安卓手机自带的原生语音助手可能会受到影响（长按电源键仍可正常唤出）。\n• 随时可在「设置 → 语音唤醒与声纹」关闭开关，关闭后即可重新使用手机原生语音助手；遇微信语音或通话时核桃 AI 会自动退让。",
                     color = c.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
@@ -846,7 +852,7 @@ internal fun WakeWordOnboardingStep(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = if (canEnableWake) "完成并开启「$cleanPhrase」唤醒" else "先跳过，进入 Walnut",
+                text = if (canEnableWake) "完成并开启「$cleanPhrase」唤醒" else "先跳过，进入核桃 AI",
                 color = if (canEnableWake) Color.White else c.textPrimary,
                 fontSize = 14.5.sp,
                 fontWeight = FontWeight.SemiBold,

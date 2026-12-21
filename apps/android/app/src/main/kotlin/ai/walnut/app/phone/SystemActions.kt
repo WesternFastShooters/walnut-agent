@@ -370,13 +370,13 @@ class SystemActions(private val app: Context) : SystemApi {
         }
         if (!nm.areNotificationsEnabled()) {
             // l10n:keep agent tool result
-            return SysResult(false, "Walnut 没有通知权限，通知发不出去。请用户在系统设置里允许 Walnut 发通知。")
+            return SysResult(false, "核桃 AI 没有通知权限，通知发不出去。请用户在系统设置里允许核桃 AI 发通知。")
         }
         ensureChannel(CHANNEL_NOTIFY, AppStrings.get(app, R.string.phone_reminder_channel), NotificationManager.IMPORTANCE_DEFAULT)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             nm.getNotificationChannel(CHANNEL_NOTIFY)?.importance == NotificationManager.IMPORTANCE_NONE) {
             // l10n:keep agent tool result
-            return SysResult(false, "Walnut 的「${AppStrings.get(app, R.string.phone_reminder_channel)}」通知渠道已关闭。请用户在系统设置中开启该渠道后再试。")
+            return SysResult(false, "核桃 AI 的「${AppStrings.get(app, R.string.phone_reminder_channel)}」通知渠道已关闭。请用户在系统设置中开启该渠道后再试。")
         }
         val open = PendingIntent.getActivity(
             app, 0, Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -418,7 +418,7 @@ class SystemActions(private val app: Context) : SystemApi {
                 SysResult(true, "剪贴板是空的。")
             } else {
                 // l10n:keep agent tool result
-                SysResult(false, "读不到剪贴板：系统只允许前台应用读，Walnut 不在前台。请用户切回 Walnut 再说，或直接把内容发给你。")
+                SysResult(false, "读不到剪贴板：系统只允许前台应用读，核桃 AI 不在前台。请用户切回核桃 AI 再说，或直接把内容发给你。")
             }
         }
         val limit = 20_000

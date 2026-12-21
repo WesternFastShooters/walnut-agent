@@ -1188,7 +1188,7 @@ class WalnutAmbientAudioService : Service() {
         val notif = Notification.Builder(this, WalnutNotifications.CHANNEL_RESULT)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("旁听已暂停，点一下恢复")
-            .setContentText("系统回收了后台麦克风权限，打开 Walnut 即可恢复收音。")
+            .setContentText("系统回收了后台麦克风权限，打开核桃 AI 即可恢复收音。")
             .setContentIntent(openPi)
             .setAutoCancel(true)
             .build()

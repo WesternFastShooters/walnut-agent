@@ -107,7 +107,7 @@ object WalnutWakeOverlayController {
         }
 
         mainHandler.post {
-            showOverlayOnMain(app, wakePhrase.trim().ifEmpty { "Walnut" }, trailingCommand.trim())
+            showOverlayOnMain(app, wakePhrase.trim().ifEmpty { "核桃 AI" }, trailingCommand.trim())
         }
     }
 
@@ -262,7 +262,7 @@ object WalnutWakeOverlayController {
                 }
             }.onFailure { err ->
                 withContext(Dispatchers.Main) {
-                    topReplyView?.text = "暂时无法连接本地引擎：${err.message ?: "请先打开 Walnut"}"
+                    topReplyView?.text = "暂时无法连接本地引擎：${err.message ?: "请先打开核桃 AI"}"
                 }
             }
             withContext(Dispatchers.Main) {

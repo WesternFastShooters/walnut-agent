@@ -744,7 +744,7 @@ object PhoneHighRiskBlacklist {
             return "【链接安全拦截】链接格式非法（为空或包含空白/控制字符），禁止打开。"
         }
         if (selfPackages.any { it.isNotBlank() && it in url }) {
-            return "【链接安全拦截】禁止通过链接打开 Walnut 自身。"
+            return "【链接安全拦截】禁止通过链接打开核桃 AI 自身。"
         }
         val scheme = URL_SCHEME_REGEX.find(url)?.groupValues?.get(1)?.lowercase()
             ?: return "【链接安全拦截】链接必须包含合法协议前缀（如 https://）。"
