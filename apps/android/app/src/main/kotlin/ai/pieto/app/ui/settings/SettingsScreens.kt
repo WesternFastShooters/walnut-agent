@@ -125,6 +125,7 @@ fun SubpageHost(
             Subpage.UsageBalance -> UsageBalancePage(state)
             Subpage.EventListening -> EventListeningPage(state)
             Subpage.AmbientListening -> AmbientListeningPage(state)
+            Subpage.VoiceWakeWord -> VoiceWakeWordPage(state)
             Subpage.QwenModel -> QwenModelPage(state)
             Subpage.DoubaoModel -> DoubaoModelPage(state)
             Subpage.VoiceprintManagement -> VoiceprintManagementPage(state)
@@ -345,10 +346,24 @@ private fun SettingsCenterPage(state: PietoUiState) {
                 }
             }
 
-            // 3. 具身（听你所听）
+            // 3. 具身（语音唤醒与声纹 + 听你所听）
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SectionLabel(s.sectionEmbodiment)
                 TonalGroupCard {
+                    val wakeSummary = if (listenConfig.isWakeWordActive) {
+                        "已开启 · 「${listenConfig.wakeWordPhrase}」"
+                    } else if (listenConfig.wakeWordPhrase.isNotBlank()) {
+                        "未开启 · 「${listenConfig.wakeWordPhrase}」"
+                    } else {
+                        "未设置"
+                    }
+                    NavRow(
+                        icon = IconKind.Volume,
+                        title = "语音唤醒与声纹",
+                        value = wakeSummary,
+                        onClick = { state.openSubpage(Subpage.VoiceWakeWord) },
+                    )
+                    HairlineDivider()
                     NavRow(
                         icon = IconKind.Mic,
                         title = s.ambientTitle,
@@ -1728,11 +1743,12 @@ private fun AmbientListeningPage(state: PietoUiState) {
                 }
             }
 
-            // 声纹管理直接内嵌在「听你所听」页面中，无需再多点一层子页面
+            // 声纹管理直接内嵌在「听你所听」页面中（主用户声纹已迁移至「语音唤醒与声纹」页）
             Spacer(Modifier.height(4.dp))
             VoiceprintManagementSection(
                 state = state,
                 sharedModelManager = modelManager,
+                showPrimaryUserCard = false,
             )
         }
     }
@@ -2037,7 +2053,17 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
     var codeDraft by remember { mutableStateOf("") }
     var portDraft by remember { mutableStateOf("") }
     var codeError by remember { mutableStateOf(false) }
+    var onboardingStep by remember { mutableStateOf(0) }
     val setupState by PietoPhoneSetupManager.state.collectAsState()
+
+    if (onboardingStep == 1) {
+        WakeWordOnboardingStep(
+            state = state,
+            onBack = { onboardingStep = 0 },
+            onFinish = { state.completeOnboarding(context) },
+        )
+        return
+    }
 
     fun refreshAll() {
         notifyReady = PietoNotifications.readOverview(context).appAllowed
@@ -2392,16 +2418,34 @@ fun QuickSetupOnboardingOverlay(state: PietoUiState) {
                 .clickable {
                     if (notifyReady) state.updateRemindersEnabled(context, true)
                     if (crossAppReady) state.updateCrossAppEnabled(context, true)
-                    state.completeOnboarding(context)
+                    onboardingStep = 1
                 }
                 .padding(vertical = 15.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = if (allDone) s.onboardFinishAllReady else s.onboardSkipEnter,
+                text = if (allDone) "下一步：设置呼唤词与声纹" else "下一步：设置呼唤词与声纹",
                 color = if (allDone) Color.White else c.textPrimary,
                 fontSize = 14.5.sp,
                 fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    if (notifyReady) state.updateRemindersEnabled(context, true)
+                    if (crossAppReady) state.updateCrossAppEnabled(context, true)
+                    state.completeOnboarding(context)
+                }
+                .padding(vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = s.onboardSkipEnter,
+                color = c.textSecondary,
+                fontSize = 13.sp,
             )
         }
     }

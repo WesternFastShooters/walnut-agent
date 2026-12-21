@@ -793,10 +793,10 @@ class PhoneActionGateway(
     fun gateNative(taskId: String, tool: String, args: JSONObject): ToolOutput? {
         val unattended = attendance(args) == RunAttendance.Unattended
         when (tool) {
-            "sms_list", "photos_recent", "photo_view", "location", "contacts_search" -> {
+            "sms_list", "photos_recent", "photo_view", "location", "contacts_search", "call_log" -> {
                 if (unattended) {
                     return refuse(taskId, tool, "", "DENY_UNATTENDED", "PRIVACY_READ", tool,
-                        "当前处于锁屏/无人值守状态，禁止读取短信、相册、定位或通讯录等隐私数据。请等用户解锁后再试。")
+                        "当前处于锁屏/无人值守状态，禁止读取短信、通话记录、相册、定位或通讯录等隐私数据。请等用户解锁后再试。")
                 }
             }
             "system_state" -> {

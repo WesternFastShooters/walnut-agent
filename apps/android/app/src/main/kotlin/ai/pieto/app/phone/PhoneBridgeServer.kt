@@ -219,7 +219,7 @@ class PhoneBridgeServer private constructor(
             PhoneToolCatalog.HANDOFF,
         )
 
-        private val NATIVE_GATED_TOOLS = setOf("photos_recent", "photo_view", "sms_list", "contacts_search", "location", "system_state")
+        private val NATIVE_GATED_TOOLS = setOf("photos_recent", "photo_view", "sms_list", "contacts_search", "call_log", "location", "system_state")
 
         private fun generateRandomHexToken(byteCount: Int = 32): String {
             val bytes = ByteArray(byteCount)
@@ -250,6 +250,7 @@ class PhoneBridgeServer private constructor(
             "phone_photo_view", "photo_view" -> "photo_view"
             "phone_sms_list", "sms_list" -> "sms_list"
             "phone_contacts_search", "contacts_search" -> "contacts_search"
+            "phone_call_log", "call_log" -> "call_log"
             "phone_location", "location" -> "location"
             "phone_system_state", "system_state" -> "system_state"
             "phone_recorder", "recorder" -> "recorder"
@@ -402,11 +403,14 @@ class PhoneBridgeServer private constructor(
                                 out.putIfAbsent("page", mapped)
                             }
                             "title" -> {
-                                if (kind == "alarm" || kind == "timer") {
+                                if (kind == "alarm" || kind == "timer" || kind == "alarm_dismiss" || kind == "timer_dismiss") {
                                     out.putIfAbsent("message", v)
                                 } else {
                                     out["title"] = v
                                 }
+                            }
+                            "body" -> {
+                                if (kind == "email_draft") out.putIfAbsent("text", v) else out[k] = v
                             }
                             else -> out[k] = v
                         }
@@ -1251,6 +1255,9 @@ class PhoneBridgeServer private constructor(
         if (canonical == "contacts_search") {
             return dispatchContactsSearch(argsJson)
         }
+        if (canonical == "call_log") {
+            return dispatchCallLog(argsJson)
+        }
         if (canonical == "location") {
             return dispatchLocation()
         }
@@ -1558,6 +1565,20 @@ class PhoneBridgeServer private constructor(
             query = argsJson.optString("query", ""),
             limit = argsJson.optInt("limit", 20),
         )
+    }
+
+    private fun dispatchCallLog(argsJson: JSONObject): PhoneActionResult {
+        val cap = nativeCapabilities ?: return PhoneActionResult(ok = false, text = "原生通话记录查询不可用", error = "native_unavailable")
+        val res = cap.callLogList(
+            query = argsJson.optString("query", ""),
+            missedOnly = argsJson.optBoolean("missed_only", argsJson.optBoolean("missedOnly", false)),
+            limit = argsJson.optInt("limit", 20),
+            sinceHours = argsJson.optInt("since_hours", argsJson.optInt("sinceHours", 72)),
+        )
+        if (res.ok) {
+            PrivacyTaintRegistry.markTainted("call_log")
+        }
+        return res
     }
 
     private fun dispatchLocation(): PhoneActionResult {

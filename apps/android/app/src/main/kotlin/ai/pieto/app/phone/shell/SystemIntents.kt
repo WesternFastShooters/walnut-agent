@@ -45,12 +45,25 @@ object SystemIntents {
             if (a.days.isNotEmpty()) put(AlarmClock.EXTRA_DAYS, ArrayList(a.days))
             a.vibrate?.let { put(AlarmClock.EXTRA_VIBRATE, it) }
         })
+        is SystemAction.DismissAlarm -> Spec(AlarmClock.ACTION_DISMISS_ALARM, extras = buildMap {
+            a.searchMode?.let { put(AlarmClock.EXTRA_ALARM_SEARCH_MODE, it) }
+            a.label?.let { put(AlarmClock.EXTRA_MESSAGE, it) }
+            a.hour?.let { put(AlarmClock.EXTRA_HOUR, it) }
+            a.minute?.let { put(AlarmClock.EXTRA_MINUTES, it) }
+        })
+        is SystemAction.SnoozeAlarm -> Spec(AlarmClock.ACTION_SNOOZE_ALARM, extras = buildMap {
+            a.snoozeMinutes?.let { put(AlarmClock.EXTRA_ALARM_SNOOZE_DURATION, it) }
+        })
         is SystemAction.SetTimer -> Spec(AlarmClock.ACTION_SET_TIMER, extras = buildMap {
             put(AlarmClock.EXTRA_LENGTH, a.seconds)
             put(AlarmClock.EXTRA_SKIP_UI, true)
             a.label?.let { put(AlarmClock.EXTRA_MESSAGE, it) }
         })
+        is SystemAction.DismissTimer -> Spec(AlarmClock.ACTION_DISMISS_TIMER, extras = buildMap {
+            a.label?.let { put(AlarmClock.EXTRA_MESSAGE, it) }
+        })
         SystemAction.ShowAlarms -> Spec(AlarmClock.ACTION_SHOW_ALARMS)
+        SystemAction.ShowTimers -> Spec(AlarmClock.ACTION_SHOW_TIMERS)
         is SystemAction.AddCalendarEvent -> Spec(Intent.ACTION_INSERT, EVENTS_URI, EVENTS_TYPE, buildMap {
             put(CalendarContract.Events.TITLE, a.title)
             put(CalendarContract.EXTRA_EVENT_BEGIN_TIME, a.beginMs)
@@ -63,7 +76,14 @@ object SystemIntents {
 
     /** 内置助手只替 Mika 启动这几种:动作在表里,插入的只能是日程。 */
     fun allowed(action: String?, data: String?): Boolean = when (action) {
-        AlarmClock.ACTION_SET_ALARM, AlarmClock.ACTION_SET_TIMER, AlarmClock.ACTION_SHOW_ALARMS -> data == null
+        AlarmClock.ACTION_SET_ALARM,
+        AlarmClock.ACTION_DISMISS_ALARM,
+        AlarmClock.ACTION_SNOOZE_ALARM,
+        AlarmClock.ACTION_SET_TIMER,
+        AlarmClock.ACTION_DISMISS_TIMER,
+        AlarmClock.ACTION_SHOW_ALARMS,
+        AlarmClock.ACTION_SHOW_TIMERS,
+        -> data == null
         Intent.ACTION_INSERT -> data == EVENTS_URI
         else -> false
     }

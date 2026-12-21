@@ -101,6 +101,7 @@ internal fun VoiceprintManagementPage(state: PietoUiState) {
 internal fun VoiceprintManagementSection(
     state: PietoUiState,
     sharedModelManager: AmbientModelManager? = null,
+    showPrimaryUserCard: Boolean = true,
 ) {
     val c = LocalPietoColors.current
     val s = LocalPietoStrings.current
@@ -269,7 +270,8 @@ internal fun VoiceprintManagementSection(
                 is ModelDownloadState.NotDownloaded, is ModelDownloadState.Ready -> Unit
             }
 
-            // 1. 我的声纹
+            // 1. 我的声纹（已独立迁移至「语音唤醒与声纹」页，在「听你所听」中不再重复展示）
+            if (showPrimaryUserCard) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SectionLabel(s.voiceprintSectionMe)
                 TonalGroupCard {
@@ -331,6 +333,7 @@ internal fun VoiceprintManagementSection(
                         )
                     }
                 }
+            }
             }
 
             // 2. 已认识的人

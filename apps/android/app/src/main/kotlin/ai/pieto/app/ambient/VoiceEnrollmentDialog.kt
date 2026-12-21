@@ -56,6 +56,7 @@ private enum class VoiceEnrollTip {
 fun VoiceEnrollmentDialog(
     modelManager: AmbientModelManager,
     targetPersonName: String? = null,
+    customPrompts: List<String>? = null,
     onResult: ((embedding: FloatArray, samplePcm: FloatArray?) -> Unit)? = null,
     onCompleted: () -> Unit,
     onDismiss: () -> Unit,
@@ -64,7 +65,7 @@ fun VoiceEnrollmentDialog(
     val s = LocalPietoStrings.current
     val scope = rememberCoroutineScope()
     val extractor = remember(modelManager) { SherpaSpeakerExtractor(modelManager) }
-    val prompts = s.voiceEnrollPrompts
+    val prompts = customPrompts?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() } ?: s.voiceEnrollPrompts
 
     var stepIndex by remember { mutableIntStateOf(0) }
     var isRecording by remember { mutableStateOf(false) }

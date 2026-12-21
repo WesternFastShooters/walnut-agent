@@ -339,8 +339,25 @@ class PietoMikaPhoneEngine(
 
         gateway.gateIntent(taskId, spec, args)?.let { return it }
 
+        // 0) 日历静默直写：已授予 WRITE_CALENDAR 权限时直接通过 CalendarContract 落盘，零弹窗、不打扰主屏；
+        //    无写入权限时优雅回退到下方 ACTION_INSERT 拉起日历编辑页。
+        if (spec is IntentSpec.Calendar) {
+            val calEvent = ai.pieto.app.phone.core.SystemAction.AddCalendarEvent(
+                title = spec.title,
+                beginMs = spec.beginMs,
+                endMs = spec.endMs,
+                allDay = spec.allDay,
+                location = spec.location,
+                description = spec.description,
+            )
+            val directRes = ai.pieto.app.phone.a11y.CalendarBulkWriter.insert(app, listOf(calEvent))
+            if (directRes.result is ActionResult.Ok) {
+                return ToolOutput("已静默写入日历日程：${spec.title}", isError = false)
+            }
+        }
+
         // 1) 优先走后台虚拟屏执行原生系统动作（闹钟/倒计时/日程），不打扰主屏；
-        //    即使无障碍被 MIUI 静默断开，只要后台虚拟屏助手（ShellService）在线，闹钟/倒计时也直接走隐藏虚拟屏！
+        //    即使无障碍被 MIUI 静默断开，只要后台虚拟屏助手（ShellService）在线，静默动作也直接走隐藏虚拟屏！
         val sysAction: ai.pieto.app.phone.core.SystemAction? = when (spec) {
             is IntentSpec.Alarm -> ai.pieto.app.phone.core.SystemAction.SetAlarm(
                 hour = spec.hour,
@@ -348,10 +365,30 @@ class PietoMikaPhoneEngine(
                 label = spec.message,
                 days = spec.days.map { it % 7 + 1 },
             )
+            is IntentSpec.AlarmDismiss -> ai.pieto.app.phone.core.SystemAction.DismissAlarm(
+                searchMode = when (spec.searchMode?.lowercase()) {
+                    "all" -> android.provider.AlarmClock.ALARM_SEARCH_MODE_ALL
+                    "next" -> android.provider.AlarmClock.ALARM_SEARCH_MODE_NEXT
+                    "time" -> android.provider.AlarmClock.ALARM_SEARCH_MODE_TIME
+                    "label" -> android.provider.AlarmClock.ALARM_SEARCH_MODE_LABEL
+                    else -> null
+                },
+                label = spec.message,
+                hour = spec.hour,
+                minute = spec.minute,
+            )
+            is IntentSpec.AlarmSnooze -> ai.pieto.app.phone.core.SystemAction.SnoozeAlarm(
+                snoozeMinutes = spec.snoozeMinutes,
+            )
+            IntentSpec.AlarmsShow -> ai.pieto.app.phone.core.SystemAction.ShowAlarms
             is IntentSpec.Timer -> ai.pieto.app.phone.core.SystemAction.SetTimer(
                 seconds = spec.seconds,
                 label = spec.message,
             )
+            is IntentSpec.TimerDismiss -> ai.pieto.app.phone.core.SystemAction.DismissTimer(
+                label = spec.message,
+            )
+            IntentSpec.TimersShow -> ai.pieto.app.phone.core.SystemAction.ShowTimers
             is IntentSpec.Calendar -> ai.pieto.app.phone.core.SystemAction.AddCalendarEvent(
                 title = spec.title,
                 beginMs = spec.beginMs,
@@ -373,8 +410,13 @@ class PietoMikaPhoneEngine(
                 }
                 val detail = when (spec) {
                     is IntentSpec.Alarm -> "已在后台虚拟屏静默设置闹钟 ${"%02d:%02d".format(spec.hour, spec.minute)}"
+                    is IntentSpec.AlarmDismiss -> "已发送关闭闹钟指令"
+                    is IntentSpec.AlarmSnooze -> "已发送闹钟贪睡指令"
+                    IntentSpec.AlarmsShow -> "已在后台虚拟屏打开闹钟列表"
                     is IntentSpec.Timer -> "已在后台虚拟屏静默设置倒计时 ${spec.seconds} 秒"
-                    is IntentSpec.Calendar -> "已在后台虚拟屏打开日程编辑：${spec.title}"
+                    is IntentSpec.TimerDismiss -> "已发送取消倒计时指令"
+                    IntentSpec.TimersShow -> "已在后台虚拟屏打开计时器列表"
+                    is IntentSpec.Calendar -> "已在后台虚拟屏打开日程编辑：${spec.title}（如需静默写入，请在系统设置授予 Pieto 日历写入权限）"
                     else -> "已在后台虚拟屏执行系统动作"
                 }
                 return ToolOutput(detail, isError = false)
@@ -387,7 +429,10 @@ class PietoMikaPhoneEngine(
                 if (ok) {
                     val detail = when (spec) {
                         is IntentSpec.Alarm -> "已在后台虚拟屏静默设置闹钟 ${"%02d:%02d".format(spec.hour, spec.minute)}"
+                        is IntentSpec.AlarmDismiss -> "已在后台虚拟屏发送关闭闹钟指令"
+                        is IntentSpec.AlarmSnooze -> "已在后台虚拟屏发送闹钟贪睡指令"
                         is IntentSpec.Timer -> "已在后台虚拟屏静默设置倒计时 ${spec.seconds} 秒"
+                        is IntentSpec.TimerDismiss -> "已在后台虚拟屏发送取消倒计时指令"
                         else -> "已在后台虚拟屏执行系统动作"
                     }
                     return ToolOutput(detail, isError = false)

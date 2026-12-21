@@ -94,7 +94,12 @@ internal object SystemHandlers {
 /** The fixed `intent` kinds (no arbitrary Intents: they could carry any component or extra). */
 sealed interface IntentSpec {
     data class Alarm(val hour: Int, val minute: Int, val message: String?, val days: List<Int>) : IntentSpec
+    data class AlarmDismiss(val searchMode: String?, val message: String?, val hour: Int?, val minute: Int?) : IntentSpec
+    data class AlarmSnooze(val snoozeMinutes: Int?) : IntentSpec
+    data object AlarmsShow : IntentSpec
     data class Timer(val seconds: Int, val message: String?) : IntentSpec
+    data class TimerDismiss(val message: String?) : IntentSpec
+    data object TimersShow : IntentSpec
     data class Calendar(
         val title: String,
         val beginMs: Long,
@@ -105,6 +110,8 @@ sealed interface IntentSpec {
     ) : IntentSpec
     data class Dial(val number: String) : IntentSpec
     data class SmsDraft(val number: String?, val text: String) : IntentSpec
+    data class EmailDraft(val to: List<String>, val cc: List<String>, val subject: String?, val body: String?) : IntentSpec
+    data class ContactInsert(val name: String?, val phone: String?, val email: String?, val company: String?, val notes: String?) : IntentSpec
     data class Share(val text: String, val app: String?) : IntentSpec
     data class Navigate(val destination: String?, val lat: Double?, val lng: Double?, val mode: String, val map: String?) : IntentSpec
     data class Settings(val page: String, val app: String?) : IntentSpec
@@ -126,6 +133,27 @@ sealed interface IntentSpec {
                     if (days.any { it !in 1..7 }) return Either.Left("days 用 1–7 表示周一到周日")
                     Either.Right(Alarm(hour, minute, a.str("message"), days.distinct().sorted()))
                 }
+                "alarm_dismiss" -> {
+                    val searchMode = a.str("search_mode")?.lowercase()
+                    // l10n:keep agent tool validation
+                    if (searchMode != null && searchMode !in PhoneToolCatalog.ALARM_SEARCH_MODES) {
+                        return Either.Left("alarm_dismiss 的 search_mode 只能是 ${PhoneToolCatalog.ALARM_SEARCH_MODES.joinToString(" / ")}")
+                    }
+                    val hour = a.int("hour")
+                    val minute = a.int("minute")
+                    // l10n:keep agent tool validation
+                    if (hour != null && hour !in 0..23) return Either.Left("alarm_dismiss 的 hour 须在 0–23")
+                    // l10n:keep agent tool validation
+                    if (minute != null && minute !in 0..59) return Either.Left("alarm_dismiss 的 minute 须在 0–59")
+                    Either.Right(AlarmDismiss(searchMode, a.str("message"), hour, minute))
+                }
+                "alarm_snooze" -> {
+                    val mins = a.int("snooze_minutes")
+                    // l10n:keep agent tool validation
+                    if (mins != null && mins !in 1..60) return Either.Left("alarm_snooze 的 snooze_minutes 须在 1–60")
+                    Either.Right(AlarmSnooze(mins))
+                }
+                "alarms_show" -> Either.Right(AlarmsShow)
                 "timer" -> {
                     // l10n:keep agent tool validation
                     val s = a.int("seconds") ?: return Either.Left("timer 需要 seconds（1–86400）")
@@ -133,6 +161,8 @@ sealed interface IntentSpec {
                     if (s !in 1..86400) return Either.Left("timer 的 seconds 要在 1–86400 之间")
                     Either.Right(Timer(s, a.str("message")))
                 }
+                "timer_dismiss" -> Either.Right(TimerDismiss(a.str("message")))
+                "timers_show" -> Either.Right(TimersShow)
                 "calendar" -> {
                     // l10n:keep agent tool validation
                     val title = a.str("title") ?: return Either.Left("calendar 需要 title 和 begin")
@@ -161,6 +191,31 @@ sealed interface IntentSpec {
                     // l10n:keep agent tool validation
                     val num = n?.let { phoneNumber(it) ?: return Either.Left("号码只能含数字、+、-、空格和括号") }
                     Either.Right(SmsDraft(num, text))
+                }
+                "email_draft" -> {
+                    val toList = splitEmails(a.str("to"))
+                    val ccList = splitEmails(a.str("cc"))
+                    val subject = a.str("subject")
+                    val body = a.str("text")
+                    // l10n:keep agent tool validation
+                    if (toList.isEmpty() && subject == null && body == null) {
+                        return Either.Left("email_draft 至少需要 to、subject 或 text 之一")
+                    }
+                    Either.Right(EmailDraft(toList, ccList, subject, body))
+                }
+                "contact_insert" -> {
+                    val name = a.str("name")
+                    val rawNum = a.str("number")
+                    // l10n:keep agent tool validation
+                    val num = rawNum?.let { phoneNumber(it) ?: return Either.Left("号码只能含数字、+、-、空格和括号") }
+                    val email = a.str("email")
+                    val company = a.str("company")
+                    val notes = a.str("notes")
+                    // l10n:keep agent tool validation
+                    if (name == null && num == null && email == null) {
+                        return Either.Left("contact_insert 至少需要 name、number 或 email 之一")
+                    }
+                    Either.Right(ContactInsert(name, num, email, company, notes))
                 }
                 "share" -> {
                     // l10n:keep agent tool validation
@@ -229,6 +284,12 @@ sealed interface IntentSpec {
             val n = raw.trim()
             return if (NUMBER.matches(n)) n.replace(" ", "") else null
         }
+
+        private fun splitEmails(raw: String?): List<String> =
+            raw?.split(',', ';', '，', '；')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList()
     }
 }
 

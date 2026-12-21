@@ -24,7 +24,17 @@ data class AppLinkConfig(
     val smsEnabled: Boolean = false,
     val ambientListeningEnabled: Boolean = false,
     val allowedPackages: Set<String> = emptySet(),
+    val wakeWordEnabled: Boolean = false,
+    val wakeWordPhrase: String = "",
+    val wakeWordRequireVoiceprint: Boolean = true,
 ) {
+    /** 语音唤醒是否已实际激活（总开关开启且唤醒词非空）。 */
+    val isWakeWordActive: Boolean
+        get() = wakeWordEnabled && wakeWordPhrase.trim().length >= 2
+
+    /** 划掉前台任务时是否必须保活后台引擎与监听服务（防误杀）。 */
+    val shouldKeepAliveInBackground: Boolean
+        get() = smsEnabled || ambientListeningEnabled || isWakeWordActive || allowedPackages.isNotEmpty()
     /** 已启用的事件监听目标总数（系统短信 + 听你所听 + 第三方应用通知）。 */
     val activeListenCount: Int
         get() = (if (smsEnabled) 1 else 0) +
@@ -168,6 +178,9 @@ object PietoAppLinkStore {
     private const val KEY_SMS_ENABLED = "sms_enabled"
     private const val KEY_AMBIENT_ENABLED = "ambient_listening_enabled"
     private const val KEY_ALLOWED_PKGS = "allowed_packages"
+    private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
+    private const val KEY_WAKE_WORD_PHRASE = "wake_word_phrase"
+    private const val KEY_WAKE_WORD_REQUIRE_VOICEPRINT = "wake_word_require_voiceprint"
 
     private fun prefs(context: Context): SharedPreferences =
         (context.applicationContext ?: context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -186,19 +199,50 @@ object PietoAppLinkStore {
             smsEnabled = p.getBoolean(KEY_SMS_ENABLED, false),
             ambientListeningEnabled = p.getBoolean(KEY_AMBIENT_ENABLED, false),
             allowedPackages = allowed,
+            wakeWordEnabled = p.getBoolean(KEY_WAKE_WORD_ENABLED, false),
+            wakeWordPhrase = p.getString(KEY_WAKE_WORD_PHRASE, "").orEmpty().trim(),
+            wakeWordRequireVoiceprint = p.getBoolean(KEY_WAKE_WORD_REQUIRE_VOICEPRINT, true),
         )
     }
 
     fun saveConfig(context: Context, config: AppLinkConfig) {
-        val normalized = config.copy(enabled = config.allowedPackages.isNotEmpty())
+        val normalized = config.copy(
+            enabled = config.allowedPackages.isNotEmpty(),
+            wakeWordPhrase = config.wakeWordPhrase.trim().take(16),
+        )
         prefs(context).edit()
             .putBoolean(KEY_ENABLED, normalized.enabled)
             .putBoolean(KEY_SMS_ENABLED, normalized.smsEnabled)
             .putBoolean(KEY_AMBIENT_ENABLED, normalized.ambientListeningEnabled)
             .putStringSet(KEY_ALLOWED_PKGS, HashSet(normalized.allowedPackages))
+            .putBoolean(KEY_WAKE_WORD_ENABLED, normalized.wakeWordEnabled)
+            .putString(KEY_WAKE_WORD_PHRASE, normalized.wakeWordPhrase)
+            .putBoolean(KEY_WAKE_WORD_REQUIRE_VOICEPRINT, normalized.wakeWordRequireVoiceprint)
             .apply()
 
         PietoNoticeListenerService.syncBinding(context, normalized.shouldBindNoticeListener)
+    }
+
+    /** 检查是否已授予「显示在其他应用上层」悬浮窗权限（用于桌面/跨应用弹出语音唤醒条）。 */
+    fun hasOverlayPermission(context: Context): Boolean {
+        val app = context.applicationContext ?: context
+        return Settings.canDrawOverlays(app)
+    }
+
+    fun openOverlayPermissionSettings(context: Context): Boolean {
+        val app = context.applicationContext ?: context
+        val intents = listOf(
+            Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                android.net.Uri.parse("package:${app.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        for (intent in intents) {
+            if (runCatching { context.startActivity(intent) }.isSuccess) return true
+        }
+        return false
     }
 
     /** 检查是否已授予系统短信读取/接收权限。 */

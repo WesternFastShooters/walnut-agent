@@ -18,6 +18,7 @@ import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.CancellationSignal
+import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
@@ -233,6 +234,88 @@ class PhoneNativeCapabilities(
             err("contacts_permission_denied", "系统拒绝读取通讯录，请确认已授予「通讯录」权限。")
         } catch (e: Throwable) {
             err("contacts_failed", "查询通讯录失败：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    /** 通话记录 / 未接来电（只读查询，严禁拨号、修改或删除）。 */
+    @Suppress("MissingPermission")
+    fun callLogList(query: String, missedOnly: Boolean, limit: Int, sinceHours: Int): PhoneActionResult {
+        if (!hasPerm(Manifest.permission.READ_CALL_LOG)) {
+            return err(
+                "call_log_permission_denied",
+                "还没有通话记录读取权限。请到 系统设置 → 应用 → Pieto → 权限 中开启「通话记录」后再试。",
+            )
+        }
+        val maxItems = limit.coerceIn(1, 50)
+        val hours = sinceHours.coerceIn(1, 720)
+        val cutoffMs = System.currentTimeMillis() - hours * 3600_000L
+        val q = query.trim().lowercase(Locale.ROOT)
+        val projection = arrayOf(
+            CallLog.Calls.CACHED_NAME,
+            CallLog.Calls.NUMBER,
+            CallLog.Calls.TYPE,
+            CallLog.Calls.DATE,
+            CallLog.Calls.DURATION,
+        )
+        val selection = if (missedOnly) {
+            "${CallLog.Calls.DATE} >= ? AND ${CallLog.Calls.TYPE} = ?"
+        } else {
+            "${CallLog.Calls.DATE} >= ?"
+        }
+        val selectionArgs = if (missedOnly) {
+            arrayOf(cutoffMs.toString(), CallLog.Calls.MISSED_TYPE.toString())
+        } else {
+            arrayOf(cutoffMs.toString())
+        }
+        return try {
+            val cursor = app.contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                "${CallLog.Calls.DATE} DESC",
+            ) ?: return err("call_log_unavailable", "系统通话记录服务当前不可用。")
+
+            val lines = ArrayList<String>(maxItems)
+            cursor.use { c ->
+                while (lines.size < maxItems && c.moveToNext()) {
+                    val cachedName = c.getString(0).orEmpty().trim()
+                    val number = c.getString(1).orEmpty().trim()
+                    val type = c.getInt(2)
+                    val dateMs = c.getLong(3)
+                    val durationSec = c.getLong(4).coerceAtLeast(0L)
+                    if (cachedName.isEmpty() && number.isEmpty()) continue
+                    if (q.isNotEmpty() && !cachedName.lowercase(Locale.ROOT).contains(q) && !number.lowercase(Locale.ROOT).contains(q)) {
+                        continue
+                    }
+                    val typeLabel = when (type) {
+                        CallLog.Calls.INCOMING_TYPE -> "来电"
+                        CallLog.Calls.OUTGOING_TYPE -> "去电"
+                        CallLog.Calls.MISSED_TYPE -> "未接"
+                        CallLog.Calls.REJECTED_TYPE -> "拒接"
+                        CallLog.Calls.BLOCKED_TYPE -> "已拦截"
+                        else -> "通话"
+                    }
+                    val who = when {
+                        cachedName.isNotEmpty() && number.isNotEmpty() -> "$cachedName（$number）"
+                        cachedName.isNotEmpty() -> cachedName
+                        else -> number
+                    }
+                    val dur = if (durationSec > 0L) " · ${durationSec}秒" else ""
+                    lines += "- [${formatTime(dateMs)}] [$typeLabel] ${redactor.redact(who)}$dur"
+                }
+            }
+            val title = if (missedOnly) "近 ${hours} 小时未接来电" else "近 ${hours} 小时通话记录"
+            val text = if (lines.isEmpty()) {
+                "$title（只读）：（无匹配记录）"
+            } else {
+                "$title（共 ${lines.size} 条，只读）：\n${lines.joinToString("\n")}"
+            }
+            PhoneActionResult(ok = true, text = text)
+        } catch (_: SecurityException) {
+            err("call_log_permission_denied", "系统拒绝读取通话记录，请确认已授予「通话记录」权限。")
+        } catch (e: Throwable) {
+            err("call_log_failed", "读取通话记录失败：${e.message ?: e.javaClass.simpleName}")
         }
     }
 

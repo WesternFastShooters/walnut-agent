@@ -128,7 +128,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         val cfg = PietoAppLinkStore.loadConfig(applicationContext)
-        if (cfg.ambientListeningEnabled) {
+        if (cfg.ambientListeningEnabled || cfg.isWakeWordActive) {
             PietoAmbientAudioService.syncWithConfig(applicationContext, cfg)
         }
     }

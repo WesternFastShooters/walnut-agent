@@ -8,7 +8,7 @@ import ai.pieto.app.ambient.AmbientReplayHook
 import ai.pieto.app.ambient.AmbientRuntimeState
 import ai.pieto.app.ambient.KnownSpeakerProfile
 import ai.pieto.app.ambient.MicAudioCapture
-import ai.pieto.app.ambient.SherpaSenseVoiceTranscriber
+import ai.pieto.app.ambient.SherpaZipformerTranscriber
 import ai.pieto.app.ambient.SherpaSileroVadSegmenter
 import ai.pieto.app.ambient.SherpaSpeakerExtractor
 import ai.pieto.app.ambient.SpeakerDecision
@@ -18,6 +18,8 @@ import ai.pieto.app.ambient.StreamingAudioGate
 import ai.pieto.app.ambient.UtteranceSegment
 import ai.pieto.app.ambient.VadSegmenter
 import ai.pieto.app.ambient.VoiceprintStore
+import ai.pieto.app.ambient.PietoWakeOverlayController
+import ai.pieto.app.ambient.WakeWordMatcher
 import ai.pieto.app.runtime.PietoRuntimeController
 import android.app.Notification
 import android.app.NotificationManager
@@ -153,7 +155,7 @@ class PietoAmbientAudioService : Service() {
         }
 
         internal fun shouldRun(config: AppLinkConfig, hasAudioPermission: Boolean): Boolean =
-            config.ambientListeningEnabled && hasAudioPermission
+            (config.ambientListeningEnabled || config.isWakeWordActive) && hasAudioPermission
 
         fun syncWithConfig(context: Context, config: AppLinkConfig) {
             if (shouldRun(config, PietoAppLinkStore.hasAudioPermission(context))) {
@@ -187,6 +189,7 @@ class PietoAmbientAudioService : Service() {
     private var streamSpeakerRouter: SpeakerRouter = SpeakerRouter(maxOtherClusters = 64)
     private var captureJob: Job? = null
     private var inferenceJob: Job? = null
+    private var partialDecodeJob: Job? = null
     private var streamUploadJob: Job? = null
     private var streamClassifyJob: Job? = null
     private var streamStatsJob: Job? = null
@@ -245,7 +248,11 @@ class PietoAmbientAudioService : Service() {
         PietoNotifications.ensureChannels(this)
         modelManager = AmbientModelManager(this)
         voiceprintStore = modelManager.voiceprintStore
-        transcriber = SherpaSenseVoiceTranscriber(modelManager = modelManager, numThreads = 2)
+        transcriber = SherpaZipformerTranscriber(
+            modelManager = modelManager,
+            hotwordsProvider = { PietoAppLinkStore.loadConfig(applicationContext).wakeWordPhrase },
+            numThreads = 2,
+        )
         speakerExtractor = SherpaSpeakerExtractor(modelManager = modelManager, numThreads = 2)
         speakerRouter = SpeakerRouter()
         streamSpeakerRouter = SpeakerRouter(maxOtherClusters = 64)
@@ -460,6 +467,9 @@ class PietoAmbientAudioService : Service() {
                 return@launch
             }
             vad.reset()
+            val liveBuf = FloatArray(16_000 * 12)
+            var liveLen = 0
+            var lastPartialAtMs = 0L
             try {
                 while (isActive && !userPaused && !micConflictBlocked) {
                     val frame = capture.readFrame()
@@ -476,11 +486,18 @@ class PietoAmbientAudioService : Service() {
                         continue
                     }
                     // 功耗与防空转护栏：低电量 / 夜间静默 / 媒体外放 / 持续噪声稀疏抽检（Spec 6.3）
-                    val pauseReason = powerGovernor.evaluatePauseReason(readPowerSignals())
+                    val wakeActive = PietoAppLinkStore.loadConfig(applicationContext).isWakeWordActive
+                    val rawPauseReason = powerGovernor.evaluatePauseReason(readPowerSignals())
+                    val pauseReason = if (wakeActive && rawPauseReason == AmbientRuntimeState.PausedQuietHours) {
+                        null
+                    } else {
+                        rawPauseReason
+                    }
                     if (pauseReason != null) {
                         resetInputLevel()
                         resetStreamGate(emitTail = false)
                         if (healthMonitor.state.value != pauseReason) {
+                            Log.i(TAG, "[wake] capture paused reason=$pauseReason wakeActive=$wakeActive")
                             healthMonitor.setState(pauseReason)
                             vad.reset()
                         }
@@ -491,10 +508,11 @@ class PietoAmbientAudioService : Service() {
                             AmbientRuntimeState.PausedQuietHours,
                         )
                     ) {
+                        Log.i(TAG, "[wake] capture resumed from ${healthMonitor.state.value}")
                         healthMonitor.setState(AmbientRuntimeState.Running)
                     }
                     updateInputLevel(frame)
-                    if (!powerGovernor.shouldProcessFrame(System.currentTimeMillis())) {
+                    if (!wakeActive && !powerGovernor.shouldProcessFrame(System.currentTimeMillis())) {
                         if (_currentMode.value == AmbientMode.Tactical) {
                             forwardStreamFrame(frame, capture.sampleRate, speakingNow = false)
                         } else {
@@ -504,11 +522,43 @@ class PietoAmbientAudioService : Service() {
                     }
 
                     val segments = vad.acceptFrame(frame, capture.sampleRate)
+                    val nowMs = System.currentTimeMillis()
+                    if (PietoWakeOverlayController.isListeningForFollowup(nowMs)) {
+                        if (vad.isSpeechActive()) {
+                            val room = liveBuf.size - liveLen
+                            val copyCount = minOf(frame.size, room)
+                            if (copyCount > 0) {
+                                System.arraycopy(frame, 0, liveBuf, liveLen, copyCount)
+                                liveLen += copyCount
+                            }
+                            if (liveLen >= capture.sampleRate / 3 &&
+                                nowMs - lastPartialAtMs >= 350L &&
+                                partialDecodeJob?.isActive != true
+                            ) {
+                                lastPartialAtMs = nowMs
+                                val snap = liveBuf.copyOf(liveLen)
+                                val sr = capture.sampleRate
+                                partialDecodeJob = serviceScope.launch(Dispatchers.Default) {
+                                    if (!transcriber.isAvailable()) return@launch
+                                    val partial = runCatching { transcriber.transcribe(snap, sr)?.text.orEmpty() }.getOrDefault("")
+                                    if (partial.isNotBlank() && !AmbientSpeechPolicy.isNoise(partial)) {
+                                        PietoWakeOverlayController.updatePartialTranscript(partial)
+                                    }
+                                }
+                            }
+                        } else if (segments.isNotEmpty() || liveLen > 0) {
+                            liveLen = 0
+                        }
+                    } else if (liveLen > 0) {
+                        liveLen = 0
+                    }
                     for (seg in segments) {
+                        liveLen = 0
                         modelManager.markSpeechActivity()
                         segmentChannel.trySend(seg)
                     }
-                    if (_currentMode.value == AmbientMode.Tactical) {
+                    // 显式语音唤醒浮层打开期间，主动监听的云端实时推流临时让位，浮层收起后原地无感恢复
+                    if (_currentMode.value == AmbientMode.Tactical && !PietoWakeOverlayController.isShowing()) {
                         forwardStreamFrame(frame, capture.sampleRate, vad.isSpeechActive())
                     } else {
                         resetStreamGate(emitTail = false)
@@ -801,6 +851,8 @@ class PietoAmbientAudioService : Service() {
             ) {
                 modelManager.ensureBundledModelsReady()
             }
+            // 在降级为后台线程前预热 Zipformer，避免首句加载 161MB 模型超过 5s 超时门槛
+            (transcriber as? SherpaZipformerTranscriber)?.warmup()
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             for (seg in segmentChannel) {
                 if (!isActive) break
@@ -826,10 +878,14 @@ class PietoAmbientAudioService : Service() {
                         Triple(asr, who, emb)
                     }
                     if (result == null) {
+                        Log.w(TAG, "[wake] inference timed out for seg dur=${seg.durationMs}ms")
                         healthMonitor.recordInferenceTimeout()
                         continue
                     }
                     val (asr, who, emb) = result
+                    if (asr == null || asr.text.isBlank()) {
+                        Log.d(TAG, "[wake] empty ASR for seg dur=${seg.durationMs}ms speaker=${who.speaker}")
+                    }
                     val useful = asr != null && asr.text.isNotBlank() && !AmbientSpeechPolicy.isNoise(asr.text)
                     powerGovernor.recordSegmentOutcome(seg.durationMs, useful, seg.endedAtMs)
                     if (who.speaker == "other" && emb != null && useful && seg.durationMs >= 1_500L) {
@@ -849,29 +905,71 @@ class PietoAmbientAudioService : Service() {
                         runCatching { audioStreamer.close() }
                     }
                     if (asr != null && asr.text.isNotBlank()) {
-                        if (currentMode == AmbientMode.Tactical && who.speaker == "user") {
-                            if (useful) {
-                                // 本人声音已随音频流上传；同时把本地转写文字交给社交前台当上下文
-                                PietoEventForwarder.pushSelfSpeech(
+                        val liveConfig = PietoAppLinkStore.loadConfig(applicationContext)
+                        var consumedByWakeOverlay = false
+                        if (liveConfig.isWakeWordActive) {
+                            val userSim = speakerRouter.scoreAgainstUser(emb)
+                            val wakeMatch = WakeWordMatcher.match(asr.text, liveConfig.wakeWordPhrase)
+                            // 唤醒与追问均只认主用户声纹：明确旁人（other/known）或相似度 < 0.32 一律拦截；
+                            // 本人短句（< 1.2s）因提取器可能拿不到有效向量，仅在 userSim == null 时放行。
+                            val speakerAllowed = when {
+                                !liveConfig.wakeWordRequireVoiceprint -> true
+                                !speakerRouter.hasUserVoiceprint() -> true
+                                who.speaker == "known" || who.speaker == "other" -> false
+                                who.speaker == "user" -> true
+                                userSim != null -> userSim >= 0.32f
+                                else -> seg.durationMs < 1_200L
+                            }
+                            val pietoInForeground = ai.pieto.app.phone.AppVisibility.visible
+                            Log.i(
+                                TAG,
+                                "[wake] seg dur=${seg.durationMs}ms text=\"${asr.text}\" phrase=\"${liveConfig.wakeWordPhrase}\" " +
+                                    "matched=${wakeMatch.matched} trailing=\"${wakeMatch.trailingCommand}\" " +
+                                    "speaker=${who.speaker} score=${who.speakerScore} userSim=$userSim allowed=$speakerAllowed " +
+                                    "pietoFg=$pietoInForeground overlayListening=${PietoWakeOverlayController.isListeningForFollowup()}",
+                            )
+                            if (wakeMatch.matched && speakerAllowed && !pietoInForeground) {
+                                PietoWakeOverlayController.showFromWakeWord(
+                                    context = applicationContext,
+                                    wakePhrase = liveConfig.wakeWordPhrase,
+                                    trailingCommand = wakeMatch.trailingCommand,
+                                )
+                                consumedByWakeOverlay = true
+                            } else if (PietoWakeOverlayController.isListeningForFollowup() && speakerAllowed) {
+                                // 浮层处于「我在听…」追问窗口内：仅本人声纹通过且非噪声时自动发给 AI，过滤旁人说话
+                                if (useful) {
+                                    Log.i(TAG, "[wake] followup auto-send text=\"${asr.text}\" userSim=$userSim")
+                                    PietoWakeOverlayController.onSpokenCommand(applicationContext, asr.text)
+                                    consumedByWakeOverlay = true
+                                }
+                            }
+                        }
+                        // 仅在「听你所听」实际开启时才把环境语音转发给引擎；纯语音唤醒模式下不外发非唤醒语段。
+                        if (!consumedByWakeOverlay && liveConfig.ambientListeningEnabled) {
+                            if (currentMode == AmbientMode.Tactical && who.speaker == "user") {
+                                if (useful) {
+                                    // 本人声音已随音频流上传；同时把本地转写文字交给社交前台当上下文
+                                    PietoEventForwarder.pushSelfSpeech(
+                                        text = asr.text,
+                                        startedMs = seg.endedAtMs - seg.durationMs,
+                                        endedMs = seg.endedAtMs,
+                                        durationMs = seg.durationMs,
+                                        confidence = asr.confidence,
+                                    )
+                                }
+                            } else {
+                                PietoEventForwarder.pushAmbientSpeech(
                                     text = asr.text,
-                                    startedMs = seg.endedAtMs - seg.durationMs,
-                                    endedMs = seg.endedAtMs,
+                                    timestampMs = seg.endedAtMs,
                                     durationMs = seg.durationMs,
                                     confidence = asr.confidence,
+                                    speaker = who.speaker,
+                                    speakerLabel = who.speakerLabel,
+                                    speakerNote = who.speakerNote,
+                                    speakerScore = who.speakerScore,
+                                    source = "phone_mic",
                                 )
                             }
-                        } else {
-                            PietoEventForwarder.pushAmbientSpeech(
-                                text = asr.text,
-                                timestampMs = seg.endedAtMs,
-                                durationMs = seg.durationMs,
-                                confidence = asr.confidence,
-                                speaker = who.speaker,
-                                speakerLabel = who.speakerLabel,
-                                speakerNote = who.speakerNote,
-                                speakerScore = who.speakerScore,
-                                source = "phone_mic",
-                            )
                         }
                     }
                 } catch (t: Throwable) {

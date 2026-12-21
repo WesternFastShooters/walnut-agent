@@ -52,6 +52,12 @@ class AmbientModelManager(context: Context) {
         const val FILE_SENSE_VOICE_ARCHIVE = "sense-voice.tar.bz2"
         const val FILE_SENSE_VOICE_MODEL = "model.int8.onnx"
         const val FILE_SENSE_VOICE_TOKENS = "tokens.txt"
+        const val DIR_ZIPFORMER = "zipformer-zh"
+        const val FILE_ZIPFORMER_ARCHIVE = "zipformer-zh.tar.bz2"
+        const val FILE_ZIPFORMER_ENCODER = "encoder.int8.onnx"
+        const val FILE_ZIPFORMER_DECODER = "decoder.onnx"
+        const val FILE_ZIPFORMER_JOINER = "joiner.int8.onnx"
+        const val FILE_ZIPFORMER_TOKENS = "tokens.txt"
         const val FILE_SPEAKER = "speaker.onnx"
         const val FILE_USER_VOICEPRINT = "user_voiceprint.bin"
 
@@ -59,6 +65,8 @@ class AmbientModelManager(context: Context) {
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
         const val URL_SENSE_VOICE_TAR_BZ2 =
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2"
+        const val URL_ZIPFORMER_TAR_BZ2 =
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2"
         const val URL_SPEAKER_3DSPEAKER =
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
     }
@@ -70,6 +78,10 @@ class AmbientModelManager(context: Context) {
     val vadModelFile: File get() = File(rootDir, FILE_VAD)
     val senseVoiceModelFile: File get() = File(File(rootDir, DIR_SENSE_VOICE), FILE_SENSE_VOICE_MODEL)
     val senseVoiceTokensFile: File get() = File(File(rootDir, DIR_SENSE_VOICE), FILE_SENSE_VOICE_TOKENS)
+    val zipformerEncoderFile: File get() = File(File(rootDir, DIR_ZIPFORMER), FILE_ZIPFORMER_ENCODER)
+    val zipformerDecoderFile: File get() = File(File(rootDir, DIR_ZIPFORMER), FILE_ZIPFORMER_DECODER)
+    val zipformerJoinerFile: File get() = File(File(rootDir, DIR_ZIPFORMER), FILE_ZIPFORMER_JOINER)
+    val zipformerTokensFile: File get() = File(File(rootDir, DIR_ZIPFORMER), FILE_ZIPFORMER_TOKENS)
     val speakerModelFile: File get() = File(rootDir, FILE_SPEAKER)
     val userVoiceprintFile: File get() = voiceprintStore.userVoiceprintFile
 
@@ -88,10 +100,14 @@ class AmbientModelManager(context: Context) {
     private val downloading: AtomicBoolean get() = sharedDownloading
     private val unpackMutex: Mutex get() = sharedUnpackMutex
 
-    fun isAsrModelReady(): Boolean {
-        return senseVoiceModelFile.isFile && senseVoiceModelFile.length() > 1024 &&
-            senseVoiceTokensFile.isFile && senseVoiceTokensFile.length() > 16
+    fun isZipformerModelReady(): Boolean {
+        return zipformerEncoderFile.isFile && zipformerEncoderFile.length() > 1024 &&
+            zipformerDecoderFile.isFile && zipformerDecoderFile.length() > 1024 &&
+            zipformerJoinerFile.isFile && zipformerJoinerFile.length() > 1024 &&
+            zipformerTokensFile.isFile && zipformerTokensFile.length() > 16
     }
+
+    fun isAsrModelReady(): Boolean = isZipformerModelReady()
 
     fun isVadModelReady(): Boolean = vadModelFile.isFile && vadModelFile.length() > 1024
 
@@ -102,7 +118,7 @@ class AmbientModelManager(context: Context) {
     fun hasBundledModels(): Boolean {
         return runCatching {
             val entries = appContext.assets.list(ASSETS_DIR)?.toSet().orEmpty()
-            FILE_VAD in entries && FILE_SPEAKER in entries && FILE_SENSE_VOICE_ARCHIVE in entries
+            FILE_VAD in entries && FILE_SPEAKER in entries && FILE_ZIPFORMER_ARCHIVE in entries
         }.getOrDefault(false)
     }
 
@@ -127,10 +143,12 @@ class AmbientModelManager(context: Context) {
                     copyAssetToFile(FILE_SPEAKER, speakerModelFile)
                 }
                 if (!isAsrModelReady()) {
-                    _downloadState.value = ModelDownloadState.Downloading(45, "正在释放离线语音模型…")
-                    appContext.assets.open("$ASSETS_DIR/$FILE_SENSE_VOICE_ARCHIVE").use { assetStream ->
-                        extractSenseVoiceArchiveStream(assetStream)
+                    _downloadState.value = ModelDownloadState.Downloading(45, "正在释放离线中文语音模型…")
+                    appContext.assets.open("$ASSETS_DIR/$FILE_ZIPFORMER_ARCHIVE").use { assetStream ->
+                        extractZipformerArchiveStream(assetStream)
                     }
+                    // 清理旧版 SenseVoice 目录释放空间
+                    runCatching { File(rootDir, DIR_SENSE_VOICE).deleteRecursively() }
                 }
                 val ready = isVadModelReady() && isSpeakerModelReady() && isAsrModelReady()
                 _downloadState.value = if (ready) ModelDownloadState.Ready else ModelDownloadState.Error("内置语音模型解压不完整")
@@ -206,12 +224,12 @@ class AmbientModelManager(context: Context) {
                 }
             }
             if (!isAsrModelReady()) {
-                val archive = File(rootDir, "sense-voice.tar.bz2.part")
-                downloadSingleFile(URL_SENSE_VOICE_TAR_BZ2, archive) { pct ->
-                    _downloadState.value = ModelDownloadState.Downloading(20 + (pct * 70 / 100), "SenseVoice 语音模型")
+                val archive = File(rootDir, "zipformer-zh.tar.bz2.part")
+                downloadSingleFile(URL_ZIPFORMER_TAR_BZ2, archive) { pct ->
+                    _downloadState.value = ModelDownloadState.Downloading(20 + (pct * 70 / 100), "中文语音模型")
                 }
-                _downloadState.value = ModelDownloadState.Downloading(92, "正在解压语音模型…")
-                extractSenseVoiceArchive(archive)
+                _downloadState.value = ModelDownloadState.Downloading(92, "正在解压中文语音模型…")
+                FileInputStream(archive).use { fin -> extractZipformerArchiveStream(fin) }
                 runCatching { archive.delete() }
             }
             val ready = isAsrModelReady()
@@ -223,6 +241,54 @@ class AmbientModelManager(context: Context) {
             false
         } finally {
             downloading.set(false)
+        }
+    }
+
+    private fun extractZipformerArchiveStream(rawStream: InputStream) {
+        val targetDir = File(rootDir, DIR_ZIPFORMER).apply { mkdirs() }
+        val wanted = setOf(
+            FILE_ZIPFORMER_ENCODER,
+            FILE_ZIPFORMER_DECODER,
+            FILE_ZIPFORMER_JOINER,
+            FILE_ZIPFORMER_TOKENS,
+        )
+        val extractedTemps = ArrayList<Pair<File, File>>(4)
+        try {
+            BufferedInputStream(rawStream).use { fin ->
+                BZip2CompressorInputStream(fin).use { bzin ->
+                    TarArchiveInputStream(bzin).use { tar ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val entry = tar.nextEntry ?: break
+                            if (entry.isDirectory) continue
+                            val baseName = File(entry.name).name
+                            if (baseName in wanted) {
+                                val outFile = File(targetDir, baseName)
+                                val tmpFile = File(targetDir, "$baseName.tmp")
+                                FileOutputStream(tmpFile).use { fout ->
+                                    while (true) {
+                                        val n = tar.read(buf)
+                                        if (n <= 0) break
+                                        fout.write(buf, 0, n)
+                                    }
+                                }
+                                extractedTemps.add(tmpFile to outFile)
+                            }
+                        }
+                    }
+                }
+            }
+            for ((tmpFile, outFile) in extractedTemps) {
+                if (outFile.exists()) outFile.delete()
+                if (!tmpFile.renameTo(outFile)) {
+                    throw IllegalStateException("Failed to finalize ${outFile.name}")
+                }
+            }
+        } catch (t: Throwable) {
+            for ((tmpFile, _) in extractedTemps) {
+                runCatching { tmpFile.delete() }
+            }
+            throw t
         }
     }
 

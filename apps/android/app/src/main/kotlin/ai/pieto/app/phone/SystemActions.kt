@@ -21,6 +21,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.CalendarContract
+import android.provider.ContactsContract
 import android.provider.Settings
 import ai.pieto.app.MainActivity
 import ai.pieto.app.R
@@ -197,6 +198,25 @@ class SystemActions(private val app: Context) : SystemApi {
                 if (spec.days.isNotEmpty()) intent.putExtra(AlarmClock.EXTRA_DAYS, ArrayList(spec.days.map { it % 7 + 1 }))
                 prepare(intent, AppStrings.get(app, R.string.phone_notice_alarm))
             }
+            is IntentSpec.AlarmDismiss -> {
+                val intent = Intent(AlarmClock.ACTION_DISMISS_ALARM)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                alarmSearchModeExtra(spec.searchMode)?.let { intent.putExtra(AlarmClock.EXTRA_ALARM_SEARCH_MODE, it) }
+                spec.message?.let { intent.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
+                spec.hour?.let { intent.putExtra(AlarmClock.EXTRA_HOUR, it) }
+                spec.minute?.let { intent.putExtra(AlarmClock.EXTRA_MINUTES, it) }
+                prepare(intent, AppStrings.get(app, R.string.phone_notice_alarm_dismiss))
+            }
+            is IntentSpec.AlarmSnooze -> {
+                val intent = Intent(AlarmClock.ACTION_SNOOZE_ALARM)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                spec.snoozeMinutes?.let { intent.putExtra(AlarmClock.EXTRA_ALARM_SNOOZE_DURATION, it) }
+                prepare(intent, AppStrings.get(app, R.string.phone_notice_alarm_snooze))
+            }
+            is IntentSpec.AlarmsShow -> prepare(
+                Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                AppStrings.get(app, R.string.phone_notice_alarms_show),
+            )
             is IntentSpec.Timer -> {
                 val intent = Intent(AlarmClock.ACTION_SET_TIMER)
                     .putExtra(AlarmClock.EXTRA_LENGTH, spec.seconds)
@@ -205,6 +225,16 @@ class SystemActions(private val app: Context) : SystemApi {
                 spec.message?.let { intent.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
                 prepare(intent, AppStrings.get(app, R.string.phone_notice_timer))
             }
+            is IntentSpec.TimerDismiss -> {
+                val intent = Intent(AlarmClock.ACTION_DISMISS_TIMER)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                spec.message?.let { intent.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
+                prepare(intent, AppStrings.get(app, R.string.phone_notice_timer_dismiss))
+            }
+            is IntentSpec.TimersShow -> prepare(
+                Intent(AlarmClock.ACTION_SHOW_TIMERS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                AppStrings.get(app, R.string.phone_notice_timers_show),
+            )
             is IntentSpec.Calendar -> {
                 val intent = Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI)
                     .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, spec.beginMs)
@@ -220,6 +250,24 @@ class SystemActions(private val app: Context) : SystemApi {
             is IntentSpec.SmsDraft -> prepare(Intent(Intent.ACTION_SENDTO,
                 Uri.parse("smsto:" + (spec.number?.let { Uri.encode(it) } ?: ""))).putExtra("sms_body", spec.text),
                 AppStrings.get(app, R.string.phone_notice_sms))
+            is IntentSpec.EmailDraft -> {
+                val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
+                if (spec.to.isNotEmpty()) intent.putExtra(Intent.EXTRA_EMAIL, spec.to.toTypedArray())
+                if (spec.cc.isNotEmpty()) intent.putExtra(Intent.EXTRA_CC, spec.cc.toTypedArray())
+                spec.subject?.let { intent.putExtra(Intent.EXTRA_SUBJECT, it) }
+                spec.body?.let { intent.putExtra(Intent.EXTRA_TEXT, it) }
+                prepare(intent, AppStrings.get(app, R.string.phone_notice_email))
+            }
+            is IntentSpec.ContactInsert -> {
+                val intent = Intent(ContactsContract.Intents.Insert.ACTION)
+                    .setType(ContactsContract.Contacts.CONTENT_TYPE)
+                spec.name?.let { intent.putExtra(ContactsContract.Intents.Insert.NAME, it) }
+                spec.phone?.let { intent.putExtra(ContactsContract.Intents.Insert.PHONE, it) }
+                spec.email?.let { intent.putExtra(ContactsContract.Intents.Insert.EMAIL, it) }
+                spec.company?.let { intent.putExtra(ContactsContract.Intents.Insert.COMPANY, it) }
+                spec.notes?.let { intent.putExtra(ContactsContract.Intents.Insert.NOTES, it) }
+                prepare(intent, AppStrings.get(app, R.string.phone_notice_contact))
+            }
             is IntentSpec.Share -> {
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, spec.text)
                 if (selectedApp != null) {
@@ -231,6 +279,14 @@ class SystemActions(private val app: Context) : SystemApi {
             is IntentSpec.Settings -> settings(spec, selectedApp)
         }
     } catch (_: Exception) { prepareFailed() }
+
+    private fun alarmSearchModeExtra(mode: String?): String? = when (mode?.lowercase()) {
+        "all" -> AlarmClock.ALARM_SEARCH_MODE_ALL
+        "next" -> AlarmClock.ALARM_SEARCH_MODE_NEXT
+        "time" -> AlarmClock.ALARM_SEARCH_MODE_TIME
+        "label" -> AlarmClock.ALARM_SEARCH_MODE_LABEL
+        else -> null
+    }
 
     /** Fallback is preparation only, before any safety decision or platform start. */
     private fun navigate(spec: IntentSpec.Navigate): Either<String, SystemLaunch> {

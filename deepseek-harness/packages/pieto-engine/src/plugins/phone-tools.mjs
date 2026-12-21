@@ -18,6 +18,7 @@ export const WORKER_PHONE_TOOLS = [
   'phone_calendar_list',
   'phone_sms_list',
   'phone_contacts_search',
+  'phone_call_log',
   'phone_location',
   'phone_system_state',
   'phone_recorder',
@@ -108,6 +109,8 @@ function summarizeAction(tool, args = {}) {
       return args.query ? `查询短信：${args.query}` : '查看最近短信（只读）'
     case 'phone_contacts_search':
       return args.query ? `查询通讯录：${args.query}` : '查询通讯录（只读）'
+    case 'phone_call_log':
+      return args.missed_only ? '查看未接来电（只读）' : (args.query ? `查询通话记录：${args.query}` : '查看近期通话记录（只读）')
     case 'phone_location':
       return '查询当前位置（按需只读）'
     case 'phone_system_state':
@@ -825,21 +828,31 @@ export function registerWorkerPhoneTools(
 
   registerOnce(defineTool({
     name: 'phone_intent',
-    description: '用系统意图把事务交给处理应用（不接管屏幕、立即返回）：设闹钟(alarm)、倒计时(timer)、新建日程(calendar)、拨号盘(dial)、短信草稿(sms_draft)、分享(share)、导航(navigate)或打开系统设置页(settings)。',
+    description: '用系统意图把事务交给处理应用（不接管屏幕、立即返回）：设闹钟(alarm)、关闹钟(alarm_dismiss)、闹钟贪睡(alarm_snooze)、看闹钟列表(alarms_show)、设倒计时(timer)、取消倒计时(timer_dismiss)、看计时器列表(timers_show)、新建日程(calendar，有写权限时静默落盘)、拨号盘(dial)、短信草稿(sms_draft)、邮件草稿(email_draft)、新建联系人(contact_insert)、分享(share)、导航(navigate)或打开系统设置页(settings)。',
     parameters: {
       kind: {
         type: 'string',
-        enum: ['alarm', 'timer', 'calendar', 'dial', 'sms_draft', 'share', 'navigate', 'settings'],
-        description: 'Intent 类型：alarm / timer / calendar / dial / sms_draft / share / navigate / settings',
+        enum: [
+          'alarm', 'alarm_dismiss', 'alarm_snooze', 'alarms_show',
+          'timer', 'timer_dismiss', 'timers_show',
+          'calendar', 'dial', 'sms_draft', 'email_draft', 'contact_insert', 'share', 'navigate', 'settings',
+        ],
+        description: 'Intent 类型：alarm / alarm_dismiss / alarm_snooze / alarms_show / timer / timer_dismiss / timers_show / calendar / dial / sms_draft / email_draft / contact_insert / share / navigate / settings',
         required: true,
       },
-      hour: { type: 'integer', description: '闹钟小时（0~23）' },
-      minute: { type: 'integer', description: '闹钟分钟（0~59）' },
+      hour: { type: 'integer', description: '闹钟小时（0~23，alarm / alarm_dismiss）' },
+      minute: { type: 'integer', description: '闹钟分钟（0~59，alarm / alarm_dismiss）' },
       days: {
         type: 'array',
         items: { type: 'integer' },
         description: '重复的星期（1=周一 … 7=周日；省略只响一次）',
       },
+      search_mode: {
+        type: 'string',
+        enum: ['all', 'next', 'time', 'label'],
+        description: '关闭闹钟匹配模式（alarm_dismiss）：all / next / time / label',
+      },
+      snooze_minutes: { type: 'integer', description: '贪睡分钟数（1~60，alarm_snooze）' },
       seconds: { type: 'integer', description: '倒计时秒数（1~86400，timer）' },
       message: { type: 'string', description: '闹钟 / 计时器标签' },
       title: { type: 'string', description: '日程标题（或兼容闹钟/分享标题）' },
@@ -848,9 +861,17 @@ export function registerWorkerPhoneTools(
       all_day: { type: 'boolean', description: '是否全天日程（calendar）' },
       location: { type: 'string', description: '日程地点（calendar）' },
       description: { type: 'string', description: '日程备注（calendar）' },
-      number: { type: 'string', description: '电话号码（dial / sms_draft）' },
+      number: { type: 'string', description: '电话号码（dial / sms_draft / contact_insert）' },
       phone: { type: 'string', description: '电话号码别名（兼容 number）' },
-      text: { type: 'string', description: '文字内容（sms_draft / share）' },
+      text: { type: 'string', description: '文字内容（sms_draft / email_draft / share）' },
+      body: { type: 'string', description: '邮件正文别名（兼容 email_draft 的 text）' },
+      to: { type: 'string', description: '邮件收件人邮箱，多个用逗号分隔（email_draft）' },
+      cc: { type: 'string', description: '邮件抄送邮箱，多个用逗号分隔（email_draft）' },
+      subject: { type: 'string', description: '邮件主题（email_draft）' },
+      name: { type: 'string', description: '联系人姓名（contact_insert）' },
+      email: { type: 'string', description: '联系人邮箱（contact_insert）' },
+      company: { type: 'string', description: '联系人公司（contact_insert）' },
+      notes: { type: 'string', description: '联系人备注（contact_insert）' },
       app: { type: 'string', description: '分享目标应用，或 settings:app_notifications 指定应用' },
       destination: { type: 'string', description: '导航目的地名称或地址（navigate）' },
       lat: { type: 'number', description: '导航纬度 GCJ-02（navigate）' },
@@ -1021,6 +1042,46 @@ export function registerWorkerPhoneTools(
         return { ok: normalized.ok, text: normalized.text }
       } catch (err) {
         return { ok: false, text: `查询通讯录失败：${err?.message ?? String(err)}` }
+      }
+    },
+  }))
+
+  registerOnce(defineTool({
+    name: 'phone_call_log',
+    description: '只读查询手机近期通话记录或未接来电（严禁主动拨号、修改或删除通话记录）。',
+    parameters: {
+      query: { type: 'string', description: '可选：按联系人姓名或电话号码筛选' },
+      missed_only: { type: 'boolean', description: '是否仅看未接来电，默认 false' },
+      limit: { type: 'integer', description: '最多返回条数（1~50），默认 20' },
+      since_hours: { type: 'integer', description: '回溯小时数（1~720），默认 72' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', required: true },
+          text: { type: 'string', required: true },
+        },
+      },
+      render: (_args, value) => textResult(value.text),
+    },
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      if (!bridge?.isConfigured()) {
+        return { ok: false, text: UNCONFIGURED_MSG }
+      }
+      try {
+        const raw = await bridge.callTool({
+          taskId: task?.id,
+          tool: 'phone_call_log',
+          args,
+          signal: exec?.signal,
+        })
+        const normalized = normalizeToolResponse(raw)
+        return { ok: normalized.ok, text: normalized.text }
+      } catch (err) {
+        return { ok: false, text: `读取通话记录失败：${err?.message ?? String(err)}` }
       }
     },
   }))

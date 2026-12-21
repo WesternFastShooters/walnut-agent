@@ -420,8 +420,8 @@ test('Physical tool isolation: Frontdesk has ZERO phone tools, Worker gets all 2
       }
     }
 
-    // Worker: 完整拥有全部 24 把手机工具 + 保留用户自定义 decorateWorker 工具
-    assert.equal(WORKER_PHONE_TOOLS.length, 24)
+    // Worker: 完整拥有全部 25 把手机工具 + 保留用户自定义 decorateWorker 工具
+    assert.equal(WORKER_PHONE_TOOLS.length, 25)
     for (const phoneTool of WORKER_PHONE_TOOLS) {
       assert.ok(observed.worker.includes(phoneTool), `Worker should have ${phoneTool}`)
     }
@@ -1096,10 +1096,11 @@ test('Batch 2 tools: phone_android_shell, phone_task (subagent delegation + fall
     ['phone_calendar_list', 'phone_contacts_search', 'phone_location', 'phone_system_state'],
     'FRONTDESK_PHONE_TOOLS must expose only the 4 read-only sensor tools',
   )
-  assert.equal(WORKER_PHONE_TOOLS.length, 24, 'WORKER_PHONE_TOOLS must contain all 24 phone tools')
+  assert.equal(WORKER_PHONE_TOOLS.length, 25, 'WORKER_PHONE_TOOLS must contain all 25 phone tools')
   for (const phoneTool of [
     'phone_intent',
     'phone_sms_list',
+    'phone_call_log',
     'phone_recorder',
     'phone_android_shell',
     'phone_task',

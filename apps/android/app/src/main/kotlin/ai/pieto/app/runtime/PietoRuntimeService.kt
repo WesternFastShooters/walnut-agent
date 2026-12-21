@@ -340,15 +340,18 @@ class PietoRuntimeService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         val cfg = PietoAppLinkStore.loadConfig(applicationContext)
-        val keepAliveForBackground = cfg.smsEnabled || cfg.ambientListeningEnabled || cfg.allowedPackages.isNotEmpty()
-        if (!keepAliveForBackground) {
-            Log.i(TAG, "App swiped away with no background listeners enabled; stopping DSH runtime cleanly.")
+        // 只要开启了语音唤醒、事件监听（短信/听你所听/应用通知）或本地引擎仍在服务，绝不因划掉前台而误杀后台！
+        if (!cfg.shouldKeepAliveInBackground) {
+            Log.i(TAG, "App swiped away with no background listeners or wake word enabled; stopping DSH runtime cleanly.")
             running.set(false)
             stopNodeProcessAsync(1500L) {
                 stopSelf()
             }
         } else {
-            Log.i(TAG, "App swiped away; keeping DSH runtime alive for active background listeners.")
+            Log.i(
+                TAG,
+                "App swiped away; keeping DSH runtime alive (wakeWord=${cfg.isWakeWordActive}, ambient=${cfg.ambientListeningEnabled}, sms=${cfg.smsEnabled}).",
+            )
         }
     }
 

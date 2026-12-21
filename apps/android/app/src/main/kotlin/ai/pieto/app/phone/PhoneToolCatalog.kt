@@ -39,7 +39,12 @@ object PhoneToolCatalog {
         )
     }
 
-    val INTENT_KINDS = listOf("alarm", "timer", "calendar", "dial", "sms_draft", "share", "navigate", "settings")
+    val INTENT_KINDS = listOf(
+        "alarm", "alarm_dismiss", "alarm_snooze", "alarms_show",
+        "timer", "timer_dismiss", "timers_show",
+        "calendar", "dial", "sms_draft", "email_draft", "contact_insert", "share", "navigate", "settings",
+    )
+    val ALARM_SEARCH_MODES = listOf("all", "next", "time", "label")
     val SETTINGS_PAGES = listOf(
         "home", "wifi", "bluetooth", "mobile_network", "airplane", "display", "sound", "battery",
         "location", "date", "language", "storage", "nfc", "app_notifications",
@@ -101,9 +106,13 @@ object PhoneToolCatalog {
             // l10n:keep agent tool catalog
             "用系统意图把事务交给处理应用，能办就别点界面；后续界面和确认由该应用决定，启动回话不证明事务完成。字段按 kind：" +
                 // l10n:keep agent tool catalog
-                "alarm(hour,minute,days?,message?)、timer(seconds,message?)、calendar(title,begin,end?,all_day?,location?,description?)、" +
+                "alarm(hour,minute,days?,message?)、alarm_dismiss(search_mode?,hour?,minute?,message?)、alarm_snooze(snooze_minutes?)、alarms_show()、" +
                 // l10n:keep agent tool catalog
-                "dial(number)、sms_draft(number?,text)、share(text,app?)、navigate(destination|lat+lng,mode?,map?)、settings(page,app?)。",
+                "timer(seconds,message?)、timer_dismiss(message?)、timers_show()、calendar(title,begin,end?,all_day?,location?,description?)、" +
+                // l10n:keep agent tool catalog
+                "dial(number)、sms_draft(number?,text)、email_draft(to?,cc?,subject?,text?)、contact_insert(name?,number?,email?,company?,notes?)、" +
+                // l10n:keep agent tool catalog
+                "share(text,app?)、navigate(destination|lat+lng,mode?,map?)、settings(page,app?)。",
             linkedMapOf(
                 // l10n:keep agent tool catalog
                 "kind" to enum(INTENT_KINDS, "事务类型"),
@@ -117,6 +126,10 @@ object PhoneToolCatalog {
                     // l10n:keep agent tool catalog
                     "description" to "重复的星期，1=周一 … 7=周日；省略只响一次",
                 ),
+                // l10n:keep agent tool catalog
+                "search_mode" to enum(ALARM_SEARCH_MODES, "alarm_dismiss 匹配模式：all / next / time / label"),
+                // l10n:keep agent tool catalog
+                "snooze_minutes" to int("alarm_snooze 贪睡分钟数 1–60"),
                 // l10n:keep agent tool catalog
                 "seconds" to int("秒 1–86400"),
                 // l10n:keep agent tool catalog
@@ -137,6 +150,20 @@ object PhoneToolCatalog {
                 "number" to str("电话号码"),
                 // l10n:keep agent tool catalog
                 "text" to str("文字内容"),
+                // l10n:keep agent tool catalog
+                "to" to str("email_draft 收件人邮箱，多个用逗号分隔"),
+                // l10n:keep agent tool catalog
+                "cc" to str("email_draft 抄送邮箱，多个用逗号分隔"),
+                // l10n:keep agent tool catalog
+                "subject" to str("email_draft 邮件主题"),
+                // l10n:keep agent tool catalog
+                "name" to str("contact_insert 联系人姓名"),
+                // l10n:keep agent tool catalog
+                "email" to str("contact_insert 联系人邮箱"),
+                // l10n:keep agent tool catalog
+                "company" to str("contact_insert 联系人公司"),
+                // l10n:keep agent tool catalog
+                "notes" to str("contact_insert 联系人备注"),
                 // l10n:keep agent tool catalog
                 "app" to str("分享目标应用（省略弹分享面板）；settings:app_notifications 用哪个应用"),
                 // l10n:keep agent tool catalog

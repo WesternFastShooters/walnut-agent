@@ -9,10 +9,10 @@ description: 手机应用控制路由与安全红线指南：规定安卓原生�
 
 1. **原生应用优先走系统原生工具，严禁用 Phone Use 绕路点屏幕**
    - 凡属本机系统原生数据或能力，必须直接调用对应的原生 `phone_*` 或沙箱工具，禁止用 `phone_open` / `phone_tap` 打开系统 App 点屏幕：
-     - **日历**：查询用 `phone_calendar_list`；新建日程用 `phone_intent(kind="calendar")`；删除或修改重要已有日程前必须先向用户确认。
-     - **时钟（闹钟 / 倒计时）**：设闹钟一律直接用 `phone_intent(kind="alarm")` 静默新建，设倒计时一律用 `phone_intent(kind="timer")` 静默新建，**严禁打开时钟 App 点屏或划时间滚轮**；用户说“设 X 点闹钟”一律视为新增闹钟而非修改旧闹钟；只有用户明确要求“把 A 改成 B”时，也只许先用 `phone_intent` 静默新建 B、再去时钟列表拨关 A 的开关（严禁点进编辑页划滚轮）；绝不擅自关闭用户已有起床闹钟。
-     - **短信（只读）**：查询用 `phone_sms_list`；严禁发短信或修改/删除短信。
-     - **通讯录（只读）**：查询号码与联系人映射用 `phone_contacts_search`；严禁修改通讯录。
+     - **日历**：查询用 `phone_calendar_list`；新建日程用 `phone_intent(kind="calendar")`（已授予写入权限时自动静默写入，无需点屏）；删除或修改重要已有日程前必须先向用户确认。
+     - **时钟（闹钟 / 倒计时）**：设闹钟用 `phone_intent(kind="alarm")`、设倒计时用 `phone_intent(kind="timer")`、关闭闹钟用 `phone_intent(kind="alarm_dismiss")`、贪睡用 `phone_intent(kind="alarm_snooze")`、取消倒计时用 `phone_intent(kind="timer_dismiss")`、查看列表用 `alarms_show` / `timers_show`，**严禁打开时钟 App 点屏或划时间滚轮**；绝不擅自关闭用户已有起床闹钟。
+     - **短信与通话记录（只读）**：查短信或近期通话/未接来电用 `phone_sms_list` / `phone_call_log`；严禁发短信、主动拨号或修改/删除记录；起草邮件用 `phone_intent(kind="email_draft")`（仅填草稿，由用户发送）。
+     - **通讯录**：查询号码与联系人映射用 `phone_contacts_search`；用户明确要求新建联系人时用 `phone_intent(kind="contact_insert")` 预填保存页由用户确认，严禁静默修改或删除通讯录。
      - **相册（只读）**：列出照片用 `phone_photos_recent`，识图/查看用 `phone_photo_view`；严禁删除或修改相片。
      - **录音机（可读 + 受控拉起）**：列最近录音与受控打开录制用 `phone_recorder`；仅在用户明确要求时开启/停止录制，严禁后台静默偷录，严禁删除录音。
      - **定位（只读）**：按需查一次当前位置用 `phone_location`；不改写系统定位开关，不做后台轨迹监听。

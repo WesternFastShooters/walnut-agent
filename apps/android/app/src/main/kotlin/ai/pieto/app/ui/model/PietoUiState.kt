@@ -460,6 +460,7 @@ enum class Subpage {
     UsageBalance,
     EventListening,
     AmbientListening,
+    VoiceWakeWord,
     QwenModel,
     DoubaoModel,
     VoiceprintManagement,

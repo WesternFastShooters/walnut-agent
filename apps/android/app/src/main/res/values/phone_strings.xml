@@ -4,10 +4,17 @@
     <string name="phone_notice_open_url">打开链接</string>
     <string name="phone_notice_open_url_in">打开链接（用「%1$s」）</string>
     <string name="phone_notice_alarm">设置闹钟</string>
+    <string name="phone_notice_alarm_dismiss">关闭闹钟</string>
+    <string name="phone_notice_alarm_snooze">闹钟贪睡</string>
+    <string name="phone_notice_alarms_show">查看闹钟列表</string>
     <string name="phone_notice_timer">设置计时器</string>
+    <string name="phone_notice_timer_dismiss">取消计时器</string>
+    <string name="phone_notice_timers_show">查看计时器列表</string>
     <string name="phone_notice_calendar">新建日程</string>
     <string name="phone_notice_dial">打开拨号盘</string>
     <string name="phone_notice_sms">发短信</string>
+    <string name="phone_notice_email">写邮件草稿</string>
+    <string name="phone_notice_contact">新建联系人</string>
     <string name="phone_notice_share_to">分享到「%1$s」</string>
     <string name="phone_notice_share">分享</string>
     <string name="phone_notice_navigate">导航</string>

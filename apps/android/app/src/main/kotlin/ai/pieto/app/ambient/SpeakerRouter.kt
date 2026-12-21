@@ -130,6 +130,13 @@ class SpeakerRouter(
 
     fun hasUserVoiceprint(): Boolean = synchronized(lock) { userVoiceprint != null }
 
+    /** 直接计算任意音频片段与主用户声纹的余弦相似度（不做 1.2s 最小长度拒判，专供短唤醒词校验）。 */
+    fun scoreAgainstUser(embedding: FloatArray?): Float? {
+        if (embedding == null || embedding.isEmpty()) return null
+        val user = synchronized(lock) { userVoiceprint } ?: return null
+        return cosineSimilarity(l2Normalize(embedding), user)
+    }
+
     fun hasKnownVoiceprints(): Boolean = synchronized(lock) { knownProfiles.isNotEmpty() }
 
     fun resetOtherClusters() {
