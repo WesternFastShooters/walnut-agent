@@ -1,11 +1,15 @@
 package ai.walnut.app.ui.components
 
+import ai.walnut.app.R
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -18,68 +22,21 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** Signature Dual-Arc OLED Brand Icon for Walnut Agent (核桃 Agent) */
+/** Brand Icon for Walnut AI (核桃 AI) */
 @Composable
 fun WalnutLogoIcon(
     size: Dp = 40.dp,
     cornerRadius: Dp = 11.dp,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(
+    Image(
+        painter = painterResource(id = R.drawable.ic_walnut_logo),
+        contentDescription = "核桃 AI",
+        contentScale = ContentScale.Crop,
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(cornerRadius)),
-    ) {
-        val w = this.size.width
-        val h = this.size.height
-        val s = w / 120f
-
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFF171A21), Color(0xFF0A0A0D), Color(0xFF040406)),
-                center = Offset(w * 0.28f, h * 0.22f),
-                radius = w * 0.85f,
-            ),
-        )
-
-        // Outer arc centered at (60, 60), radius 31
-        val outerR = 31f * s
-        drawArc(
-            brush = Brush.linearGradient(
-                colors = listOf(Color.White, Color(0xFFB9C1CE), Color(0xFF535B68)),
-                start = Offset(0f, 0f),
-                end = Offset(w, h),
-            ),
-            startAngle = 52f,
-            sweepAngle = 256f,
-            useCenter = false,
-            topLeft = Offset(60f * s - outerR, 60f * s - outerR),
-            size = Size(outerR * 2, outerR * 2),
-            style = Stroke(width = 6.4f * s, cap = StrokeCap.Round),
-        )
-
-        // Inner arc centered at (60, 60), radius 19
-        val innerR = 19f * s
-        drawArc(
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFFDCEAFF), Color(0xFF8FB1DC), Color(0xFF4F6E96)),
-                start = Offset(w, 0f),
-                end = Offset(0f, h),
-            ),
-            startAngle = -115f,
-            sweepAngle = 230f,
-            useCenter = false,
-            topLeft = Offset(60f * s - innerR, 60f * s - innerR),
-            size = Size(innerR * 2, innerR * 2),
-            style = Stroke(width = 6.4f * s, cap = StrokeCap.Round),
-        )
-
-        drawCircle(
-            color = Color(0xFFE6F0FF),
-            radius = 3.4f * s,
-            center = Offset(59f * s, 60f * s),
-        )
-    }
+    )
 }
 
 enum class IconKind {
