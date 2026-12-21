@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">核桃</string>
-    <string name="phone_a11y_service_description">允许 核桃在后台安全读取屏幕与执行受控操作，涉及支付、删除等敏感动作需经你确认。</string>
+    <string name="app_name">核桃 AI</string>
+    <string name="phone_a11y_service_description">允许核桃 AI 在后台安全读取屏幕与执行受控操作，涉及支付、删除等敏感动作需经你确认。</string>
 </resources>

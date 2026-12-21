@@ -790,7 +790,7 @@ interface WalnutStrings {
             forLanguage(AppLanguage.resolved(context))
 
         val ZH_HANS: WalnutStrings = object : WalnutStrings {
-            override val appName = "核桃"
+            override val appName = "核桃 AI"
             override val tabChat = "聊天"
             override val tabTodo = "待办"
             override val tabSummary = "摘要"
@@ -893,7 +893,7 @@ interface WalnutStrings {
             override val crossAppSystemAuthLabel = "权限状态"
             override val crossAppSystemReady = "已开启"
             override val crossAppNeedAuthTitle = "还差一步：去系统里打开开关"
-            override val crossAppNeedAuthBody = "点下面按钮进入手机设置，找到「核桃」把开关打开，切回来就生效。"
+            override val crossAppNeedAuthBody = "点下面按钮进入手机设置，找到「核桃 AI」把开关打开，切回来就生效。"
             override val crossAppNeedAuthBtn = "去开启"
             override val crossAppSafetyTitle = "安全底线（不可关闭）"
             override val crossAppSafetyRule1 = "· 支付宝、银行与密码界面永不触碰。"
@@ -1119,7 +1119,7 @@ interface WalnutStrings {
             override val chatReceiptStoppedSubjectFallback = "上一条消息"
             override val toastStopReplyFailed = "停止回复失败，请稍后再试"
             override val chatInteractiveView = "交互视图"
-            override val chatEmptyRootTitle = "你好，我是核桃"
+            override val chatEmptyRootTitle = "你好，我是核桃 AI"
             override val chatEmptyRootSubtitle = "直接发消息就行。复杂的事交给我后台去跑，聊出的结论会自动沉淀到摘要。"
             override val chatEmptySubChannelSubtitle: (String) -> String = { "「$it」里还没有消息，这里的对话不会刷进主对话。" }
             override val chatEmptyConfigureKeyBtn = "配置 DeepSeek API Key"
@@ -1305,7 +1305,7 @@ interface WalnutStrings {
                 "发送失败（$reason），内容已退回输入框"
             }
             override val runtimeServiceNotifText = "核桃正在后台运行"
-            override val runtimeServiceChannelName = "核桃后台服务"
+            override val runtimeServiceChannelName = "核桃 AI 后台服务"
             override val runtimeServiceChannelDesc = "保持手机本地后台服务与任务执行持续运行"
             override val backupCannotReadFile = "无法读取所选文件"
             override val backupCannotWriteFile = "无法写入目标文件"
@@ -1509,7 +1509,7 @@ interface WalnutStrings {
         }
 
         val ZH_HANT: WalnutStrings = object : WalnutStrings {
-            override val appName = "核桃"
+            override val appName = "核桃 AI"
             override val tabChat = "聊天"
             override val tabTodo = "待辦"
             override val tabSummary = "摘要"
@@ -1612,7 +1612,7 @@ interface WalnutStrings {
             override val crossAppSystemAuthLabel = "權限狀態"
             override val crossAppSystemReady = "已開啟"
             override val crossAppNeedAuthTitle = "還差一步：到系統裡打開開關"
-            override val crossAppNeedAuthBody = "點下方按鈕進入手機設定，找到「核桃」把開關打開，切回來即生效。"
+            override val crossAppNeedAuthBody = "點下方按鈕進入手機設定，找到「核桃 AI」把開關打開，切回來即生效。"
             override val crossAppNeedAuthBtn = "去開啟"
             override val crossAppSafetyTitle = "安全底線（不可關閉）"
             override val crossAppSafetyRule1 = "· 支付寶、銀行與密碼介面永不觸碰。"
@@ -1838,7 +1838,7 @@ interface WalnutStrings {
             override val chatReceiptStoppedSubjectFallback = "上一則訊息"
             override val toastStopReplyFailed = "停止回覆失敗，請稍後再試"
             override val chatInteractiveView = "互動檢視"
-            override val chatEmptyRootTitle = "你好，我是核桃"
+            override val chatEmptyRootTitle = "你好，我是核桃 AI"
             override val chatEmptyRootSubtitle = "直接傳訊息就行。複雜的事交給我背景去跑，聊出的結論會自動沉澱到摘要。"
             override val chatEmptySubChannelSubtitle: (String) -> String = { "「$it」裡還沒有訊息，這裡的對話不會刷進主對話。" }
             override val chatEmptyConfigureKeyBtn = "設定 DeepSeek API Key"
@@ -2024,7 +2024,7 @@ interface WalnutStrings {
                 "傳送失敗（$reason），內容已退回輸入框"
             }
             override val runtimeServiceNotifText = "核桃正在背景執行"
-            override val runtimeServiceChannelName = "核桃背景服務"
+            override val runtimeServiceChannelName = "核桃 AI 背景服務"
             override val runtimeServiceChannelDesc = "維持手機本機背景服務與任務執行持續運作"
             override val backupCannotReadFile = "無法讀取所選檔案"
             override val backupCannotWriteFile = "無法寫入目標檔案"
@@ -2228,7 +2228,7 @@ interface WalnutStrings {
         }
 
         val EN: WalnutStrings = object : WalnutStrings {
-            override val appName = "Walnut"
+            override val appName = "Walnut AI"
             override val tabChat = "Chat"
             override val tabTodo = "Todo"
             override val tabSummary = "Summary"
@@ -2331,7 +2331,7 @@ interface WalnutStrings {
             override val crossAppSystemAuthLabel = "Permission Status"
             override val crossAppSystemReady = "Enabled"
             override val crossAppNeedAuthTitle = "One more step: enable in System Settings"
-            override val crossAppNeedAuthBody = "Tap below to open Settings, find Walnut and turn it on, then return here."
+            override val crossAppNeedAuthBody = "Tap below to open Settings, find Walnut AI and turn it on, then return here."
             override val crossAppNeedAuthBtn = "Enable"
             override val crossAppSafetyTitle = "Safety Baseline (Always On)"
             override val crossAppSafetyRule1 = "· Alipay, banking, and password screens are never touched."
@@ -2557,7 +2557,7 @@ interface WalnutStrings {
             override val chatReceiptStoppedSubjectFallback = "Previous message"
             override val toastStopReplyFailed = "Couldn't stop the reply. Please try again."
             override val chatInteractiveView = "Interactive View"
-            override val chatEmptyRootTitle = "Hi, I'm Walnut"
+            override val chatEmptyRootTitle = "Hi, I'm Walnut AI"
             override val chatEmptyRootSubtitle = "Just send a message. I'll run heavy tasks in the background and distill key takeaways into summaries."
             override val chatEmptySubChannelSubtitle: (String) -> String = { "No messages in \"$it\" yet. Chats here stay separate from Everything." }
             override val chatEmptyConfigureKeyBtn = "Configure DeepSeek API Key"
@@ -2743,7 +2743,7 @@ interface WalnutStrings {
                 "Send failed ($reason); draft restored to input"
             }
             override val runtimeServiceNotifText = "Walnut is running"
-            override val runtimeServiceChannelName = "Walnut Background Service"
+            override val runtimeServiceChannelName = "Walnut AI Background Service"
             override val runtimeServiceChannelDesc = "Keeps background services and tasks running"
             override val backupCannotReadFile = "Unable to read selected file"
             override val backupCannotWriteFile = "Unable to write target file"

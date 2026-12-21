@@ -20,10 +20,10 @@
     <string name="phone_notice_navigate">导航</string>
     <string name="phone_notice_settings">打开设置</string>
     <string name="phone_share_chooser">分享到</string>
-    <string name="phone_reminder_channel">核桃提醒</string>
+    <string name="phone_reminder_channel">核桃 AI 提醒</string>
 
-    <string name="phone_availability_disconnected">核桃的无障碍服务尚未连接。请到 系统设置 → 无障碍 中开启「核桃」。</string>
-    <string name="phone_availability_screen_off">屏幕已关闭。请点亮并解锁后再让 核桃操作手机。</string>
+    <string name="phone_availability_disconnected">核桃 AI 的无障碍服务尚未连接。请到 系统设置 → 无障碍 中开启「核桃 AI」。</string>
+    <string name="phone_availability_screen_off">屏幕已关闭。请点亮并解锁后再让核桃 AI 操作手机。</string>
     <string name="phone_availability_locked">手机已锁屏，请解锁后再继续。</string>
 
     <string name="phone_system_start_attempted">已尝试%1$s。请查看实际界面；系统调用返回不代表事务已完成。</string>
