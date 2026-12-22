@@ -497,7 +497,10 @@ def package_runtime_zip(cert_pem: Path) -> None:
         hasher = hashlib.sha256()
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             for root, dirs, files in os.walk(deploy_dir, followlinks=True):
-                dirs[:] = [d for d in sorted(dirs) if d != ".walnut-agent"]
+                dirs[:] = [
+                    d for d in sorted(dirs)
+                    if d not in (".walnut-agent", ".bin", ".pnpm", "test", "tests", "__tests__")
+                ]
                 for fname in sorted(files):
                     if fname in (".modules.yaml", ".pnpm-debug.log", ".DS_Store") or fname.endswith((".db", ".db-wal", ".db-shm")):
                         continue
