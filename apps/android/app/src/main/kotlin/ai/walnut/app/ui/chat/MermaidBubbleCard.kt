@@ -92,7 +92,7 @@ private fun buildPeleMermaidHtml(
       --pele-bg: #111318;
       --pele-fg: #EEF2F8;
       --pele-muted: #98A2B3;
-      --pele-line: #8FB1DC;
+      --pele-line: #E8916A;
       --pele-surface: #1B202A;
       --pele-surface-alt: #232937;
       --pele-border: #3B465A;
@@ -109,7 +109,7 @@ private fun buildPeleMermaidHtml(
       --pele-series-8: #2DD4BF;
       --mermaid-bg: #111318;
       --mermaid-fg: #EEF2F8;
-      --mermaid-line: #8FB1DC;
+      --mermaid-line: #E8916A;
       --mermaid-surface: #1B202A;
       --mermaid-border: #3B465A;
       --mermaid-accent: $accentHex;

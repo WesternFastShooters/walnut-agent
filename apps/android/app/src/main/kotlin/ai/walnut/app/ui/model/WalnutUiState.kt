@@ -967,7 +967,7 @@ class WalnutUiState(
             syncLocalizedState(prev, value)
         }
     var selectedThemeMode by mutableStateOf(ThemeMode.Dark)
-    var selectedAccent by mutableStateOf(AccentOption.SlateBlue)
+    var selectedAccent by mutableStateOf(AccentOption.Apricot)
     var scheduledQuietHours by mutableStateOf(ScheduledQuietHours.DEFAULT)
     private var appContext: Context? = null
 

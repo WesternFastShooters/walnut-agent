@@ -908,17 +908,17 @@ fun SummaryEditorOverlay(
         }
     }
 
-    val editorBg = if (c.isDark) Color(0xFF0B0C0E) else c.background
-    val editorDivider = if (c.isDark) Color(0xFF1A1C21) else c.hairline
-    val backTint = if (c.isDark) Color(0xFFC8CDD7) else c.textSecondary
-    val pinBg = if (c.isDark) Color(0xFF17191E) else c.surfaceCard
-    val pinBorder = if (c.isDark) Color(0xFF242730) else c.hairlineStrong
-    val quoteBg = if (c.isDark) Color(0xFF1F2733) else c.accent.primary.copy(alpha = 0.12f)
-    val quoteBorder = if (c.isDark) Color(0xFF2F3E52) else c.accent.primary.copy(alpha = 0.35f)
-    val quoteTint = if (c.isDark) Color(0xFFA8C8EC) else c.accent.primary
-    val metaChipBg = if (c.isDark) Color(0xFF181B21) else c.surfaceElevated
-    val metaChipText = if (c.isDark) Color(0xFF9EB0C7) else c.textSecondary
-    val toolbarBg = if (c.isDark) Color(0xFF101216) else c.surfaceCard
+    val editorBg = c.background
+    val editorDivider = c.hairline
+    val backTint = c.textSecondary
+    val pinBg = c.surfaceCard
+    val pinBorder = c.hairlineStrong
+    val quoteBg = c.accent.primary.copy(alpha = if (c.isDark) 0.14f else 0.10f)
+    val quoteBorder = c.accent.primary.copy(alpha = if (c.isDark) 0.32f else 0.28f)
+    val quoteTint = if (c.isDark) c.accent.light else c.accent.primary
+    val metaChipBg = c.surfaceElevated
+    val metaChipText = c.textSecondary
+    val toolbarBg = c.surfaceCard
 
     Column(
         modifier = Modifier

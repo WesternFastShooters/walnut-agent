@@ -340,7 +340,7 @@ fun MarkdownBubbleText(
     val strikeColor = if (c.isDark) Color(0xFF9096A4) else c.textMuted
     val linkColor = c.blueHighlight
     val inlineCodeBg = if (c.isDark) Color(0xFF151820) else c.surfaceElevated
-    val inlineCodeFg = if (c.isDark) Color(0xFF9CD1FF) else c.blueHighlight
+    val inlineCodeFg = if (c.isDark) c.accent.light else c.blueHighlight
     val dividerColor = if (c.isDark) Color(0xFF333742) else c.hairlineStrong
     val quoteBg = if (c.isDark) Color(0xFF1A1D24) else c.surfaceCard
     val quoteTextColor = if (c.isDark) Color(0xFFC8CDD8) else c.textSecondary
@@ -526,7 +526,7 @@ fun MarkdownSelectableTextView(
     val strikeColor = if (c.isDark) Color(0xFF9096A4) else c.textMuted
     val linkColor = c.blueHighlight
     val inlineCodeBg = if (c.isDark) Color(0xFF151820) else c.surfaceElevated
-    val inlineCodeFg = if (c.isDark) Color(0xFF9CD1FF) else c.blueHighlight
+    val inlineCodeFg = if (c.isDark) c.accent.light else c.blueHighlight
     val dividerColor = if (c.isDark) Color(0xFF333742) else c.hairlineStrong
     val quoteColor = if (c.isDark) Color(0xFFC8CDD8) else c.textSecondary
     val boldColor = if (c.isDark) Color.White else c.textPrimary

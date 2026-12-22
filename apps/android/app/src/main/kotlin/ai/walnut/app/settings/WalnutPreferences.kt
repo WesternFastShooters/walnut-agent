@@ -64,8 +64,8 @@ object WalnutPreferences {
     }
 
     fun getAccent(context: Context): AccentOption {
-        val saved = prefs(context).getString(KEY_ACCENT, AccentOption.SlateBlue.name)
-        return AccentOption.entries.firstOrNull { it.name == saved } ?: AccentOption.SlateBlue
+        val saved = prefs(context).getString(KEY_ACCENT, AccentOption.Apricot.name)
+        return AccentOption.entries.firstOrNull { it.name == saved } ?: AccentOption.Apricot
     }
 
     fun setAccent(context: Context, accent: AccentOption) {

@@ -188,10 +188,10 @@ interface WalnutStrings {
     val themeDark: String
     val themeLight: String
     val sectionAccent: String
+    val accentApricot: String
+    val accentTerracotta: String
+    val accentMillet: String
     val accentSlateBlue: String
-    val accentEmerald: String
-    val accentAmber: String
-    val accentRose: String
     val toastLangSet: (String) -> String
     val toastThemeSet: (String) -> String
     val toastAccentSet: (String) -> String
@@ -773,10 +773,10 @@ interface WalnutStrings {
     }
 
     fun accentLabel(opt: AccentOption): String = when (opt) {
+        AccentOption.Apricot -> accentApricot
+        AccentOption.Terracotta -> accentTerracotta
+        AccentOption.Millet -> accentMillet
         AccentOption.SlateBlue -> accentSlateBlue
-        AccentOption.Emerald -> accentEmerald
-        AccentOption.Amber -> accentAmber
-        AccentOption.Rose -> accentRose
     }
 
     companion object {
@@ -963,10 +963,10 @@ interface WalnutStrings {
             override val themeDark = "深色"
             override val themeLight = "浅色"
             override val sectionAccent = "强调色"
+            override val accentApricot = "杏橙"
+            override val accentTerracotta = "陶土"
+            override val accentMillet = "小米黄"
             override val accentSlateBlue = "灰蓝"
-            override val accentEmerald = "翡翠"
-            override val accentAmber = "琥珀"
-            override val accentRose = "玫瑰"
             override val toastLangSet: (String) -> String = { "语言已设为「$it」" }
             override val toastThemeSet: (String) -> String = { "主题外观：$it" }
             override val toastAccentSet: (String) -> String = { "强调色已切换为「$it」" }
@@ -1682,10 +1682,10 @@ interface WalnutStrings {
             override val themeDark = "深色"
             override val themeLight = "淺色"
             override val sectionAccent = "強調色"
+            override val accentApricot = "杏橙"
+            override val accentTerracotta = "陶土"
+            override val accentMillet = "小米黃"
             override val accentSlateBlue = "灰藍"
-            override val accentEmerald = "翡翠"
-            override val accentAmber = "琥珀"
-            override val accentRose = "玫瑰"
             override val toastLangSet: (String) -> String = { "語言已設為「$it」" }
             override val toastThemeSet: (String) -> String = { "主題外觀：$it" }
             override val toastAccentSet: (String) -> String = { "強調色已切換為「$it」" }
@@ -2401,10 +2401,10 @@ interface WalnutStrings {
             override val themeDark = "Dark"
             override val themeLight = "Light"
             override val sectionAccent = "Accent Color"
+            override val accentApricot = "Apricot"
+            override val accentTerracotta = "Terracotta"
+            override val accentMillet = "Millet"
             override val accentSlateBlue = "Slate"
-            override val accentEmerald = "Emerald"
-            override val accentAmber = "Amber"
-            override val accentRose = "Rose"
             override val toastLangSet: (String) -> String = { "Language set to $it" }
             override val toastThemeSet: (String) -> String = { "Theme mode: $it" }
             override val toastAccentSet: (String) -> String = { "Accent switched to $it" }

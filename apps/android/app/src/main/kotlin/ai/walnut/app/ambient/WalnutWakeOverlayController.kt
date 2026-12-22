@@ -290,14 +290,8 @@ object WalnutWakeOverlayController {
 
     private fun buildBottomPill(app: Context, wakePhrase: String): View {
         val accent = WalnutPreferences.getAccent(app)
-        val primaryArgb = accent.primary.toArgb()
         val lightArgb = accent.light.toArgb()
-        val strokeArgb = Color.argb(
-            185,
-            Color.red(lightArgb),
-            Color.green(lightArgb),
-            Color.blue(lightArgb),
-        )
+        val strokeArgb = Color.parseColor("#2EECEAE4")
 
         val wrapper = FrameLayout(app).apply {
             clipChildren = false
@@ -308,8 +302,8 @@ object WalnutWakeOverlayController {
         val pillBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(app, 28).toFloat()
-            setColor(Color.parseColor("#EB15171E"))
-            setStroke(dp(app, 2), strokeArgb)
+            setColor(Color.parseColor("#EB141413"))
+            setStroke(dp(app, 1), strokeArgb)
         }
 
         val row = LinearLayout(app).apply {
@@ -375,13 +369,13 @@ object WalnutWakeOverlayController {
 
         val sendBtn = TextView(app).apply {
             text = "发送"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#141413"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTypeface(null, Typeface.BOLD)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(app, 14).toFloat()
-                setColor(primaryArgb)
+                setColor(Color.parseColor("#FAF9F5"))
             }
             setPadding(dp(app, 12), dp(app, 6), dp(app, 12), dp(app, 6))
             layoutParams = LinearLayout.LayoutParams(
@@ -420,8 +414,8 @@ object WalnutWakeOverlayController {
         val cardBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(app, 22).toFloat()
-            setColor(Color.parseColor("#EB15171E"))
-            setStroke(dp(app, 1), Color.parseColor("#38FFFFFF"))
+            setColor(Color.parseColor("#EB141413"))
+            setStroke(dp(app, 1), Color.parseColor("#2EECEAE4"))
         }
 
         val col = LinearLayout(app).apply {

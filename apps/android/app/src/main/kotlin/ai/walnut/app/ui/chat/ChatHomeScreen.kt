@@ -1455,11 +1455,11 @@ fun ChatHomeScreen(
                                 .size(32.dp)
                                 .clip(CircleShape)
                                 .alpha(if (sendingHere) 0.5f else 1f)
-                                .background(c.accent.primary)
+                                .background(c.ctaBg)
                                 .clickable(enabled = !sendingHere) { triggerSend() },
                             contentAlignment = Alignment.Center,
                         ) {
-                            WalnutIcon(IconKind.SendUp, tint = Color.White, size = 16.dp, strokeWidth = 2.2.dp)
+                            WalnutIcon(IconKind.SendUp, tint = c.ctaFg, size = 16.dp, strokeWidth = 2.2.dp)
                         }
                     }
                 }
@@ -3269,7 +3269,7 @@ private fun MessageRow(
                     modifier = Modifier
                         .widthIn(max = 304.dp)
                         .clip(RoundedCornerShape(24.dp))
-                        .background(Brush.verticalGradient(listOf(c.accent.userTop, c.accent.userBottom)))
+                        .background(c.userBubble)
                         .then(if (selectionActive) Modifier else Modifier.bubbleLongPressAnchor(msg.id, onLongPress))
                         .padding(horizontal = 15.dp, vertical = 11.dp),
                 ) {
@@ -3299,7 +3299,7 @@ private fun MessageRow(
                         }
                         NativeSelectableText(
                             text = selectableText,
-                            textColor = Color.White,
+                            textColor = c.textBubble,
                             fontSizeSp = 15f,
                             extraLineSpacingSp = 8f,
                             onTapDismiss = { state.selectTextMsg = null },
@@ -3307,13 +3307,13 @@ private fun MessageRow(
                     } else if (msg.segments.isNotEmpty()) {
                         InlineSegmentsBubbleContent(
                             segments = msg.segments,
-                            textColor = Color.White,
+                            textColor = c.textBubble,
                             api = state.api,
                         )
                     } else {
                         Text(
                             text = msg.text,
-                            color = Color.White,
+                            color = c.textBubble,
                             fontSize = 15.sp,
                             lineHeight = 23.sp,
                         )
@@ -3908,20 +3908,14 @@ private fun ClickableQuoteStrip(
 ) {
     val c = LocalWalnutColors.current
     val stripBg = when {
-        isUserBubble -> Color.Black.copy(alpha = 0.22f)
-        c.isDark -> Color.Black.copy(alpha = 0.28f)
-        else -> Color.Black.copy(alpha = 0.06f)
+        c.isDark -> Color.Black.copy(alpha = 0.24f)
+        else -> Color.Black.copy(alpha = 0.05f)
     }
     val barColor = when {
-        isUserBubble -> Color.White.copy(alpha = 0.65f)
-        c.isDark -> Color.White.copy(alpha = 0.45f)
+        c.isDark -> c.accent.light.copy(alpha = 0.65f)
         else -> c.accent.primary.copy(alpha = 0.65f)
     }
-    val stripTextColor = when {
-        isUserBubble -> Color.White.copy(alpha = 0.78f)
-        c.isDark -> Color.White.copy(alpha = 0.68f)
-        else -> c.textSecondary
-    }
+    val stripTextColor = c.textSecondary
     Row(
         modifier = Modifier
             .padding(bottom = 6.dp)
