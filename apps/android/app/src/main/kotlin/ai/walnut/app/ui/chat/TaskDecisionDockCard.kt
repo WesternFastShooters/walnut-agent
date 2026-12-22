@@ -157,7 +157,7 @@ fun TaskDecisionDockCard(
         )
     }
 
-    val borderAccent = c.accent.primary.copy(alpha = if (c.isDark) 0.48f else 0.42f)
+    val borderAccent = c.hairlineStrong
 
     if (collapsed) {
         val collapsedLabel = if (tasks.size > 1) {
@@ -411,12 +411,12 @@ fun TaskDecisionDockCard(
 
         // Confirm & Send button
         val buttonBg by animateColorAsState(
-            targetValue = if (canSubmit) c.accent.primary else c.surfaceElevated,
+            targetValue = if (canSubmit) c.ctaBg else c.surfaceElevated,
             animationSpec = tween(160),
             label = "decision_submit_bg",
         )
         val buttonFg by animateColorAsState(
-            targetValue = if (canSubmit) Color.White else c.textMuted,
+            targetValue = if (canSubmit) c.ctaFg else c.textMuted,
             animationSpec = tween(160),
             label = "decision_submit_fg",
         )
@@ -450,17 +450,13 @@ private fun DecisionOptionRow(
 ) {
     val c = LocalWalnutColors.current
     val bgColor by animateColorAsState(
-        targetValue = if (selected) {
-            c.accent.primary.copy(alpha = if (c.isDark) 0.18f else 0.12f)
-        } else {
-            c.surfaceInner
-        },
+        targetValue = if (selected) c.surfaceElevated else c.surfaceInner,
         animationSpec = tween(150),
         label = "option_bg",
     )
     val borderColor by animateColorAsState(
         targetValue = if (selected) {
-            c.accent.primary.copy(alpha = 0.75f)
+            c.accent.primary.copy(alpha = 0.55f)
         } else {
             c.hairlineStrong
         },

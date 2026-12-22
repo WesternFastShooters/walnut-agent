@@ -660,8 +660,8 @@ fun ChatHomeScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .background(c.surfaceElevated)
-                                                .border(1.dp, c.amber.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                                .background(c.surfaceCard)
+                                                .border(1.dp, c.hairlineStrong, RoundedCornerShape(14.dp))
                                                 .clickable {
                                                     WalnutRuntimeController.start(context)
                                                     state.restartBackendSync()
@@ -675,7 +675,7 @@ fun ChatHomeScreen(
                                                 modifier = Modifier
                                                     .size(7.dp)
                                                     .clip(CircleShape)
-                                                    .background(c.amber),
+                                                    .background(if (!isRetrying && !state.runtimeErrorMessage.isNullOrBlank()) c.danger else c.amber),
                                             )
                                             Text(
                                                 text = if (isRetrying) {
@@ -683,14 +683,14 @@ fun ChatHomeScreen(
                                                 } else {
                                                     state.runtimeErrorMessage ?: s.engineOfflineBanner
                                                 },
-                                                color = if (!isRetrying && !state.runtimeErrorMessage.isNullOrBlank()) c.danger else c.amber,
+                                                color = c.textPrimary,
                                                 fontSize = 12.5.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f),
                                             )
-                                            WalnutIcon(IconKind.Refresh, tint = c.amber, size = 14.dp)
+                                            WalnutIcon(IconKind.Refresh, tint = c.textSecondary, size = 14.dp)
                                         }
                                     }
                                     EngineState.NeedsApiKey -> {
@@ -698,8 +698,8 @@ fun ChatHomeScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .background(c.surfaceElevated)
-                                                .border(1.dp, c.amber.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                                .background(c.surfaceCard)
+                                                .border(1.dp, c.hairlineStrong, RoundedCornerShape(14.dp))
                                                 .clickable { state.openApiKeySettings() }
                                                 .padding(horizontal = 14.dp, vertical = 9.dp),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -709,18 +709,18 @@ fun ChatHomeScreen(
                                                 modifier = Modifier
                                                     .size(7.dp)
                                                     .clip(CircleShape)
-                                                    .background(c.amber),
+                                                    .background(c.accent.light),
                                             )
                                             Text(
                                                 text = s.apiKeyMissingBanner,
-                                                color = c.amber,
+                                                color = c.textPrimary,
                                                 fontSize = 12.5.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f),
                                             )
-                                            WalnutIcon(IconKind.Settings, tint = c.amber, size = 14.dp)
+                                            WalnutIcon(IconKind.Settings, tint = c.textSecondary, size = 14.dp)
                                         }
                                     }
                                     EngineState.Ready -> Unit
@@ -1986,8 +1986,8 @@ private fun TodoBoardView(state: WalnutUiState) {
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(if (c.isDark) Color(0xFF16181D) else c.surfaceCard)
-                            .border(1.dp, if (c.isDark) Color(0xFF252830) else c.hairlineStrong, CircleShape)
+                            .background(c.surfaceCard)
+                            .border(1.dp, c.hairlineStrong, CircleShape)
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2097,8 +2097,8 @@ private fun TodoBoardView(state: WalnutUiState) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(20.dp))
-                            .background(if (c.isDark) Color(0xFF14161A) else c.surfaceCard)
-                            .border(1.dp, if (c.isDark) Color(0xFF23262F) else c.hairlineStrong, RoundedCornerShape(20.dp))
+                            .background(c.surfaceCard)
+                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(20.dp))
                             .padding(horizontal = 16.dp, vertical = 38.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -2355,8 +2355,8 @@ private fun TodoTaskCard(
             .fillMaxWidth()
             .alpha(if (task.done) 0.55f else 1f)
             .clip(RoundedCornerShape(18.dp))
-            .background(if (c.isDark) Color(0xFF14161A) else c.surfaceCard)
-            .border(1.dp, if (c.isDark) Color(0xFF23262F) else c.hairlineStrong, RoundedCornerShape(18.dp)),
+            .background(c.surfaceCard)
+            .border(1.dp, c.hairlineStrong, RoundedCornerShape(18.dp)),
     ) {
         Row(
             modifier = Modifier
@@ -2514,7 +2514,7 @@ private fun TodoTaskExpandedContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(1.dp)
-                .background(if (c.isDark) Color(0xFF23262F) else c.hairlineStrong),
+                .background(c.hairlineStrong),
         )
 
         if (task.checklist.isNotEmpty()) {
@@ -2609,12 +2609,15 @@ private fun TodoTaskExpandedContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (c.isDark) Color(0xFF221C14) else c.amberTint)
-                    .border(1.dp, c.amber.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                    .background(c.surfaceInner)
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(14.dp))
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(s.todoWorkerWaiting, color = c.amber, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(c.amber))
+                    Text(s.todoWorkerWaiting, color = c.textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                }
                 Text(task.questionText, color = c.textPrimary, fontSize = 13.5.sp, lineHeight = 19.sp)
                 if (task.questionOptions.isNotEmpty()) {
                     FlowRow(
@@ -2627,13 +2630,13 @@ private fun TodoTaskExpandedContent(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
                                     .alpha(if (submitting) 0.5f else 1f)
-                                    .background(c.accent.primary)
+                                    .background(c.ctaBg)
                                     .clickable(enabled = !submitting) { submitReply(opt) }
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                             ) {
                                 Text(
                                     text = opt,
-                                    color = Color.White,
+                                    color = c.ctaFg,
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp,
                                     fontWeight = FontWeight.Medium,
@@ -2652,8 +2655,8 @@ private fun TodoTaskExpandedContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF281F12))
-                    .border(1.dp, c.amber.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
+                    .background(c.surfaceInner)
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -2666,7 +2669,7 @@ private fun TodoTaskExpandedContent(
                 }
                 Text(
                     text = summary,
-                    color = Color(0xFFFFEAC4),
+                    color = c.textPrimary,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     fontWeight = FontWeight.Medium,
@@ -2679,14 +2682,14 @@ private fun TodoTaskExpandedContent(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(c.amber)
+                            .background(c.ctaBg)
                             .clickable { state.confirmPhonePrompt(task.id, pendingPrompt.promptId, true) }
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = s.phoneAllowOnce,
-                            color = Color(0xFF1A1205),
+                            color = c.ctaFg,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -2695,15 +2698,15 @@ private fun TodoTaskExpandedContent(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF2C2620))
-                            .border(0.8.dp, Color(0xFF4D4236), RoundedCornerShape(10.dp))
+                            .background(c.surfaceCard)
+                            .border(0.8.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
                             .clickable { state.confirmPhonePrompt(task.id, pendingPrompt.promptId, false) }
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = s.deny,
-                            color = Color(0xFFE5DFD5),
+                            color = c.textSecondary,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -2715,14 +2718,14 @@ private fun TodoTaskExpandedContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF281F12))
-                    .border(1.dp, c.amber.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
+                    .background(c.surfaceInner)
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = s.phoneHandoffNeeded(handoffReason),
-                    color = Color(0xFFFFEAC4),
+                    color = c.textPrimary,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     fontWeight = FontWeight.Medium,
@@ -2735,8 +2738,8 @@ private fun TodoTaskExpandedContent(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF2F281E))
-                            .border(0.8.dp, c.amber.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .background(c.surfaceCard)
+                            .border(0.8.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
                             .clickable {
                                 val pkg = phoneState.packageName
                                 if (pkg.isNotBlank()) {
@@ -2754,7 +2757,7 @@ private fun TodoTaskExpandedContent(
                     ) {
                         Text(
                             text = s.phoneIWillHandle,
-                            color = c.amber,
+                            color = c.textPrimary,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -2897,7 +2900,7 @@ private fun ScheduleTaskCard(
         else -> s.scheduleStatusEnded
     }
     val cardBg = if (c.isDark) Color(0xFF15171C) else c.surfaceCard
-    val cardBorder = if (c.isDark) Color(0xFF23262F) else c.hairlineStrong
+    val cardBorder = c.hairlineStrong
     val toggleBg = if (c.isDark) Color(0xFF20232B) else c.surfaceElevated
 
     Row(
@@ -3744,8 +3747,8 @@ private fun AgentApprovalDockCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(cardBg)
-            .border(1.1.dp, c.amber.copy(alpha = 0.58f), RoundedCornerShape(16.dp))
+            .background(c.surfaceCard)
+            .border(1.dp, c.hairlineStrong, RoundedCornerShape(16.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
@@ -3866,14 +3869,14 @@ private fun AgentApprovalDockCard(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(c.amber)
+                    .background(c.ctaBg)
                     .clickable { onApprove() }
                     .padding(vertical = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = s.chatApprovalAllowOnce,
-                    color = approveTextColor,
+                    color = c.ctaFg,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -4242,7 +4245,7 @@ private fun ConnectDockCard(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(c.surfaceCard)
-                .border(1.1.dp, c.accent.primary.copy(alpha = 0.48f), RoundedCornerShape(16.dp))
+                .border(1.dp, c.hairlineStrong, RoundedCornerShape(16.dp))
                 .clickable { collapsed = false }
                 .padding(horizontal = 13.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -4278,7 +4281,7 @@ private fun ConnectDockCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(c.surfaceCard)
-            .border(1.1.dp, c.accent.primary.copy(alpha = 0.48f), RoundedCornerShape(18.dp))
+            .border(1.dp, c.hairlineStrong, RoundedCornerShape(18.dp))
             .padding(horizontal = 13.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
@@ -4435,14 +4438,14 @@ private fun ConnectDockCard(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(c.accent.primary.copy(alpha = if (resolving) 0.5f else 1f))
+                        .background(c.ctaBg.copy(alpha = if (resolving) 0.5f else 1f))
                         .clickable(enabled = !resolving) { onOpenUrl(targetUrl, card.code) }
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = primaryLabel,
-                        color = Color.White,
+                        color = c.ctaFg,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -4498,8 +4501,8 @@ private fun TaskStatusLine(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(tone.copy(alpha = 0.11f))
-            .border(0.8.dp, tone.copy(alpha = 0.26f), RoundedCornerShape(10.dp))
+            .background(c.surfaceInner)
+            .border(0.8.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
             .then(
                 if (onOpen != null) {
                     Modifier.clickable { onOpen() }
@@ -4507,7 +4510,7 @@ private fun TaskStatusLine(
                     Modifier
                 },
             )
-            .padding(horizontal = 9.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 7.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -4526,9 +4529,9 @@ private fun TaskStatusLine(
             )
             else -> Box(
                 modifier = Modifier
-                    .size(16.dp)
+                    .size(15.dp)
                     .clip(CircleShape)
-                    .background(tone.copy(alpha = 0.2f)),
+                    .background(tone.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
                 GlyphIcon(
@@ -4538,13 +4541,13 @@ private fun TaskStatusLine(
                         else -> "—"
                     },
                     tint = tone,
-                    size = 10.dp,
+                    size = 9.5.dp,
                 )
             }
         }
         Text(
             text = text,
-            color = tone,
+            color = if (kind == TaskStatusKind.Done || kind == TaskStatusKind.Stopped) c.textSecondary else c.textPrimary,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
@@ -4554,7 +4557,7 @@ private fun TaskStatusLine(
         if (onStop != null) {
             Text(
                 text = s.chatTaskActionStop,
-                color = tone,
+                color = c.textSecondary,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
@@ -4565,7 +4568,7 @@ private fun TaskStatusLine(
         } else if (onOpen != null && kind == TaskStatusKind.Waiting) {
             Text(
                 text = s.chatTaskActionView,
-                color = tone,
+                color = c.accent.light,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
