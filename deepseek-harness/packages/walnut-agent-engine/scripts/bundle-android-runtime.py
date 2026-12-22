@@ -403,7 +403,7 @@ def package_runtime_zip(cert_pem: Path) -> None:
             for d in list(dirs):
                 low = d.lower()
                 if (
-                    d in (".pnpm", ".walnut-agent", "test", "tests", "__tests__")
+                    d in (".pnpm", ".bin", ".walnut-agent", "test", "tests", "__tests__")
                     or "darwin" in low
                     or "win32" in low
                     or "x64" in low
