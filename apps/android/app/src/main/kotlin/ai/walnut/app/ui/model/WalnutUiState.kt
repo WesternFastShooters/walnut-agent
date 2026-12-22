@@ -461,7 +461,6 @@ enum class Subpage {
     EventListening,
     AmbientListening,
     VoiceWakeWord,
-    QwenModel,
     DoubaoModel,
     VoiceprintManagement,
     CrossApp,

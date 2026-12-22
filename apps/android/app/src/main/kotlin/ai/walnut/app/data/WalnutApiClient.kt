@@ -627,37 +627,6 @@ open class WalnutApiClient(
         res.optBoolean("ok", true)
     }
 
-    open suspend fun testQwenConnection(
-        apiKey: String,
-        region: String,
-        workspaceId: String,
-        model: String,
-    ): QwenTestResult = withContext(ioDispatcher) {
-        try {
-            val res = requestJson(
-                "POST",
-                "/api/models/qwen/test",
-                JSONObject()
-                    .put("apiKey", apiKey)
-                    .put("region", region)
-                    .put("workspaceId", workspaceId)
-                    .put("model", model),
-            )
-            QwenTestResult(
-                ok = res.optBoolean("ok", true),
-                code = res.optString("code", "").ifBlank { null },
-                error = res.optString("error", "").ifBlank { null },
-                model = res.optString("model", "").ifBlank { null },
-                region = res.optString("region", "").ifBlank { null },
-                sessionId = res.optString("sessionId", "").ifBlank { null },
-            )
-        } catch (e: WalnutApiException) {
-            QwenTestResult(ok = false, code = e.code, error = e.errorMessage)
-        } catch (t: Throwable) {
-            QwenTestResult(ok = false, code = "ENGINE_UNAVAILABLE", error = t.message ?: "无法连接引擎")
-        }
-    }
-
     open suspend fun testDoubaoConnection(
         apiKey: String,
         model: String,

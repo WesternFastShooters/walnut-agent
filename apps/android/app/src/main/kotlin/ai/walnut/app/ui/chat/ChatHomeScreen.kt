@@ -275,7 +275,6 @@ fun ChatHomeScreen(
 
     fun ambientErrorText(code: String, msg: String): String = when (code) {
         "CONSENT_REQUIRED" -> s.ambientTacticalNeedsConsent
-        "QWEN_KEY_MISSING", "QWEN_WORKSPACE_ID_MISSING", "QWEN_NOT_CONFIGURED", "QWEN_DISABLED" -> s.ambientTacticalNeedsQwen
         "DOUBAO_KEY_MISSING" -> s.ambientTacticalNeedsDoubao
         "LOCAL_MODEL_NOT_READY" -> s.ambientTacticalNeedsModel
         else -> s.ambientEnableFailed(msg.ifBlank { code })
@@ -284,7 +283,6 @@ fun ChatHomeScreen(
     fun applyAmbientState(enabled: Boolean, mode: AmbientMode) {
         state.applyAmbientMode(context, enabled, mode) { code, msg ->
             state.showToast(ambientErrorText(code, msg))
-            if (code.startsWith("QWEN")) state.openSubpage(ai.walnut.app.ui.model.Subpage.QwenModel)
             if (code.startsWith("DOUBAO")) state.openSubpage(ai.walnut.app.ui.model.Subpage.DoubaoModel)
         }
     }
@@ -295,9 +293,7 @@ fun ChatHomeScreen(
             return
         }
         if (!WalnutRuntimeController.hasActiveRealtimeConfig(context)) {
-            val provider = WalnutRuntimeController.getRealtimeProvider(context)
-            state.showToast(if (provider == "doubao") s.ambientTacticalNeedsDoubao else s.ambientTacticalNeedsQwen)
-            state.openSubpage(if (provider == "doubao") ai.walnut.app.ui.model.Subpage.DoubaoModel else ai.walnut.app.ui.model.Subpage.QwenModel)
+            state.showToast(s.ambientTacticalNeedsDoubao)
             return
         }
         val modelsReady = runCatching {

@@ -126,7 +126,6 @@ fun SubpageHost(
             Subpage.EventListening -> EventListeningPage(state)
             Subpage.AmbientListening -> AmbientListeningPage(state)
             Subpage.VoiceWakeWord -> VoiceWakeWordPage(state)
-            Subpage.QwenModel -> QwenModelPage(state)
             Subpage.DoubaoModel -> DoubaoModelPage(state)
             Subpage.VoiceprintManagement -> VoiceprintManagementPage(state)
             Subpage.CrossApp -> CrossAppPage(state)
@@ -273,7 +272,7 @@ private fun SettingsCenterPage(state: WalnutUiState) {
                 .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // 1. 模型与引擎（DeepSeek 与 Qwen 各一个子页面）
+            // 1. 模型与引擎（DeepSeek 主引擎；豆包实时语音暂隐藏，千问已移除）
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SectionLabel(s.sectionEngine)
                 TonalGroupCard {
@@ -287,40 +286,6 @@ private fun SettingsCenterPage(state: WalnutUiState) {
                         },
                         forceStack = true,
                         onClick = { state.openSubpage(Subpage.DeepSeekModel) },
-                    )
-                    HairlineDivider()
-                    val qwenConfig = WalnutRuntimeController.getQwenConfig(context)
-                    val qwenConfigured = state.ambientQwenConfigured || qwenConfig.configured
-                    val qwenStatus = if (qwenConfigured) s.qwenStatusConfigured else s.qwenStatusNotConfigured
-                    val qwenValue = if (qwenConfig.apiKey.length > 8) {
-                        "${qwenConfig.apiKey.take(5)}…${qwenConfig.apiKey.takeLast(4)} · $qwenStatus"
-                    } else {
-                        qwenStatus
-                    }
-                    NavRow(
-                        icon = IconKind.ChatBubble,
-                        title = s.qwenTitle,
-                        value = if (WalnutRuntimeController.getRealtimeProvider(context) == "qwen") "$qwenValue · ${s.realtimeInUse}" else qwenValue,
-                        valueColor = if (qwenConfigured) c.textSecondary else c.amber,
-                        forceStack = true,
-                        onClick = { state.openSubpage(Subpage.QwenModel) },
-                    )
-                    HairlineDivider()
-                    val doubaoConfig = WalnutRuntimeController.getDoubaoConfig(context)
-                    val doubaoConfigured = doubaoConfig.configured
-                    val doubaoStatus = if (doubaoConfigured) s.qwenStatusConfigured else s.qwenStatusNotConfigured
-                    val doubaoValue = if (doubaoConfig.apiKey.length > 8) {
-                        "${doubaoConfig.apiKey.take(5)}…${doubaoConfig.apiKey.takeLast(4)} · $doubaoStatus"
-                    } else {
-                        doubaoStatus
-                    }
-                    NavRow(
-                        icon = IconKind.ChatBubble,
-                        title = s.doubaoTitle,
-                        value = if (WalnutRuntimeController.getRealtimeProvider(context) == "doubao") "$doubaoValue · ${s.realtimeInUse}" else doubaoValue,
-                        valueColor = if (doubaoConfigured) c.textSecondary else c.amber,
-                        forceStack = true,
-                        onClick = { state.openSubpage(Subpage.DoubaoModel) },
                     )
                 }
             }
@@ -770,300 +735,6 @@ private sealed interface QwenTestUiState {
 }
 
 @Composable
-private fun QwenModelPage(state: WalnutUiState) {
-    val c = LocalWalnutColors.current
-    val s = LocalWalnutStrings.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    var saved by remember { mutableStateOf(WalnutRuntimeController.getQwenConfig(context)) }
-    var apiKeyDraft by remember { mutableStateOf(saved.apiKey) }
-    var showKey by remember { mutableStateOf(false) }
-    val region = "beijing"
-    var workspaceId by remember { mutableStateOf(saved.workspaceId) }
-    var model by remember { mutableStateOf(saved.model.ifBlank { WalnutRuntimeController.QWEN_DEFAULT_MODEL }) }
-    var testUi by remember { mutableStateOf<QwenTestUiState>(QwenTestUiState.Idle) }
-    var savedToast by remember { mutableStateOf<String?>(null) }
-    var audioSeconds by remember { mutableStateOf<Double?>(null) }
-    var qwenConnection by remember { mutableStateOf(state.ambientQwenConnection) }
-    var activeProvider by remember { mutableStateOf(WalnutRuntimeController.getRealtimeProvider(context)) }
-
-    LaunchedEffect(saved) {
-        runCatching { state.api.fetchAmbientStatus() }.onSuccess { st ->
-            audioSeconds = st.audioSeconds
-            qwenConnection = st.qwenConnection ?: qwenConnection
-            st.qwenConfigured?.let { state.ambientQwenConfigured = it }
-        }
-    }
-
-    fun effectiveKey(): String = apiKeyDraft.trim().ifBlank { saved.apiKey }
-    fun defaultModel(): String = model.trim().ifBlank { WalnutRuntimeController.QWEN_DEFAULT_MODEL }
-    fun normalizedWorkspace(): String = WalnutRuntimeController.normalizeWorkspaceId(workspaceId)
-
-    val fieldModifier = Modifier
-        .fillMaxWidth()
-        .clip(RoundedCornerShape(10.dp))
-        .background(c.inputPill)
-        .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
-        .padding(horizontal = 12.dp, vertical = 10.dp)
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        SubpageTopBar(title = s.qwenTitle, onBack = { state.popSubpage() })
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            TonalGroupCard {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(text = s.qwenApiKeyLabel, color = c.textSecondary, fontSize = 12.sp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.inputPill)
-                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
-                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        WalnutTextField(
-                            value = apiKeyDraft,
-                            onValueChange = { apiKeyDraft = it; savedToast = null },
-                            placeholder = s.qwenApiKeyPlaceholder,
-                            modifier = Modifier.weight(1f),
-                            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .clickable { showKey = !showKey },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            WalnutIcon(
-                                kind = if (showKey) IconKind.Eye else IconKind.EyeOff,
-                                tint = c.textMuted,
-                                size = 17.dp,
-                            )
-                        }
-                    }
-                }
-            }
-            TonalGroupCard {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(text = s.qwenWorkspaceLabel, color = c.textSecondary, fontSize = 12.sp)
-                    WalnutTextField(
-                        value = workspaceId,
-                        onValueChange = { workspaceId = it; savedToast = null },
-                        placeholder = s.qwenWorkspacePlaceholder,
-                        modifier = fieldModifier,
-                    )
-                    Text(
-                        text = s.qwenWorkspaceHint,
-                        color = c.textMuted,
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.sp,
-                    )
-                }
-            }
-            TonalGroupCard {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(text = s.qwenModelLabel, color = c.textSecondary, fontSize = 12.sp)
-                    WalnutTextField(
-                        value = model,
-                        onValueChange = { model = it; savedToast = null },
-                        placeholder = WalnutRuntimeController.QWEN_DEFAULT_MODEL,
-                        modifier = fieldModifier,
-                    )
-                    Text(text = s.qwenModelHint, color = c.textMuted, fontSize = 11.5.sp)
-                }
-            }
-            Text(
-                text = s.qwenIntroNote,
-                color = c.textSecondary,
-                fontSize = 12.5.sp,
-                lineHeight = 18.sp,
-            )
-            Text(
-                text = if (activeProvider == "qwen") s.realtimeInUse else s.realtimeUseThis,
-                color = if (activeProvider == "qwen") c.emerald else c.accent.primary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (activeProvider == "qwen") c.emerald.copy(alpha = 0.14f) else c.accent.primary.copy(alpha = 0.14f))
-                    .clickable {
-                        if (activeProvider != "qwen") {
-                            WalnutRuntimeController.setRealtimeProvider(context, "qwen")
-                            activeProvider = "qwen"
-                            state.restartBackendSync()
-                            state.showToast(s.realtimeInUse)
-                        }
-                    }
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = s.saveAndRestartEngine,
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(c.accent.primary)
-                        .clickable {
-                            val key = effectiveKey()
-                            val ws = normalizedWorkspace()
-                            if (key.isBlank()) {
-                                state.showToast(s.qwenNeedKey)
-                            } else if (ws.isBlank()) {
-                                state.showToast(s.qwenNeedWorkspace)
-                            } else {
-                                val next = WalnutRuntimeController.QwenConfig(
-                                    apiKey = key,
-                                    region = region,
-                                    workspaceId = ws,
-                                    model = defaultModel(),
-                                )
-                                WalnutRuntimeController.saveQwenConfig(context, next)
-                                saved = next
-                                apiKeyDraft = key
-                                state.ambientQwenConfigured = true
-                                state.restartBackendSync()
-                                savedToast = s.qwenSaved
-                                state.showToast(s.qwenSaved)
-                            }
-                        }
-                        .padding(horizontal = 16.dp, vertical = 9.dp),
-                )
-                Text(
-                    text = s.qwenTestConnection,
-                    color = c.accent.primary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(c.accent.primary.copy(alpha = 0.14f))
-                        .clickable {
-                            if (testUi is QwenTestUiState.Testing) return@clickable
-                            val key = effectiveKey()
-                            val ws = normalizedWorkspace()
-                            if (key.isBlank()) {
-                                state.showToast(s.qwenNeedKey)
-                            } else if (ws.isBlank()) {
-                                state.showToast(s.qwenNeedWorkspace)
-                            } else {
-                                savedToast = null
-                                testUi = QwenTestUiState.Testing
-                                scope.launch {
-                                    var result = withContext(Dispatchers.IO) {
-                                        state.api.testQwenConnection(key, region, ws, defaultModel())
-                                    }
-                                    var retries = 0
-                                    while (!result.ok && result.code == "ENGINE_UNAVAILABLE" && retries < 12) {
-                                        delay(1000)
-                                        retries += 1
-                                        result = withContext(Dispatchers.IO) {
-                                            state.api.testQwenConnection(key, region, ws, defaultModel())
-                                        }
-                                    }
-                                    testUi = if (result.ok) {
-                                        QwenTestUiState.Success
-                                    } else if (result.code == "ENGINE_UNAVAILABLE") {
-                                        QwenTestUiState.Failure(s.qwenTestEngineStarting)
-                                    } else {
-                                        QwenTestUiState.Failure(result.error ?: result.code ?: "unknown")
-                                    }
-                                }
-                            }
-                        }
-                        .padding(horizontal = 16.dp, vertical = 9.dp),
-                )
-            }
-            when (val ui = testUi) {
-                QwenTestUiState.Idle -> Unit
-                QwenTestUiState.Testing -> Text(text = s.qwenTesting, color = c.textSecondary, fontSize = 12.5.sp)
-                QwenTestUiState.Success -> Text(text = s.qwenTestSuccess, color = c.emerald, fontSize = 12.5.sp)
-                is QwenTestUiState.Failure -> Text(
-                    text = s.qwenTestFailed(ui.message),
-                    color = c.amber,
-                    fontSize = 12.5.sp,
-                )
-            }
-            savedToast?.let {
-                Text(text = it, color = c.emerald, fontSize = 12.5.sp)
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SectionLabel(s.qwenUsageTitle)
-                TonalGroupCard {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(text = s.qwenUsageConnection, color = c.textSecondary, fontSize = 13.sp)
-                            val connected = qwenConnection == "connected"
-                            Text(
-                                text = if (connected) s.qwenUsageConnected else s.qwenUsageDisconnected,
-                                color = if (connected) c.emerald else c.textSecondary,
-                                fontSize = 13.sp,
-                            )
-                        }
-                        HairlineDivider()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(text = s.qwenUsageUploaded, color = c.textSecondary, fontSize = 13.sp)
-                            val secs = audioSeconds
-                            Text(
-                                text = if (secs != null) s.qwenUsageSeconds(String.format(Locale.ROOT, "%.1f", secs)) else "—",
-                                color = c.textPrimary,
-                                fontSize = 13.sp,
-                            )
-                        }
-                        Text(
-                            text = s.qwenIntroNote,
-                            color = c.textMuted,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun DoubaoModelPage(state: WalnutUiState) {
     val c = LocalWalnutColors.current
     val s = LocalWalnutStrings.current
@@ -1353,13 +1024,11 @@ private fun AmbientListeningPage(state: WalnutUiState) {
             config = WalnutAppLinkStore.loadConfig(context)
             val text = when (code) {
                 "CONSENT_REQUIRED" -> s.ambientTacticalNeedsConsent
-                "QWEN_KEY_MISSING", "QWEN_WORKSPACE_ID_MISSING", "QWEN_NOT_CONFIGURED", "QWEN_DISABLED" -> s.ambientTacticalNeedsQwen
                 "DOUBAO_KEY_MISSING" -> s.ambientTacticalNeedsDoubao
                 "LOCAL_MODEL_NOT_READY" -> s.ambientTacticalNeedsModel
                 else -> s.ambientEnableFailed(msg.ifBlank { code })
             }
             state.showToast(text)
-            if (code.startsWith("QWEN")) state.openSubpage(Subpage.QwenModel)
             if (code.startsWith("DOUBAO")) state.openSubpage(Subpage.DoubaoModel)
         }
     }
@@ -1370,9 +1039,7 @@ private fun AmbientListeningPage(state: WalnutUiState) {
             return
         }
         if (!WalnutRuntimeController.hasActiveRealtimeConfig(context)) {
-            val provider = WalnutRuntimeController.getRealtimeProvider(context)
-            state.showToast(if (provider == "doubao") s.ambientTacticalNeedsDoubao else s.ambientTacticalNeedsQwen)
-            state.openSubpage(if (provider == "doubao") Subpage.DoubaoModel else Subpage.QwenModel)
+            state.showToast(s.ambientTacticalNeedsDoubao)
             return
         }
         val modelReady = runCatching {

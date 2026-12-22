@@ -41,15 +41,12 @@ object WalnutRuntimeController {
     private const val PREFS = "walnut_runtime_config"
     private const val KEY_API_KEY = "deepseek_api_key"
     private const val KEY_MODEL = "walnut_model"
-    private const val KEY_QWEN_API_KEY = "qwen_api_key"
-    private const val KEY_QWEN_REGION = "qwen_region"
-    private const val KEY_QWEN_WORKSPACE_ID = "qwen_workspace_id"
-    private const val KEY_QWEN_MODEL = "qwen_realtime_model"
     private const val KEY_DOUBAO_API_KEY = "doubao_api_key"
     private const val KEY_DOUBAO_MODEL = "doubao_realtime_model"
     private const val KEY_REALTIME_PROVIDER = "realtime_provider"
-    const val QWEN_DEFAULT_MODEL = "qwen3.8-omni-flash-realtime"
     const val DOUBAO_DEFAULT_MODEL = "1.3.0.0"
+    /** 内测开发期默认 DeepSeek Key（仅 Debug 构建生效；用户在设置页重新填写后会立即覆盖）。 */
+    // 本地调试默认 Key 从被 .gitignore 忽略的 local.properties (walnut.devDeepseekApiKey) 注入，避免源码硬编码密钥。
 
     const val ACTION_START = "ai.walnut.app.runtime.START"
     const val ACTION_RESTART = "ai.walnut.app.runtime.RESTART"
@@ -106,7 +103,9 @@ object WalnutRuntimeController {
 
     fun getApiKey(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_API_KEY, "") ?: ""
+        val saved = prefs.getString(KEY_API_KEY, "")?.trim().orEmpty()
+        if (saved.isNotEmpty()) return saved
+        return if (ai.walnut.app.BuildConfig.DEBUG) ai.walnut.app.BuildConfig.DEV_DEFAULT_DEEPSEEK_API_KEY else ""
     }
 
     fun saveApiKey(context: Context, apiKey: String) {
@@ -118,47 +117,6 @@ object WalnutRuntimeController {
     fun getModel(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return prefs.getString(KEY_MODEL, "deepseek-chat") ?: "deepseek-chat"
-    }
-
-    data class QwenConfig(
-        val apiKey: String = "",
-        val region: String = "beijing",
-        val workspaceId: String = "",
-        val model: String = QWEN_DEFAULT_MODEL,
-    ) {
-        val configured: Boolean
-            get() = apiKey.isNotBlank() && workspaceId.isNotBlank()
-    }
-
-    /** 业务空间 ID 去掉空白和零宽字符，并把输入法产生的各种横线统一成 ASCII 连字符。 */
-    fun normalizeWorkspaceId(raw: String): String = raw.trim()
-        .replace(Regex("[\u2010-\u2015\u2212\uFF0D]"), "-")
-        .filterNot { it.isWhitespace() || it == '\u200B' || it == '\uFEFF' }
-
-    fun getQwenConfig(context: Context): QwenConfig {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val region = prefs.getString(KEY_QWEN_REGION, "beijing")?.trim()?.lowercase()?.ifEmpty { "beijing" } ?: "beijing"
-        val model = prefs.getString(KEY_QWEN_MODEL, QWEN_DEFAULT_MODEL)?.trim()?.ifEmpty { QWEN_DEFAULT_MODEL } ?: QWEN_DEFAULT_MODEL
-        return QwenConfig(
-            apiKey = prefs.getString(KEY_QWEN_API_KEY, "") ?: "",
-            region = if (region == "singapore") "singapore" else "beijing",
-            workspaceId = normalizeWorkspaceId(prefs.getString(KEY_QWEN_WORKSPACE_ID, "") ?: ""),
-            model = model,
-        )
-    }
-
-    fun hasQwenConfig(context: Context): Boolean = getQwenConfig(context).configured
-
-    /** 保存通义千问（听你所听）配置；重启引擎使环境变量生效。 */
-    fun saveQwenConfig(context: Context, config: QwenConfig, restartNow: Boolean = true) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString(KEY_QWEN_API_KEY, config.apiKey.trim())
-            .putString(KEY_QWEN_REGION, if (config.region.trim().lowercase() == "singapore") "singapore" else "beijing")
-            .putString(KEY_QWEN_WORKSPACE_ID, normalizeWorkspaceId(config.workspaceId))
-            .putString(KEY_QWEN_MODEL, config.model.trim().ifEmpty { QWEN_DEFAULT_MODEL })
-            .apply()
-        if (restartNow) restart(context)
     }
 
     data class DoubaoConfig(
@@ -189,22 +147,20 @@ object WalnutRuntimeController {
         if (restartNow) restart(context)
     }
 
-    /** 当前用于主动响应的实时语音提供方：qwen 或 doubao。 */
+    /** 当前用于主动响应的实时语音提供方（默认 doubao，千问已移除）。 */
     fun getRealtimeProvider(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val v = prefs.getString(KEY_REALTIME_PROVIDER, "qwen")?.trim()?.lowercase() ?: "qwen"
-        return if (v == "doubao") "doubao" else "qwen"
+        return prefs.getString(KEY_REALTIME_PROVIDER, "doubao")?.trim()?.lowercase()?.ifEmpty { "doubao" } ?: "doubao"
     }
 
     fun setRealtimeProvider(context: Context, provider: String, restartNow: Boolean = true) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val normalized = if (provider.trim().lowercase() == "doubao") "doubao" else "qwen"
+        val normalized = provider.trim().lowercase().ifEmpty { "doubao" }
         prefs.edit().putString(KEY_REALTIME_PROVIDER, normalized).apply()
         if (restartNow) restart(context)
     }
 
-    fun hasActiveRealtimeConfig(context: Context): Boolean =
-        if (getRealtimeProvider(context) == "doubao") hasDoubaoConfig(context) else hasQwenConfig(context)
+    fun hasActiveRealtimeConfig(context: Context): Boolean = hasDoubaoConfig(context)
 
     private fun startServiceCompat(context: Context, intent: Intent) {
         runCatching {
@@ -574,15 +530,6 @@ class WalnutRuntimeService : Service() {
         if (savedKey.isNotBlank()) {
             env["DEEPSEEK_API_KEY"] = savedKey
         }
-        val qwen = WalnutRuntimeController.getQwenConfig(this)
-        if (qwen.apiKey.isNotBlank()) {
-            env["QWEN_API_KEY"] = qwen.apiKey.trim()
-        }
-        env["WALNUT_QWEN_REGION"] = qwen.region
-        if (qwen.workspaceId.isNotBlank()) {
-            env["WALNUT_QWEN_WORKSPACE_ID"] = qwen.workspaceId.trim()
-        }
-        env["WALNUT_QWEN_MODEL"] = qwen.model.ifBlank { WalnutRuntimeController.QWEN_DEFAULT_MODEL }
         val doubao = WalnutRuntimeController.getDoubaoConfig(this)
         if (doubao.apiKey.isNotBlank()) {
             env["DOUBAO_API_KEY"] = doubao.apiKey.trim()
