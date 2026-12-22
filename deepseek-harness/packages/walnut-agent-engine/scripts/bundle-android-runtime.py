@@ -370,6 +370,23 @@ def package_runtime_zip(cert_pem: Path) -> None:
                 if sub_src.exists() and sub_src.is_dir():
                     shutil.copytree(sub_src, dst_pkg / runtime_sub)
 
+        # Also materialize any remaining symlinked @deepseek-ai/* workspace packages left by pnpm deploy
+        # so no symlink points back into HARNESS_ROOT (which contains nested node_modules cycles & .bin shims).
+        for entry in list(dsh_scope_dir.iterdir()):
+            if not entry.is_symlink():
+                continue
+            pkg_name = f"@deepseek-ai/{entry.name}"
+            pkg_src = workspace_pkgs.get(pkg_name)
+            entry.unlink()
+            if pkg_src and (pkg_src / "package.json").is_file():
+                entry.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(pkg_src / "package.json", entry / "package.json")
+                for runtime_sub in ("lib", "locale"):
+                    sub_src = pkg_src / runtime_sub
+                    if sub_src.exists() and sub_src.is_dir():
+                        shutil.copytree(sub_src, entry / runtime_sub)
+                visited_ws.add(pkg_name)
+
         print(f"[bundle] Materialized {len(visited_ws)} local workspace packages into node_modules")
 
         # Ensure built-in skills/ directory is included in deployed runtime
@@ -490,17 +507,32 @@ def package_runtime_zip(cert_pem: Path) -> None:
                 jsonl_js.write_text(txt, encoding="utf-8")
                 print("[bundle] Patched @deepseek-ai/dsh-session-persistence-jsonl/lib/index.js (SELinux link->rename)")
 
-        # Write deterministic zip (dereferencing any leftover symlinks!)
+        # Write deterministic zip (dereferencing any leftover symlinks safely without cycles)
         zip_path = ASSETS_DIR / "walnut-runtime.zip"
         host_home_bytes = Path.home().as_posix().encode("utf-8")
         check_host_home = len(host_home_bytes) > 1
         hasher = hashlib.sha256()
+        visited_dir_inodes: set[tuple[int, int]] = set()
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             for root, dirs, files in os.walk(deploy_dir, followlinks=True):
-                dirs[:] = [
-                    d for d in sorted(dirs)
-                    if d not in (".walnut-agent", ".bin", ".pnpm", "test", "tests", "__tests__")
-                ]
+                try:
+                    st_root = os.stat(root)
+                    visited_dir_inodes.add((st_root.st_dev, st_root.st_ino))
+                except OSError:
+                    continue
+                kept_dirs = []
+                for d in sorted(dirs):
+                    if d in (".walnut-agent", ".bin", ".pnpm", "test", "tests", "__tests__"):
+                        continue
+                    dp = Path(root) / d
+                    try:
+                        st = os.stat(dp)
+                    except OSError:
+                        continue
+                    if (st.st_dev, st.st_ino) in visited_dir_inodes:
+                        continue
+                    kept_dirs.append(d)
+                dirs[:] = kept_dirs
                 for fname in sorted(files):
                     if fname in (".modules.yaml", ".pnpm-debug.log", ".DS_Store") or fname.endswith((".db", ".db-wal", ".db-shm")):
                         continue
