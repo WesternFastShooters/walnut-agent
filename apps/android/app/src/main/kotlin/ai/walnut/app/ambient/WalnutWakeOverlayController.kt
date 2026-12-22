@@ -3,6 +3,8 @@ package ai.walnut.app.ambient
 import ai.walnut.app.MainActivity
 import ai.walnut.app.data.WalnutApiClient
 import ai.walnut.app.runtime.WalnutRuntimeController
+import ai.walnut.app.settings.WalnutPreferences
+import androidx.compose.ui.graphics.toArgb
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Context
@@ -169,7 +171,7 @@ object WalnutWakeOverlayController {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
             ).apply {
-                bottomMargin = dp(app, 28)
+                bottomMargin = navBarHeightPx(app) + dp(app, 14)
             }
             container.addView(bottom, bottomLp)
 
@@ -199,8 +201,6 @@ object WalnutWakeOverlayController {
             submitQueryOnMain(app, trailingCommand)
         } else {
             awaitingSpeechUntilMs.set(System.currentTimeMillis() + FOLLOWUP_WINDOW_MS)
-            statusPillLabel?.text = "我在听…"
-            statusPillLabel?.visibility = View.VISIBLE
             inputField?.setText("")
             inputField?.hint = "我在听，直接说或输入…"
             scheduleAutoHide(FOLLOWUP_WINDOW_MS + 3_000L)
@@ -289,21 +289,27 @@ object WalnutWakeOverlayController {
     }
 
     private fun buildBottomPill(app: Context, wakePhrase: String): View {
+        val accent = WalnutPreferences.getAccent(app)
+        val primaryArgb = accent.primary.toArgb()
+        val lightArgb = accent.light.toArgb()
+        val strokeArgb = Color.argb(
+            185,
+            Color.red(lightArgb),
+            Color.green(lightArgb),
+            Color.blue(lightArgb),
+        )
+
         val wrapper = FrameLayout(app).apply {
-            setPadding(dp(app, 14), dp(app, 4), dp(app, 14), dp(app, 4))
-            setOnKeyListener { _, keyCode, event ->
-                if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                    dismissOnMain()
-                    true
-                } else false
-            }
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(app, 14), dp(app, 6), dp(app, 14), dp(app, 6))
         }
 
         val pillBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(app, 28).toFloat()
             setColor(Color.parseColor("#EB15171E"))
-            setStroke(dp(app, 2), Color.parseColor("#B08C7CF6"))
+            setStroke(dp(app, 2), strokeArgb)
         }
 
         val row = LinearLayout(app).apply {
@@ -311,17 +317,20 @@ object WalnutWakeOverlayController {
             gravity = Gravity.CENTER_VERTICAL
             background = pillBg
             isClickable = true
-            setPadding(dp(app, 14), dp(app, 10), dp(app, 12), dp(app, 10))
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(app, 16), dp(app, 10), dp(app, 12), dp(app, 10))
             elevation = dp(app, 10).toFloat()
         }
 
         val dot = View(app).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#9A84FF"))
+                setColor(lightArgb)
             }
             layoutParams = LinearLayout.LayoutParams(dp(app, 10), dp(app, 10)).apply {
-                marginEnd = dp(app, 8)
+                marginStart = dp(app, 2)
+                marginEnd = dp(app, 12)
             }
         }
         pulseDot = dot
@@ -335,30 +344,17 @@ object WalnutWakeOverlayController {
         levelCollectJob?.cancel()
         levelCollectJob = scope.launch {
             ai.walnut.app.settings.WalnutAmbientAudioService.inputLevel.collect { lv ->
-                val scale = 1f + lv.coerceIn(0f, 1f) * 0.85f
+                val scale = 1f + lv.coerceIn(0f, 1f) * 0.38f
                 mainHandler.post {
                     pulseDot?.scaleX = scale
                     pulseDot?.scaleY = scale
                 }
             }
         }
-
-        val label = TextView(app).apply {
-            text = "我在听…"
-            setTextColor(Color.parseColor("#C7BFFF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                marginEnd = dp(app, 8)
-            }
-        }
-        statusPillLabel = label
+        statusPillLabel = null
 
         val edit = EditText(app).apply {
-            hint = "对「$wakePhrase」说或输入…"
+            hint = "我在听，直接说或输入…"
             setHintTextColor(Color.parseColor("#9A9FA8"))
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
@@ -385,14 +381,14 @@ object WalnutWakeOverlayController {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(app, 14).toFloat()
-                setColor(Color.parseColor("#6E5CF6"))
+                setColor(primaryArgb)
             }
             setPadding(dp(app, 12), dp(app, 6), dp(app, 12), dp(app, 6))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                marginStart = dp(app, 6)
+                marginStart = dp(app, 8)
             }
             setOnClickListener {
                 val q = edit.text?.toString()?.trim().orEmpty()
@@ -409,7 +405,6 @@ object WalnutWakeOverlayController {
         }
 
         row.addView(dot)
-        row.addView(label)
         row.addView(edit)
         row.addView(sendBtn)
         row.addView(closeBtn)
@@ -453,7 +448,7 @@ object WalnutWakeOverlayController {
 
         val openBtn = TextView(app).apply {
             text = "打开对话"
-            setTextColor(Color.parseColor("#A79BFF"))
+            setTextColor(WalnutPreferences.getAccent(app).light.toArgb())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(dp(app, 10), dp(app, 4), dp(app, 6), dp(app, 4))
             setOnClickListener {
@@ -553,4 +548,9 @@ object WalnutWakeOverlayController {
             value.toFloat(),
             context.resources.displayMetrics,
         ).toInt()
+
+    private fun navBarHeightPx(context: Context): Int {
+        val resId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        return if (resId > 0) context.resources.getDimensionPixelSize(resId) else dp(context, 42)
+    }
 }
