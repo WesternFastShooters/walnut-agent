@@ -1,0 +1,142 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-android:
+    name: Build & Publish Android APK Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          VERSION_CODE="${{ github.run_number }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Building release tag=${TAG}, versionName=${VERSION}, versionCode=${VERSION_CODE}"
+
+      - name: Install system tools (bsdtar)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libarchive-tools
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: deepseek-harness/pnpm-lock.yaml
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 28.2.13676358
+        run: |
+          NDK_VERSION="28.2.13676358"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare release signing keystore (optional)
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.WALNUT_RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.WALNUT_RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.WALNUT_RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.WALNUT_RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/walnut-release.keystore"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
+            echo "WALNUT_RELEASE_STORE_FILE=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
+            echo "WALNUT_RELEASE_STORE_PASSWORD=${STORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "WALNUT_RELEASE_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
+            echo "WALNUT_RELEASE_KEY_PASSWORD=${KEY_PASSWORD:-$STORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "signed_mode=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "No WALNUT_RELEASE_KEYSTORE_BASE64 secret configured; falling back to debug signing so APK is installable."
+            echo "signed_mode=debug-fallback" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Android Release APK
+        run: |
+          EXTRA_ARGS=()
+          if [ "${{ steps.signing.outputs.signed_mode }}" != "release" ]; then
+            EXTRA_ARGS+=("--allow-debug-sign")
+          fi
+          bash scripts/build-android.sh \
+            --build-type release \
+            --version-name "${{ steps.meta.outputs.version }}" \
+            --version-code "${{ steps.meta.outputs.version_code }}" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Generate SHA-256 checksum
+        run: |
+          APK_DIR="apps/android/app/build/outputs/apk/release"
+          APK_NAME="Walnut-v${{ steps.meta.outputs.version }}-arm64.apk"
+          (
+            cd "$APK_DIR"
+            sha256sum "$APK_NAME" > "${APK_NAME}.sha256"
+            cat "${APK_NAME}.sha256"
+          )
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Walnut-v${{ steps.meta.outputs.version }}-arm64
+          path: |
+            apps/android/app/build/outputs/apk/release/Walnut-v${{ steps.meta.outputs.version }}-arm64.apk
+            apps/android/app/build/outputs/apk/release/Walnut-v${{ steps.meta.outputs.version }}-arm64.apk.sha256
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: 核桃 AI ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            apps/android/app/build/outputs/apk/release/Walnut-v${{ steps.meta.outputs.version }}-arm64.apk
+            apps/android/app/build/outputs/apk/release/Walnut-v${{ steps.meta.outputs.version }}-arm64.apk.sha256

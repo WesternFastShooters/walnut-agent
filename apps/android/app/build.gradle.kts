@@ -12,8 +12,8 @@ android {
         applicationId = "ai.walnut.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = providers.gradleProperty("walnutVersionCode").orNull?.toIntOrNull() ?: 1
+        versionName = providers.gradleProperty("walnutVersionName").orNull?.takeIf { it.isNotBlank() } ?: "0.1.0"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -23,6 +23,7 @@ android {
     val releaseStorePassword = providers.gradleProperty("walnutReleaseStorePassword").orNull
     val releaseKeyAlias = providers.gradleProperty("walnutReleaseKeyAlias").orNull
     val releaseKeyPassword = providers.gradleProperty("walnutReleaseKeyPassword").orNull ?: releaseStorePassword
+    val allowDebugSignRelease = providers.gradleProperty("walnutAllowDebugSignRelease").orNull?.toBoolean() == true
     val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
         !releaseStorePassword.isNullOrBlank() &&
         !releaseKeyAlias.isNullOrBlank() &&
@@ -46,8 +47,10 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            if (hasReleaseSigning) {
-                signingConfig = signingConfigs.getByName("release")
+            signingConfig = when {
+                hasReleaseSigning -> signingConfigs.getByName("release")
+                allowDebugSignRelease -> signingConfigs.getByName("debug")
+                else -> null
             }
         }
     }

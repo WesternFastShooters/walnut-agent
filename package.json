@@ -7,7 +7,9 @@
     "typecheck": "pnpm --dir deepseek-harness run typecheck",
     "test": "pnpm --dir deepseek-harness --filter @walnut-agent/engine run test",
     "start": "pnpm --dir deepseek-harness --filter @walnut-agent/engine run start",
-    "bundle:android": "python3 deepseek-harness/packages/walnut-agent-engine/scripts/bundle-android-runtime.py"
+    "bundle:android": "python3 deepseek-harness/packages/walnut-agent-engine/scripts/bundle-android-runtime.py",
+    "build:android": "bash scripts/build-android.sh",
+    "build:android:debug": "bash scripts/build-android.sh --build-type debug"
   },
   "engines": {
     "node": ">=22.19.0"

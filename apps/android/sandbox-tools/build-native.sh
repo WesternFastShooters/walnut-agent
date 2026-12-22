@@ -4,17 +4,17 @@
 #   libproot_loader.so  PRoot 的载入器(静态、-nostdlib)
 #   libmikarun.so       Mika 的启动器(MIT)
 #
-# 用法:tools/sandbox/build-native.sh [--check]
+# 用法: apps/android/sandbox-tools/build-native.sh [--check]
 #   --check  只重编并与仓库里的产物比较 SHA-256,不一致退出 1(不覆盖仓库文件)
 #
 # 需要 ANDROID_NDK_HOME(或 ANDROID_HOME 下的 ndk/28.2.13676358)、curl、shasum/sha256sum、patch。
 set -euo pipefail
 
-NDK_VERSION=28.2.13676358
+NDK_VERSION="${WALNUT_NDK_VERSION:-28.2.13676358}"
 API=30
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SANDBOX_DIR="$ROOT/tools/sandbox"
+SANDBOX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SANDBOX_DIR/.." && pwd)"
 OUT_DIR="$ROOT/app/src/main/jniLibs/arm64-v8a"
 WORK="$ROOT/build/sandbox-native"
 
@@ -203,7 +203,7 @@ PROOT_OBJECTS+=("$PO/loader/loader-wrapped.o")
 # ---- 6. 启动器 ----
 mkdir -p "$WORK/obj/mikarun"
 "$CC" "${COMMON_CFLAGS[@]}" -Wall -Wextra -Werror "${EXE_LDFLAGS[@]}" \
-	-o "$WORK/obj/mikarun/mikarun" "$ROOT/app/src/main/cpp/mikarun/mikarun.c"
+	-o "$WORK/obj/mikarun/mikarun" "$SANDBOX_DIR/mikarun/mikarun.c"
 "$STRIP" -o "$WORK/out/libmikarun.so" "$WORK/obj/mikarun/mikarun"
 
 # ---- 7. 安装或比较 ----
