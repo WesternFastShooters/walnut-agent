@@ -11,6 +11,8 @@ import ai.walnut.app.phone.background.BackgroundControl
 import ai.walnut.app.phone.setup.WalnutPhoneSetupManager
 import ai.walnut.app.runtime.WalnutRuntimeController
 import ai.walnut.app.settings.AmbientMode
+import ai.walnut.app.settings.ProactiveVoiceBackendId
+import ai.walnut.app.settings.ProactiveVoiceUnavailableReason
 import ai.walnut.app.settings.AppLinkConfig
 import ai.walnut.app.settings.BackupException
 import ai.walnut.app.settings.InstalledAppEntry
@@ -904,7 +906,7 @@ private fun DoubaoModelPage(state: WalnutUiState) {
                                 saved = next
                                 apiKeyDraft = key
                                 activeProvider = "doubao"
-                                state.ambientQwenConfigured = true
+                                state.refreshProactiveVoiceCapability(context)
                                 state.restartBackendSync()
                                 savedToast = s.qwenSaved
                                 state.showToast(s.qwenSaved)
@@ -1036,27 +1038,39 @@ private fun AmbientListeningPage(state: WalnutUiState) {
     var showConsentDialog by remember { mutableStateOf(false) }
     var batteryUnrestricted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
 
+    fun proactiveUnavailableText(reason: ProactiveVoiceUnavailableReason?): String = when (reason) {
+        ProactiveVoiceUnavailableReason.MissingCloudApiKey -> s.ambientTacticalNeedsDoubao
+        ProactiveVoiceUnavailableReason.OnDeviceModelNotReady -> s.ambientTacticalNeedsOnDeviceModel
+        null -> s.ambientTacticalUnavailable
+    }
+
     fun applyMode(targetEnabled: Boolean, targetMode: AmbientMode) {
         state.applyAmbientMode(context, targetEnabled, targetMode) { code, msg ->
             config = WalnutAppLinkStore.loadConfig(context)
             val text = when (code) {
                 "CONSENT_REQUIRED" -> s.ambientTacticalNeedsConsent
                 "DOUBAO_KEY_MISSING" -> s.ambientTacticalNeedsDoubao
+                "ON_DEVICE_MODEL_NOT_READY" -> s.ambientTacticalNeedsOnDeviceModel
+                "PROACTIVE_UNAVAILABLE" -> s.ambientTacticalUnavailable
                 "LOCAL_MODEL_NOT_READY" -> s.ambientTacticalNeedsModel
                 else -> s.ambientEnableFailed(msg.ifBlank { code })
             }
             state.showToast(text)
-            if (code.startsWith("DOUBAO")) state.openSubpage(Subpage.DoubaoModel)
+            val cap = state.proactiveVoiceCapability
+            if (cap.backend == ProactiveVoiceBackendId.DoubaoCloud && code == "DOUBAO_KEY_MISSING") {
+                state.openSubpage(Subpage.DoubaoModel)
+            }
         }
     }
 
     fun requestTactical() {
-        if (!state.ambientConsentGranted) {
-            showConsentDialog = true
+        val cap = state.refreshProactiveVoiceCapability(context)
+        if (!cap.available) {
+            state.showToast(proactiveUnavailableText(cap.unavailableReason))
             return
         }
-        if (!WalnutRuntimeController.hasActiveRealtimeConfig(context)) {
-            state.showToast(s.ambientTacticalNeedsDoubao)
+        if (cap.requiresCloudAudioConsent && !state.ambientConsentGranted) {
+            showConsentDialog = true
             return
         }
         val modelReady = runCatching {
@@ -1089,6 +1103,7 @@ private fun AmbientListeningPage(state: WalnutUiState) {
     }
 
     LaunchedEffect(Unit) {
+        state.refreshProactiveVoiceCapability(context)
         if (modelManager.hasBundledModels() &&
             (!modelManager.isVadModelReady() || !modelManager.isSpeakerModelReady() || !modelManager.isAsrModelReady())
         ) {
@@ -1113,6 +1128,7 @@ private fun AmbientListeningPage(state: WalnutUiState) {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                state.refreshProactiveVoiceCapability(context)
                 batteryUnrestricted = isIgnoringBatteryOptimizations(context)
             }
         }
@@ -1177,21 +1193,29 @@ private fun AmbientListeningPage(state: WalnutUiState) {
                                     .padding(3.dp),
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
+                                val proactiveCap = state.proactiveVoiceCapability
                                 listOf(
                                     AmbientMode.Passive to s.ambientModePassive,
                                     AmbientMode.Tactical to s.ambientModeActive,
                                 ).forEach { (mode, label) ->
                                     val selected = state.ambientMode == mode
+                                    val disabled = mode == AmbientMode.Tactical && !proactiveCap.available && !selected
                                     Text(
                                         text = label,
-                                        color = if (selected) Color.White else c.textSecondary,
+                                        color = when {
+                                            selected -> Color.White
+                                            disabled -> c.textMuted.copy(alpha = 0.55f)
+                                            else -> c.textSecondary
+                                        },
                                         fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(if (selected) c.accent.primary else Color.Transparent)
                                             .clickable {
-                                                if (!selected) {
+                                                if (disabled) {
+                                                    state.showToast(proactiveUnavailableText(proactiveCap.unavailableReason))
+                                                } else if (!selected) {
                                                     if (mode == AmbientMode.Tactical) {
                                                         requestTactical()
                                                     } else {
@@ -1204,6 +1228,15 @@ private fun AmbientListeningPage(state: WalnutUiState) {
                                     )
                                 }
                             }
+                        }
+                        val currentProactiveCap = state.proactiveVoiceCapability
+                        if (!currentProactiveCap.available) {
+                            Text(
+                                text = proactiveUnavailableText(currentProactiveCap.unavailableReason),
+                                color = c.textMuted,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                            )
                         }
                         if (state.ambientEnabled && state.ambientMode == AmbientMode.Tactical) {
                             val qwenConnected = state.ambientQwenConnection == "connected" || state.ambientQwenConnection == "ready"

@@ -564,6 +564,8 @@ interface WalnutStrings {
     val realtimeUseThis: String
     val realtimeInUse: String
     val ambientTacticalNeedsDoubao: String
+    val ambientTacticalNeedsOnDeviceModel: String
+    val ambientTacticalUnavailable: String
     val consentTitle: String
     val consentBody: String
     val consentAgree: String
@@ -1357,6 +1359,8 @@ interface WalnutStrings {
             override val realtimeUseThis = "设为当前实时模型"
             override val realtimeInUse = "当前使用中"
             override val ambientTacticalNeedsDoubao = "开启主动响应前，请先配置豆包实时语音"
+            override val ambientTacticalNeedsOnDeviceModel = "端侧主动响应模型尚未就绪，暂不可用"
+            override val ambientTacticalUnavailable = "当前主动响应能力未就绪，仅支持被动监听"
             override val consentTitle = "开启主动响应前，请确认"
             override val consentBody = "开启「主动响应」后，手机周围的声音会实时发送给火山引擎豆包实时模型，用来生成提醒。\n「被动监听」只在手机本地转写，不上传声音。\n你可以随时切换到关闭或被动监听。"
             override val consentAgree = "同意并开启"
@@ -2076,6 +2080,8 @@ interface WalnutStrings {
             override val realtimeUseThis = "設為目前即時模型"
             override val realtimeInUse = "目前使用中"
             override val ambientTacticalNeedsDoubao = "開啟主動回應前，請先設定豆包即時語音"
+            override val ambientTacticalNeedsOnDeviceModel = "端側主動回應模型尚未就緒，暫不可用"
+            override val ambientTacticalUnavailable = "目前主動回應能力未就緒，僅支援被動監聽"
             override val consentTitle = "開啟主動回應前，請確認"
             override val consentBody = "開啟「主動回應」後，手機周圍的聲音會即時傳送給你選擇的雲端即時模型（阿里雲通義千問或火山引擎豆包），用來產生提醒。\n「被動監聽」只在手機本機轉寫，不上傳聲音。\n你可以隨時切換到關閉或被動監聽。"
             override val consentAgree = "同意並開啟"
@@ -2795,6 +2801,8 @@ interface WalnutStrings {
             override val realtimeUseThis = "Use as active realtime model"
             override val realtimeInUse = "Currently active"
             override val ambientTacticalNeedsDoubao = "Configure Doubao Realtime Voice before enabling Active mode"
+            override val ambientTacticalNeedsOnDeviceModel = "On-device active voice model is not ready yet"
+            override val ambientTacticalUnavailable = "Active mode is not ready yet; only Passive listening is available"
             override val consentTitle = "Before turning on Active mode"
             override val consentBody = "After enabling Active mode, sounds around the phone are sent in real time to the Volcengine Doubao realtime model to generate reminders.\nPassive listening transcribes on-device only and uploads no audio.\nYou can switch to Off or Passive listening at any time."
             override val consentAgree = "Agree and enable"

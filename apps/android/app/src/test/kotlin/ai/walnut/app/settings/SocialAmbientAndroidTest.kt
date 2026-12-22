@@ -91,4 +91,58 @@ class SocialAmbientAndroidTest {
         assertEquals("tactical", mode)
         assertEquals("sess-42", sid)
     }
+
+    @Test
+    fun proactiveVoiceCapabilityDecouplesCloudAndOnDeviceBackends() {
+        val cloudMissing = resolveProactiveVoiceCapability(
+            providerWire = "doubao",
+            cloudApiKeyConfigured = false,
+            onDeviceModelReady = false,
+        )
+        assertEquals(ProactiveVoiceBackendId.DoubaoCloud, cloudMissing.backend)
+        assertEquals(false, cloudMissing.available)
+        assertEquals(true, cloudMissing.requiresCloudAudioConsent)
+        assertEquals(ProactiveVoiceUnavailableReason.MissingCloudApiKey, cloudMissing.unavailableReason)
+
+        val cloudReady = resolveProactiveVoiceCapability(
+            providerWire = "doubao",
+            cloudApiKeyConfigured = true,
+            onDeviceModelReady = false,
+        )
+        assertEquals(true, cloudReady.available)
+        assertEquals(true, cloudReady.requiresCloudAudioConsent)
+        assertNull(cloudReady.unavailableReason)
+
+        val onDeviceNotReady = resolveProactiveVoiceCapability(
+            providerWire = "on_device",
+            cloudApiKeyConfigured = false,
+            onDeviceModelReady = false,
+        )
+        assertEquals(ProactiveVoiceBackendId.OnDevice, onDeviceNotReady.backend)
+        assertEquals(false, onDeviceNotReady.available)
+        assertEquals(false, onDeviceNotReady.requiresCloudAudioConsent)
+        assertEquals(ProactiveVoiceUnavailableReason.OnDeviceModelNotReady, onDeviceNotReady.unavailableReason)
+
+        val onDeviceReady = resolveProactiveVoiceCapability(
+            providerWire = "on_device",
+            cloudApiKeyConfigured = false,
+            onDeviceModelReady = true,
+        )
+        assertEquals(true, onDeviceReady.available)
+        assertEquals(false, onDeviceReady.requiresCloudAudioConsent)
+        assertNull(onDeviceReady.unavailableReason)
+    }
+
+    @Test
+    fun chatToggleCyclesTwoStatesWhenProactiveUnavailableAndThreeWhenAvailable() {
+        // Unavailable: Off -> Passive -> Off
+        assertEquals(AmbientMode.Passive, nextAmbientModeForToggle(ambientEnabled = false, currentMode = AmbientMode.Passive, proactiveAvailable = false))
+        assertEquals(AmbientMode.Off, nextAmbientModeForToggle(ambientEnabled = true, currentMode = AmbientMode.Passive, proactiveAvailable = false))
+        assertEquals(AmbientMode.Off, nextAmbientModeForToggle(ambientEnabled = true, currentMode = AmbientMode.Tactical, proactiveAvailable = false))
+
+        // Available: Off -> Passive -> Tactical -> Off
+        assertEquals(AmbientMode.Passive, nextAmbientModeForToggle(ambientEnabled = false, currentMode = AmbientMode.Passive, proactiveAvailable = true))
+        assertEquals(AmbientMode.Tactical, nextAmbientModeForToggle(ambientEnabled = true, currentMode = AmbientMode.Passive, proactiveAvailable = true))
+        assertEquals(AmbientMode.Off, nextAmbientModeForToggle(ambientEnabled = true, currentMode = AmbientMode.Tactical, proactiveAvailable = true))
+    }
 }

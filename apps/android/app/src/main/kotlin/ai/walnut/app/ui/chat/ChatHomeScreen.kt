@@ -5,6 +5,9 @@ import ai.walnut.app.i18n.LocalWalnutStrings
 import ai.walnut.app.ambient.AmbientModelManager
 import ai.walnut.app.runtime.WalnutRuntimeController
 import ai.walnut.app.settings.AmbientMode
+import ai.walnut.app.settings.ProactiveVoiceBackendId
+import ai.walnut.app.settings.ProactiveVoiceUnavailableReason
+import ai.walnut.app.settings.nextAmbientModeForToggle
 import ai.walnut.app.settings.WalnutAmbientAudioService
 import ai.walnut.app.settings.WalnutAppLinkStore
 import ai.walnut.app.ui.components.BubbleContextAction
@@ -273,9 +276,21 @@ fun ChatHomeScreen(
     var showAmbientConsentDialog by remember { mutableStateOf(false) }
     var onAmbientMicGranted by remember { mutableStateOf<(() -> Unit)?>(null) }
 
+    LaunchedEffect(state.subpageStack.size) {
+        state.refreshProactiveVoiceCapability(context)
+    }
+
+    fun proactiveUnavailableText(reason: ProactiveVoiceUnavailableReason?): String = when (reason) {
+        ProactiveVoiceUnavailableReason.MissingCloudApiKey -> s.ambientTacticalNeedsDoubao
+        ProactiveVoiceUnavailableReason.OnDeviceModelNotReady -> s.ambientTacticalNeedsOnDeviceModel
+        null -> s.ambientTacticalUnavailable
+    }
+
     fun ambientErrorText(code: String, msg: String): String = when (code) {
         "CONSENT_REQUIRED" -> s.ambientTacticalNeedsConsent
         "DOUBAO_KEY_MISSING" -> s.ambientTacticalNeedsDoubao
+        "ON_DEVICE_MODEL_NOT_READY" -> s.ambientTacticalNeedsOnDeviceModel
+        "PROACTIVE_UNAVAILABLE" -> s.ambientTacticalUnavailable
         "LOCAL_MODEL_NOT_READY" -> s.ambientTacticalNeedsModel
         else -> s.ambientEnableFailed(msg.ifBlank { code })
     }
@@ -283,17 +298,21 @@ fun ChatHomeScreen(
     fun applyAmbientState(enabled: Boolean, mode: AmbientMode) {
         state.applyAmbientMode(context, enabled, mode) { code, msg ->
             state.showToast(ambientErrorText(code, msg))
-            if (code.startsWith("DOUBAO")) state.openSubpage(ai.walnut.app.ui.model.Subpage.DoubaoModel)
+            val cap = state.proactiveVoiceCapability
+            if (cap.backend == ProactiveVoiceBackendId.DoubaoCloud && code == "DOUBAO_KEY_MISSING") {
+                state.openSubpage(ai.walnut.app.ui.model.Subpage.DoubaoModel)
+            }
         }
     }
 
     fun enterTacticalAfterChecks() {
-        if (!state.ambientConsentGranted) {
-            showAmbientConsentDialog = true
+        val cap = state.refreshProactiveVoiceCapability(context)
+        if (!cap.available) {
+            state.showToast(proactiveUnavailableText(cap.unavailableReason))
             return
         }
-        if (!WalnutRuntimeController.hasActiveRealtimeConfig(context)) {
-            state.showToast(s.ambientTacticalNeedsDoubao)
+        if (cap.requiresCloudAudioConsent && !state.ambientConsentGranted) {
+            showAmbientConsentDialog = true
             return
         }
         val modelsReady = runCatching {
@@ -1021,11 +1040,12 @@ fun ChatHomeScreen(
                                 )
                                 .clickable {
                                     dismissKeyboard()
-                                    val nextMode = when {
-                                        !ambientOn -> AmbientMode.Passive
-                                        state.ambientMode == AmbientMode.Passive -> AmbientMode.Tactical
-                                        else -> AmbientMode.Off
-                                    }
+                                    val cap = state.refreshProactiveVoiceCapability(context)
+                                    val nextMode = nextAmbientModeForToggle(
+                                        ambientEnabled = ambientOn,
+                                        currentMode = state.ambientMode,
+                                        proactiveAvailable = cap.available,
+                                    )
                                     requestAmbientMode(nextMode)
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),

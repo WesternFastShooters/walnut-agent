@@ -979,6 +979,13 @@ class WalnutUiState(
     var ambientBucketCount by mutableIntStateOf(0)
     var ambientConsentGranted by mutableStateOf(false)
     var ambientQwenConfigured by mutableStateOf(false)
+    var proactiveVoiceCapability by mutableStateOf(
+        ai.walnut.app.settings.resolveProactiveVoiceCapability(
+            providerWire = "doubao",
+            cloudApiKeyConfigured = false,
+            onDeviceModelReady = false,
+        ),
+    )
     var ambientQwenConnection by mutableStateOf("disconnected")
     var ambientDegradedReason by mutableStateOf("")
     var ambientSocialSessionId by mutableStateOf<String?>(null)
@@ -1037,9 +1044,18 @@ class WalnutUiState(
         WalnutAmbientAudioService.syncWithConfig(app, nextConfig)
     }
 
+    /** 刷新当前主动响应能力状态；UI 只消费该能力对象，不直接感知具体提供方实现。 */
+    fun refreshProactiveVoiceCapability(context: Context): ai.walnut.app.settings.ProactiveVoiceCapability {
+        val app = context.applicationContext ?: context
+        val cap = WalnutRuntimeController.getProactiveVoiceCapability(app)
+        proactiveVoiceCapability = cap
+        ambientQwenConfigured = cap.available
+        return cap
+    }
+
     /**
      * 三态模式切换：off / passive 本地立即生效并尽力同步引擎；
-     * tactical 先向引擎登记授权并建立实时会话，失败时明确回调错误码，不假装已进入主动响应。
+     * tactical 先校验当前主动响应能力与必要授权，再建立实时会话，失败时明确回调错误码，不假装已进入主动响应。
      */
     fun applyAmbientMode(
         context: Context,
@@ -1048,19 +1064,29 @@ class WalnutUiState(
         onError: ((String, String) -> Unit)? = null,
     ) {
         val app = context.applicationContext ?: context
-        if (enabled && mode == AmbientMode.Tactical && !ambientConsentGranted) {
-            onError?.invoke("CONSENT_REQUIRED", "开启主动响应前，需要先同意云端音频授权")
-            return
+        val cap = refreshProactiveVoiceCapability(app)
+        if (enabled && mode == AmbientMode.Tactical) {
+            if (!cap.available) {
+                val code = cap.unavailableReason?.errorCode ?: "PROACTIVE_UNAVAILABLE"
+                onError?.invoke(code, "当前主动响应能力未就绪")
+                return
+            }
+            if (cap.requiresCloudAudioConsent && !ambientConsentGranted) {
+                onError?.invoke("CONSENT_REQUIRED", "开启主动响应前，需要先同意云端音频授权")
+                return
+            }
         }
         scope.launch {
             val wire = if (!enabled) "off" else mode.wireValue
             if (enabled && mode == AmbientMode.Tactical) {
                 try {
-                    api.setConsent(
-                        AmbientConsentPolicy.KEY_QWEN_AUDIO_UPLOAD,
-                        AmbientConsentPolicy.CURRENT_VERSION,
-                        true,
-                    )
+                    if (cap.requiresCloudAudioConsent) {
+                        api.setConsent(
+                            AmbientConsentPolicy.KEY_QWEN_AUDIO_UPLOAD,
+                            AmbientConsentPolicy.CURRENT_VERSION,
+                            true,
+                        )
+                    }
                     val status = api.setAmbientMode("tactical")
                     withContext(mainDispatcher) {
                         ambientQwenConnection = status.qwenConnection ?: ambientQwenConnection
@@ -1176,7 +1202,11 @@ class WalnutUiState(
             ambientMode = AmbientMode.parse(savedAmbient)
         }
         ambientConsentGranted = WalnutConsentStore.hasQwenAudioConsent(app)
-        ambientQwenConfigured = WalnutRuntimeController.hasActiveRealtimeConfig(app)
+        val initialCap = refreshProactiveVoiceCapability(app)
+        if (!initialCap.available && ambientMode == AmbientMode.Tactical) {
+            ambientMode = AmbientMode.Passive
+            persistAmbientMode(AmbientMode.Passive)
+        }
         val deletedPrefs = app.getSharedPreferences(AMBIENT_PREFS_NAME, Context.MODE_PRIVATE)
         deletedTaskIds.clear()
         deletedTaskIds.addAll(deletedPrefs.getStringSet(KEY_DELETED_TASK_IDS, emptySet()).orEmpty())

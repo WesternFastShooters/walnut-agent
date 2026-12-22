@@ -15,9 +15,14 @@ export const AMBIENT_MODES_V3 = Object.freeze(['off', 'passive', 'tactical'])
 export const CONSENT_KEY_QWEN_AUDIO = 'qwen_audio_upload'
 export const CONSENT_VERSION = 1
 
-/** 实时语音提供方：当前固定使用豆包（doubao）。 */
-export function normalizeRealtimeProvider(_raw, _fallback = 'doubao') {
-  return 'doubao'
+/** 实时语音提供方：默认 doubao，预留 on_device 端侧主动响应后端。 */
+export function normalizeRealtimeProvider(raw, fallback = 'doubao') {
+  const normalized = String(raw ?? '').trim().toLowerCase()
+  if (normalized === 'on_device' || normalized === 'on-device' || normalized === 'local') {
+    return 'on_device'
+  }
+  if (normalized === 'doubao') return 'doubao'
+  return fallback === 'on_device' ? 'on_device' : 'doubao'
 }
 
 const PROACTIVE_POLICY_KEY = 'proactive_policy'
@@ -357,8 +362,27 @@ export class WalnutSocialAgent {
     return this.realtimeProvider
   }
 
+  getProactiveCapability() {
+    if (this.realtimeProvider === 'on_device') {
+      const ready = Boolean(this.onDeviceClientFactory)
+      return {
+        backend: 'on_device',
+        available: ready,
+        requiresCloudConsent: false,
+        unavailableCode: ready ? null : 'ON_DEVICE_MODEL_NOT_READY',
+      }
+    }
+    const configured = Boolean(this.getDoubaoConfig().apiKey)
+    return {
+      backend: 'doubao',
+      available: configured,
+      requiresCloudConsent: true,
+      unavailableCode: configured ? null : 'DOUBAO_KEY_MISSING',
+    }
+  }
+
   isRealtimeConfigured() {
-    return Boolean(this.getDoubaoConfig().apiKey)
+    return this.getProactiveCapability().available
   }
 
   getActiveRealtimeModel() {
@@ -425,6 +449,7 @@ export class WalnutSocialAgent {
       consentVersion: CONSENT_VERSION,
       realtimeProvider: this.realtimeProvider,
       realtimeConfigured: this.isRealtimeConfigured(),
+      proactiveCapability: this.getProactiveCapability(),
       qwenConfigured: Boolean(d.apiKey),
       doubaoConfigured: Boolean(d.apiKey),
       doubao: this.getPublicDoubaoConfig(),
@@ -521,11 +546,14 @@ export class WalnutSocialAgent {
   }
 
   #checkTacticalPreconditions(body = {}) {
-    if (body.consentGranted === false || !this.hasValidConsent()) {
+    const cap = this.getProactiveCapability()
+    if (cap.requiresCloudConsent && (body.consentGranted === false || !this.hasValidConsent())) {
       return { ok: false, code: 'CONSENT_REQUIRED', error: '开启主动响应前，需要先同意云端音频授权' }
     }
-    const d = this.getDoubaoConfig()
-    if (!d.apiKey) {
+    if (!cap.available) {
+      if (cap.backend === 'on_device') {
+        return { ok: false, code: 'ON_DEVICE_MODEL_NOT_READY', error: '端侧主动响应模型尚未就绪' }
+      }
       return { ok: false, code: 'DOUBAO_KEY_MISSING', error: '尚未配置豆包 API Key，请前往「设置 → 模型与引擎 → 豆包实时语音」填写' }
     }
     return { ok: true }

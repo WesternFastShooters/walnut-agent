@@ -143,7 +143,7 @@ object WalnutRuntimeController {
         if (restartNow) restart(context)
     }
 
-    /** 当前用于主动响应的实时语音提供方（默认 doubao，千问已移除）。 */
+    /** 当前用于主动响应的实时语音提供方（默认 doubao，预留 on_device 端侧模型）。 */
     fun getRealtimeProvider(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return prefs.getString(KEY_REALTIME_PROVIDER, "doubao")?.trim()?.lowercase()?.ifEmpty { "doubao" } ?: "doubao"
@@ -156,7 +156,16 @@ object WalnutRuntimeController {
         if (restartNow) restart(context)
     }
 
-    fun hasActiveRealtimeConfig(context: Context): Boolean = hasDoubaoConfig(context)
+    /** 统一查询当前主动响应能力（UI 与模式切换只依赖该能力对象，不直接耦合具体提供方）。 */
+    fun getProactiveVoiceCapability(context: Context): ai.walnut.app.settings.ProactiveVoiceCapability {
+        return ai.walnut.app.settings.resolveProactiveVoiceCapability(
+            providerWire = getRealtimeProvider(context),
+            cloudApiKeyConfigured = hasDoubaoConfig(context),
+            onDeviceModelReady = false,
+        )
+    }
+
+    fun hasActiveRealtimeConfig(context: Context): Boolean = getProactiveVoiceCapability(context).available
 
     private fun startServiceCompat(context: Context, intent: Intent) {
         runCatching {
