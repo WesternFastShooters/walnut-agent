@@ -3,7 +3,13 @@
 // 音频以 base64 PCM16 放进 input_audio_buffer.append，由服务端模型自己判断何时开口。
 import { EventEmitter } from 'node:events'
 import { connectWebSocket } from './mini-ws.mjs'
-import { maskSecret } from './qwen-realtime.mjs'
+
+export function maskSecret(secret) {
+  const s = String(secret ?? '').trim()
+  if (!s) return ''
+  if (s.length <= 8) return '****'
+  return `${s.slice(0, 5)}…${s.slice(-4)}`
+}
 
 export const DOUBAO_DEFAULT_MODEL = '1.3.0.0'
 export const DOUBAO_DEFAULT_VOICE = 'zh_female_vv_jupiter_bigtts'
@@ -35,7 +41,7 @@ export function describeDoubaoError(code, fallbackMessage = '') {
   }
   if (c === '45000003') return '豆包实时会话长时间没有互动已断开'
   if (c === '55000001') return '豆包实时会话已关闭'
-  if (c === 'QWEN_KEY_MISSING') return '尚未填写豆包 API Key'
+  if (c === 'DOUBAO_KEY_MISSING') return '尚未填写豆包 API Key'
   return fallbackMessage || (c ? `豆包实时接口返回错误（${c}）` : '豆包实时接口返回错误')
 }
 
@@ -125,7 +131,7 @@ export class DoubaoRealtimeClient extends EventEmitter {
 
   get endpointUrl() {
     if (!this.apiKey) {
-      const err = new Error(describeDoubaoError('QWEN_KEY_MISSING'))
+      const err = new Error(describeDoubaoError('DOUBAO_KEY_MISSING'))
       err.code = 'DOUBAO_KEY_MISSING'
       throw err
     }
@@ -608,7 +614,7 @@ export class DoubaoRealtimeClient extends EventEmitter {
   static async testConnection(config, { timeoutMs = 10_000 } = {}) {
     const resolved = resolveDoubaoConfig({ base: config })
     if (!resolved.apiKey) {
-      return { ok: false, code: 'DOUBAO_KEY_MISSING', error: describeDoubaoError('QWEN_KEY_MISSING') }
+      return { ok: false, code: 'DOUBAO_KEY_MISSING', error: describeDoubaoError('DOUBAO_KEY_MISSING') }
     }
     const client = new DoubaoRealtimeClient({
       apiKey: resolved.apiKey,

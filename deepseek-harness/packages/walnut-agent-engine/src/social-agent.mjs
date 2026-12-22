@@ -1,18 +1,12 @@
-// 社交前台（随身老爷爷）：主动响应模式下的 Qwen 实时会话、音频转发、上下文记忆、工具与交接。
+// 社交前台（随身老爷爷）：主动响应模式下的豆包实时会话、音频转发、上下文记忆、工具与交接。
 import { randomBytes } from 'node:crypto'
 
 import { EVERYTHING_CHANNEL_ID } from './store/walnut-store.mjs'
 import { acceptWebSocket } from './mini-ws.mjs'
 import {
-  QwenRealtimeClient,
-  QWEN_DEFAULT_MODEL,
-  maskSecret,
-  normalizeQwenRegion,
-  resolveQwenConfig,
-} from './qwen-realtime.mjs'
-import {
   DoubaoRealtimeClient,
   DOUBAO_DEFAULT_MODEL,
+  maskSecret,
   resolveDoubaoConfig,
 } from './doubao-realtime.mjs'
 import { computeProactivePolicy, decideProactiveDelivery } from './rsi/rules.mjs'
@@ -21,12 +15,9 @@ export const AMBIENT_MODES_V3 = Object.freeze(['off', 'passive', 'tactical'])
 export const CONSENT_KEY_QWEN_AUDIO = 'qwen_audio_upload'
 export const CONSENT_VERSION = 1
 
-/** 实时语音提供方：目前支持通义千问（qwen）和豆包（doubao）。 */
-export function normalizeRealtimeProvider(raw, fallback = 'qwen') {
-  const v = String(raw ?? '').trim().toLowerCase()
-  if (v === 'doubao' || v === 'volcengine' || v === 'volc' || v === 'bytedance') return 'doubao'
-  if (v === 'qwen' || v === 'dashscope' || v === 'aliyun') return 'qwen'
-  return fallback
+/** 实时语音提供方：当前固定使用豆包（doubao）。 */
+export function normalizeRealtimeProvider(_raw, _fallback = 'doubao') {
+  return 'doubao'
 }
 
 const PROACTIVE_POLICY_KEY = 'proactive_policy'
@@ -166,13 +157,11 @@ export class WalnutSocialAgent {
     eventConsumer = null,
     channelId = EVERYTHING_CHANNEL_ID,
     mode = null,
-    qwen = null,
     doubao = null,
     provider = null,
     config = {},
     env = process.env,
     fetchImpl = null,
-    qwenClientFactory = null,
     doubaoClientFactory = null,
     traceRecorder = null,
     autoRestore = true,
@@ -186,12 +175,10 @@ export class WalnutSocialAgent {
     this.channelId = String(channelId || EVERYTHING_CHANNEL_ID)
     this.env = env
     this.fetchImpl = fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null)
-    this.qwenClientFactory = qwenClientFactory
     this.doubaoClientFactory = doubaoClientFactory
     this.traceRecorder = traceRecorder
-    this.qwenBase = { apiKey: qwen?.apiKey ?? '', region: qwen?.region ?? '', workspaceId: qwen?.workspaceId ?? '', model: qwen?.model ?? '', url: qwen?.url ?? '' }
     this.doubaoBase = { apiKey: doubao?.apiKey ?? '', model: doubao?.model ?? '', voice: doubao?.voice ?? '', url: doubao?.url ?? '' }
-    this.realtimeProvider = normalizeRealtimeProvider(provider ?? env.WALNUT_REALTIME_PROVIDER ?? 'qwen', 'qwen')
+    this.realtimeProvider = normalizeRealtimeProvider(provider ?? env.WALNUT_REALTIME_PROVIDER ?? 'doubao', 'doubao')
     this.config = { ...DEFAULT_SOCIAL_CONFIG, ...(config ?? {}) }
     this.config.maxContextTokens = Math.max(512, Math.trunc(Number(this.config.maxContextTokens) || 8192))
     this.config.maxCueTokens = Math.max(20, Math.trunc(Number(this.config.maxCueTokens) || 120))
@@ -338,19 +325,6 @@ export class WalnutSocialAgent {
   // 配置与状态
   // ---------------------------------------------------------------------------
 
-  getQwenConfig() {
-    const resolved = resolveQwenConfig({ env: this.env, base: this.qwenBase })
-    return resolved
-  }
-
-  updateQwenConfig(patch = {}) {
-    if (patch.apiKey !== undefined) this.qwenBase.apiKey = String(patch.apiKey ?? '').trim()
-    if (patch.region !== undefined) this.qwenBase.region = normalizeQwenRegion(patch.region)
-    if (patch.workspaceId !== undefined) this.qwenBase.workspaceId = String(patch.workspaceId ?? '').trim()
-    if (patch.model !== undefined) this.qwenBase.model = String(patch.model ?? '').trim() || QWEN_DEFAULT_MODEL
-    if (patch.url !== undefined) this.qwenBase.url = String(patch.url ?? '').trim()
-  }
-
   getDoubaoConfig() {
     return resolveDoubaoConfig({ env: this.env, base: this.doubaoBase })
   }
@@ -379,36 +353,17 @@ export class WalnutSocialAgent {
   }
 
   setRealtimeProvider(raw) {
-    this.realtimeProvider = normalizeRealtimeProvider(raw, this.realtimeProvider)
+    this.realtimeProvider = normalizeRealtimeProvider(raw, 'doubao')
     return this.realtimeProvider
   }
 
   isRealtimeConfigured() {
-    if (this.realtimeProvider === 'doubao') return Boolean(this.getDoubaoConfig().apiKey)
-    const q = this.getQwenConfig()
-    return Boolean(q.apiKey && (q.workspaceId || q.url))
-  }
-
-  getPublicQwenConfig() {
-    const q = this.getQwenConfig()
-    return {
-      configured: Boolean(q.apiKey && (q.workspaceId || q.url)),
-      apiKeyMasked: maskSecret(q.apiKey),
-      hasApiKey: Boolean(q.apiKey),
-      region: q.region,
-      workspaceId: q.workspaceId,
-      model: q.model || QWEN_DEFAULT_MODEL,
-      customUrl: q.url || '',
-    }
+    return Boolean(this.getDoubaoConfig().apiKey)
   }
 
   getActiveRealtimeModel() {
-    if (this.realtimeProvider === 'doubao') {
-      const d = this.getDoubaoConfig()
-      return d.model || DOUBAO_DEFAULT_MODEL
-    }
-    const q = this.getQwenConfig()
-    return q.model || QWEN_DEFAULT_MODEL
+    const d = this.getDoubaoConfig()
+    return d.model || DOUBAO_DEFAULT_MODEL
   }
 
   updateConfig(patch = {}) {
@@ -419,13 +374,6 @@ export class WalnutSocialAgent {
     }
     if (patch.summaryModel !== undefined) this.config.summaryModel = String(patch.summaryModel ?? '').trim()
     if (patch.channelId !== undefined && String(patch.channelId).trim()) this.channelId = String(patch.channelId).trim()
-    const qwenPatch = {}
-    if (patch.region !== undefined) qwenPatch.region = patch.region
-    if (patch.workspaceId !== undefined) qwenPatch.workspaceId = patch.workspaceId
-    if (patch.model !== undefined) qwenPatch.model = patch.model
-    if (patch.apiKey !== undefined) qwenPatch.apiKey = patch.apiKey
-    if (patch.url !== undefined) qwenPatch.url = patch.url
-    if (Object.keys(qwenPatch).length > 0) this.updateQwenConfig(qwenPatch)
     const doubaoPatch = {}
     if (patch.doubaoApiKey !== undefined) doubaoPatch.apiKey = patch.doubaoApiKey
     if (patch.doubaoModel !== undefined) doubaoPatch.model = patch.doubaoModel
@@ -466,7 +414,6 @@ export class WalnutSocialAgent {
   }
 
   getStatus() {
-    const q = this.getQwenConfig()
     const d = this.getDoubaoConfig()
     return {
       mode: this.mode,
@@ -478,8 +425,7 @@ export class WalnutSocialAgent {
       consentVersion: CONSENT_VERSION,
       realtimeProvider: this.realtimeProvider,
       realtimeConfigured: this.isRealtimeConfigured(),
-      qwenConfigured: Boolean(q.apiKey && (q.workspaceId || q.url)),
-      qwen: this.getPublicQwenConfig(),
+      qwenConfigured: Boolean(d.apiKey),
       doubaoConfigured: Boolean(d.apiKey),
       doubao: this.getPublicDoubaoConfig(),
       lastCue: this.lastCue ? { ...this.lastCue } : null,
@@ -578,19 +524,9 @@ export class WalnutSocialAgent {
     if (body.consentGranted === false || !this.hasValidConsent()) {
       return { ok: false, code: 'CONSENT_REQUIRED', error: '开启主动响应前，需要先同意云端音频授权' }
     }
-    if (this.realtimeProvider === 'doubao') {
-      const d = this.getDoubaoConfig()
-      if (!d.apiKey) {
-        return { ok: false, code: 'DOUBAO_KEY_MISSING', error: '尚未配置豆包 API Key，请前往「设置 → 模型与引擎 → 豆包实时语音」填写' }
-      }
-      return { ok: true }
-    }
-    const q = this.getQwenConfig()
-    if (!q.apiKey) {
-      return { ok: false, code: 'QWEN_KEY_MISSING', error: '尚未配置通义千问 API Key，请前往「设置 → 模型与引擎 → 通义千问」填写' }
-    }
-    if (!q.workspaceId && !q.url) {
-      return { ok: false, code: 'QWEN_WORKSPACE_ID_MISSING', error: '尚未填写千问业务空间 ID，请前往「设置 → 模型与引擎 → 通义千问」填写' }
+    const d = this.getDoubaoConfig()
+    if (!d.apiKey) {
+      return { ok: false, code: 'DOUBAO_KEY_MISSING', error: '尚未配置豆包 API Key，请前往「设置 → 模型与引擎 → 豆包实时语音」填写' }
     }
     return { ok: true }
   }
@@ -644,12 +580,10 @@ export class WalnutSocialAgent {
 
   async #connectQwen({ session, isReconnect = false } = {}) {
     if (this.disposed) return { ok: false, code: 'DISPOSED', error: '引擎正在关闭' }
-    const provider = this.realtimeProvider
-    const q = provider === 'doubao' ? this.getDoubaoConfig() : this.getQwenConfig()
+    const provider = 'doubao'
+    const q = this.getDoubaoConfig()
     if (!q.apiKey) {
-      return provider === 'doubao'
-        ? { ok: false, code: 'DOUBAO_KEY_MISSING', error: '尚未配置豆包 API Key' }
-        : { ok: false, code: 'QWEN_KEY_MISSING', error: '尚未配置通义千问 API Key' }
+      return { ok: false, code: 'DOUBAO_KEY_MISSING', error: '尚未配置豆包 API Key' }
     }
     if (this.qwenConnecting && !isReconnect) return this.qwenConnecting
 
@@ -665,35 +599,18 @@ export class WalnutSocialAgent {
         sceneCard: snapshot.sceneCard,
         summary: snapshot.summary,
       })
-      const factory = provider === 'doubao' ? this.doubaoClientFactory : this.qwenClientFactory
-      let client
-      if (provider === 'doubao') {
-        const opts = {
-          provider,
-          apiKey: q.apiKey,
-          model: q.model || DOUBAO_DEFAULT_MODEL,
-          voice: q.voice,
-          url: q.url,
-          instructions,
-          tools: QWEN_TOOLS,
-          onToolCall: (call) => this.#executeTool(call),
-        }
-        client = factory ? await factory(opts) : new DoubaoRealtimeClient(opts)
-      } else {
-        const opts = {
-          provider,
-          apiKey: q.apiKey,
-          region: q.region,
-          workspaceId: q.workspaceId,
-          model: q.model || QWEN_DEFAULT_MODEL,
-          url: q.url,
-          instructions,
-          tools: QWEN_TOOLS,
-          turnDetection: null,
-          onToolCall: (call) => this.#executeTool(call),
-        }
-        client = factory ? await factory(opts) : new QwenRealtimeClient(opts)
+      const factory = this.doubaoClientFactory
+      const opts = {
+        provider,
+        apiKey: q.apiKey,
+        model: q.model || DOUBAO_DEFAULT_MODEL,
+        voice: q.voice,
+        url: q.url,
+        instructions,
+        tools: QWEN_TOOLS,
+        onToolCall: (call) => this.#executeTool(call),
       }
+      const client = factory ? await factory(opts) : new DoubaoRealtimeClient(opts)
 
       client.on('response', (result) => {
         Promise.resolve(this.#onQwenResponse(result)).catch((err) => {
@@ -1630,9 +1547,8 @@ export class WalnutSocialAgent {
       if (!this.hasValidConsent()) {
         return { ok: false, status: 403, error: 'CONSENT_REQUIRED' }
       }
-      const q = this.getQwenConfig()
-      if (!q.apiKey || (!q.workspaceId && !q.url)) {
-        return { ok: false, status: 403, error: 'QWEN_NOT_CONFIGURED' }
+      if (!this.isRealtimeConfigured()) {
+        return { ok: false, status: 403, error: 'DOUBAO_NOT_CONFIGURED' }
       }
       const requestedSession = String(parsed.searchParams.get('sessionId') ?? '').trim()
       if (requestedSession && this.session?.id && requestedSession !== this.session.id) {
@@ -1909,52 +1825,9 @@ export class WalnutSocialAgent {
   // 供服务端调用
   // ---------------------------------------------------------------------------
 
-  clearQwenConfigOnStop() {
-    this.updateQwenConfig({ apiKey: '' })
-    if (this.mode === 'tactical') {
-      void this.setMode('passive', { reason: 'qwen_key_cleared' })
-    }
-  }
-
-  async applyQwenConfigUpdate(patch = {}) {
-    this.updateQwenConfig(patch)
-    if (this.mode === 'tactical') {
-      const check = this.getQwenConfig()
-      this.#clearReconnectTimer()
-      if (this.qwen) {
-        this.intentionalClose = true
-        try { this.qwen.close(1000, 'config-update') } catch {}
-        this.qwen = null
-      }
-      this.qwenConnecting = null
-      this.reconnectAttempt = 0
-      this.reconnectStartedAt = 0
-      if (!check.apiKey || (!check.workspaceId && !check.url)) {
-        this.#fallbackToPassive('千问配置已清空，已切回被动监听')
-      } else {
-        const res = await this.#connectQwen({ isReconnect: true })
-        if (!res.ok) this.#fallbackToPassive(res.error || '千问配置连接失败，已切回被动监听')
-      }
-    }
-    this.emitStatus()
-    return this.getStatus()
-  }
-
-  async testQwenConnection(patch = {}) {
-    const base = this.getQwenConfig()
-    const merged = {
-      apiKey: patch.apiKey !== undefined ? String(patch.apiKey).trim() : base.apiKey,
-      region: patch.region !== undefined ? patch.region : base.region,
-      workspaceId: patch.workspaceId !== undefined ? String(patch.workspaceId).trim() : base.workspaceId,
-      model: patch.model !== undefined && String(patch.model).trim() ? String(patch.model).trim() : base.model,
-      url: patch.url !== undefined ? String(patch.url).trim() : base.url,
-    }
-    return await QwenRealtimeClient.testConnection(merged, { timeoutMs: 10_000 })
-  }
-
   clearDoubaoConfigOnStop() {
     this.updateDoubaoConfig({ apiKey: '' })
-    if (this.mode === 'tactical' && this.realtimeProvider === 'doubao') {
+    if (this.mode === 'tactical') {
       void this.setMode('passive', { reason: 'doubao_key_cleared' })
     }
   }

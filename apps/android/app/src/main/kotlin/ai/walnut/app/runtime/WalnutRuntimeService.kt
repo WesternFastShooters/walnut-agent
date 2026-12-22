@@ -45,8 +45,6 @@ object WalnutRuntimeController {
     private const val KEY_DOUBAO_MODEL = "doubao_realtime_model"
     private const val KEY_REALTIME_PROVIDER = "realtime_provider"
     const val DOUBAO_DEFAULT_MODEL = "1.3.0.0"
-    /** 内测开发期默认 DeepSeek Key（仅 Debug 构建生效；用户在设置页重新填写后会立即覆盖）。 */
-    // 本地调试默认 Key 从被 .gitignore 忽略的 local.properties (walnut.devDeepseekApiKey) 注入，避免源码硬编码密钥。
 
     const val ACTION_START = "ai.walnut.app.runtime.START"
     const val ACTION_RESTART = "ai.walnut.app.runtime.RESTART"
@@ -103,9 +101,7 @@ object WalnutRuntimeController {
 
     fun getApiKey(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val saved = prefs.getString(KEY_API_KEY, "")?.trim().orEmpty()
-        if (saved.isNotEmpty()) return saved
-        return if (ai.walnut.app.BuildConfig.DEBUG) ai.walnut.app.BuildConfig.DEV_DEFAULT_DEEPSEEK_API_KEY else ""
+        return prefs.getString(KEY_API_KEY, "") ?: ""
     }
 
     fun saveApiKey(context: Context, apiKey: String) {

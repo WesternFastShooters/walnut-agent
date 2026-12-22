@@ -272,7 +272,7 @@ private fun SettingsCenterPage(state: WalnutUiState) {
                 .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // 1. 模型与引擎（DeepSeek 主引擎；豆包实时语音暂隐藏，千问已移除）
+            // 1. 模型与引擎（DeepSeek 主引擎 + 豆包实时语音）
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SectionLabel(s.sectionEngine)
                 TonalGroupCard {
@@ -286,6 +286,23 @@ private fun SettingsCenterPage(state: WalnutUiState) {
                         },
                         forceStack = true,
                         onClick = { state.openSubpage(Subpage.DeepSeekModel) },
+                    )
+                    HairlineDivider()
+                    val doubaoConfig = WalnutRuntimeController.getDoubaoConfig(context)
+                    val doubaoConfigured = doubaoConfig.configured
+                    val doubaoStatus = if (doubaoConfigured) s.qwenStatusConfigured else s.qwenStatusNotConfigured
+                    val doubaoValue = if (doubaoConfig.apiKey.length > 8) {
+                        "${doubaoConfig.apiKey.take(5)}…${doubaoConfig.apiKey.takeLast(4)} · $doubaoStatus"
+                    } else {
+                        doubaoStatus
+                    }
+                    NavRow(
+                        icon = IconKind.ChatBubble,
+                        title = s.doubaoTitle,
+                        value = doubaoValue,
+                        valueColor = if (doubaoConfigured) c.textSecondary else c.amber,
+                        forceStack = true,
+                        onClick = { state.openSubpage(Subpage.DoubaoModel) },
                     )
                 }
             }

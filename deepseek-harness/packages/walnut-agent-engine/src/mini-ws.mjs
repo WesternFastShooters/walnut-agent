@@ -1,5 +1,5 @@
 // 极简 WebSocket（RFC 6455）客户端与服务端升级实现，仅依赖 Node 原生模块。
-// 用途：1) 引擎连接阿里云千问实时 WebSocket；2) 引擎接受安卓本地音频上行 WebSocket。
+// 用途：1) 引擎连接豆包实时语音 WebSocket；2) 引擎接受安卓本地音频上行 WebSocket。
 import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import https from 'node:https'

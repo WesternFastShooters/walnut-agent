@@ -9,11 +9,6 @@ import { join } from 'node:path'
 import { createWalnutRuntime, EVERYTHING_CHANNEL_ID } from '../src/index.mjs'
 import { startWalnutServer } from '../src/server.mjs'
 import { acceptWebSocket, connectWebSocket } from '../src/mini-ws.mjs'
-import {
-  QwenRealtimeClient,
-  buildQwenRealtimeUrl,
-  resolveQwenConfig,
-} from '../src/qwen-realtime.mjs'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { withMockLlmServerOptions } from './helpers/mock-llm-adapter.mjs'
 
@@ -74,138 +69,6 @@ function makeFakeQwen(records = {}) {
   return client
 }
 
-test('QwenRealtimeClient: builds business-space URL, session.update has no-interrupt semantic_vad, streams PCM, text and function calls', async () => {
-  assert.equal(
-    buildQwenRealtimeUrl({ region: 'beijing', workspaceId: 'ws-demo', model: 'qwen3.8-omni-flash-realtime' }),
-    'wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime',
-  )
-  assert.match(
-    buildQwenRealtimeUrl({ region: 'singapore', workspaceId: 'ws-demo' }),
-    /^wss:\/\/ws-demo\.ap-southeast-1\.maas\.aliyuncs\.com\/api-ws\/v1\/realtime\?model=/,
-  )
-  assert.throws(() => buildQwenRealtimeUrl({ workspaceId: '' }), /业务空间/)
-  const resolved = resolveQwenConfig({
-    env: { QWEN_API_KEY: 'k-test', WALNUT_QWEN_WORKSPACE_ID: 'ws-env', WALNUT_QWEN_REGION: 'singapore' },
-  })
-  assert.equal(resolved.apiKey, 'k-test')
-  assert.equal(resolved.region, 'singapore')
-  assert.equal(resolved.workspaceId, 'ws-env')
-
-  const received = []
-  let serverWs = null
-  let forceToolNext = false
-  const server = http.createServer()
-  server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url, 'http://127.0.0.1')
-    serverWs = acceptWebSocket(req, socket, head, (request) => {
-      if (request.headers.authorization !== 'Bearer k-test') return { ok: false, status: 401, error: 'unauthorized' }
-      return { ok: true }
-    })
-    serverWs.on('message', (data, info) => {
-      if (info?.binary) return
-      const msg = JSON.parse(String(data))
-      received.push(msg)
-      if (msg.type === 'session.update') {
-        serverWs.send(JSON.stringify({ type: 'session.created', session: { id: 'sess-1' } }))
-        serverWs.send(JSON.stringify({ type: 'session.updated', session: { id: 'sess-1' } }))
-      } else if (msg.type === 'response.create') {
-        if (forceToolNext) {
-          forceToolNext = false
-          const rid = `r-${received.length}`
-          serverWs.send(JSON.stringify({ type: 'response.created', response: { id: rid } }))
-          serverWs.send(JSON.stringify({
-            type: 'response.output_item.added',
-            item: { type: 'function_call', call_id: 'call-1', name: 'get_current_time' },
-          }))
-          serverWs.send(JSON.stringify({
-            type: 'response.function_call_arguments.done',
-            call_id: 'call-1',
-            name: 'get_current_time',
-            arguments: '{}',
-          }))
-          serverWs.send(JSON.stringify({
-            type: 'response.done',
-            response: { id: rid, output: [{ type: 'function_call', call_id: 'call-1', name: 'get_current_time', arguments: '{}' }] },
-          }))
-          return
-        }
-        const rid = `r-${received.length}`
-        serverWs.send(JSON.stringify({ type: 'response.created', response: { id: rid } }))
-        serverWs.send(JSON.stringify({ type: 'response.text.delta', delta: '别急，' }))
-        serverWs.send(JSON.stringify({ type: 'response.text.delta', delta: '先问清费用。' }))
-        serverWs.send(JSON.stringify({ type: 'response.text.done', text: '别急，先问清费用。' }))
-        serverWs.send(JSON.stringify({
-          type: 'response.done',
-          response: { id: rid, output: [{ type: 'message' }] },
-        }))
-      }
-    })
-    void url
-  })
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
-  })
-  const port = server.address().port
-  const toolCalls = []
-  const client = new QwenRealtimeClient({
-    apiKey: 'k-test',
-    workspaceId: 'ws-demo',
-    url: `ws://127.0.0.1:${port}/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime`,
-    instructions: '你是随身老爷爷',
-    tools: [{ type: 'function', function: { name: 'get_current_time', parameters: { type: 'object', properties: {} } } }],
-    connectTimeoutMs: 4000,
-    onToolCall: async (call) => {
-      toolCalls.push(call)
-      return { ok: true, local: '12:00' }
-    },
-  })
-  const responses = []
-  client.on('response', (r) => responses.push(r))
-  try {
-    await client.connect()
-    assert.equal(client.ready, true)
-    const upd = received.find((m) => m.type === 'session.update')
-    assert.ok(upd)
-    assert.deepEqual(upd.session.modalities, ['text'])
-    assert.equal(upd.session.turn_detection.type, 'semantic_vad')
-    assert.equal(upd.session.turn_detection.interrupt_response, false)
-    assert.notEqual(upd.session.turn_detection.type, 'semantic_vad_ec')
-    assert.equal(upd.session.tools.length, 1)
-
-    assert.equal(client.appendAudioBuffer(Buffer.from([1, 2, 3, 4])), true)
-    await wait(20)
-    const audioMsg = received.find((m) => m.type === 'input_audio_buffer.append')
-    assert.equal(audioMsg.audio, Buffer.from([1, 2, 3, 4]).toString('base64'))
-
-    client.insertText('user', '你好')
-    client.createResponse({ trigger: 'ambient' })
-    await wait(50)
-    const item = received.find((m) => m.type === 'conversation.item.create')
-    assert.equal(item.item.content[0].text, '你好')
-    assert.equal(responses.at(-1).text, '别急，先问清费用。')
-    assert.equal(responses.at(-1).trigger, 'ambient')
-    assert.equal(toolCalls.length, 0)
-
-    // 工具调用：服务端下发 function_call，客户端回传 function_call_output 后再续答
-    forceToolNext = true
-    client.createResponse({ trigger: 'ambient' })
-    await wait(100)
-    assert.equal(toolCalls.length, 1)
-    assert.equal(toolCalls[0].name, 'get_current_time')
-    const outputs = received.filter((m) => m.type === 'conversation.item.create' && m.item?.type === 'function_call_output')
-    assert.equal(outputs.length, 1)
-    assert.equal(outputs[0].item.call_id, 'call-1')
-    assert.match(outputs[0].item.output, /12:00/)
-    assert.equal(received.filter((m) => m.type === 'response.create').length, 3)
-    assert.equal(responses.at(-1).text, '别急，先问清费用。')
-    assert.equal(responses.at(-1).toolFollowup, true)
-  } finally {
-    client.close()
-    await new Promise((r) => server.close(() => r()))
-  }
-})
-
 test('Social agent: preconditions, snapshot, typed routing, cue cooldown, local events, tools, consent revoke and handoff', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'walnut-social-core-'))
   let ctx
@@ -234,9 +97,9 @@ test('Social agent: preconditions, snapshot, typed routing, cue cooldown, local 
       social: {
         env: { DEEPSEEK_API_KEY: 'test-summary-key', DEEPSEEK_BASE_URL: 'https://summary.example.test' },
         fetchImpl,
-        qwen: { apiKey: 'qwen-test-key', region: 'beijing', workspaceId: 'ws-test' },
+        doubao: { apiKey: 'doubao-test-key' },
         config: { cueCooldownMs: 5000, recentTurns: 10 },
-        qwenClientFactory: (opts) => {
+        doubaoClientFactory: (opts) => {
           fake = makeFakeQwen()
           fake.sessionOptions = opts
           return fake
@@ -251,18 +114,12 @@ test('Social agent: preconditions, snapshot, typed routing, cue cooldown, local 
     assert.equal(noConsent.code, 'CONSENT_REQUIRED')
 
     ctx.walnut.store.setConsent('qwen_audio_upload', 1, true)
-    social.updateQwenConfig({ apiKey: '' })
+    social.updateDoubaoConfig({ apiKey: '' })
     const noKey = await social.setMode('tactical')
     assert.equal(noKey.ok, false)
-    assert.equal(noKey.code, 'QWEN_KEY_MISSING')
+    assert.equal(noKey.code, 'DOUBAO_KEY_MISSING')
 
-    social.updateQwenConfig({ apiKey: 'qwen-test-key', workspaceId: 'ws-test' })
-    const missingWorkspace = social.updateQwenConfig({ workspaceId: '' })
-    void missingWorkspace
-    const noWs = await social.setMode('tactical')
-    assert.equal(noWs.ok, false)
-    assert.equal(noWs.code, 'QWEN_WORKSPACE_ID_MISSING')
-    social.updateQwenConfig({ workspaceId: 'ws-test' })
+    social.updateDoubaoConfig({ apiKey: 'doubao-test-key' })
 
     // 预置：聊天摘要 + 已有社交会话与逐轮记录
     const store = ctx.walnut.store
@@ -285,7 +142,7 @@ test('Social agent: preconditions, snapshot, typed routing, cue cooldown, local 
     // 本地临时说话人编号不上传
     assert.doesNotMatch(sysInsert.text, /旁人A/)
     assert.match(fake.sessionOptions.instructions, /随身老爷爷/)
-    assert.equal(fake.sessionOptions.turnDetection, null, '主动响应改用手动分轮，不依赖服务端等停顿')
+    assert.equal(fake.sessionOptions.provider, 'doubao')
     assert.ok(fake.sessionOptions.tools.some((t) => t.function.name === 'task_dispatch'))
     assert.ok(!fake.sessionOptions.tools.some((t) => /phone|shell|terminal|pay/i.test(t.function.name)))
 
@@ -306,7 +163,7 @@ test('Social agent: preconditions, snapshot, typed routing, cue cooldown, local 
     const reply = msgs.find((m) => m.role === 'assistant' && m.meta?.agentKind === 'chat.reply')
     assert.ok(reply)
     assert.equal(reply.meta.agentId, 'social')
-    assert.equal(reply.meta.source, 'qwen_realtime')
+    assert.equal(reply.meta.source, 'doubao_realtime')
     assert.equal(deepseekCalled, false, '主动响应下不得调用聊天前台 DeepSeek')
     assert.equal(social.canHandleTypedTurns(), true)
     assert.match(social.getTypedFallbackContext(EVERYTHING_CHANNEL_ID), /报价/)
@@ -431,9 +288,9 @@ test('Social HTTP & audio WebSocket: mode API, consents, typed routing, audio fo
       events: { debounceMs: 0 },
       ambient: { mode: 'passive', maxWindowMs: 0 },
       social: {
-        qwen: { apiKey: 'qwen-http-key', region: 'beijing', workspaceId: 'ws-http' },
+        doubao: { apiKey: 'doubao-http-key' },
         env: {},
-        qwenClientFactory: (opts) => {
+        doubaoClientFactory: (opts) => {
           fake = makeFakeQwen()
           fake.sessionOptions = opts
           return fake
@@ -478,8 +335,8 @@ test('Social HTTP & audio WebSocket: mode API, consents, typed routing, audio fo
     const st = await api('/api/ambient/status')
     assert.equal(st.body.status.mode, 'tactical')
     assert.equal(st.body.status.socialSessionId, sessionId)
-    assert.equal(st.body.status.qwen.workspaceId, 'ws-http')
-    assert.equal(st.body.status.qwen.apiKeyMasked.includes('qwen-http-key'), false)
+    assert.equal(st.body.status.doubaoConfigured, true)
+    assert.equal(st.body.status.doubao.apiKeyMasked.includes('doubao-http-key'), false)
 
     // 输入框消息在主动响应下走社交前台，返回 202 且写用户消息
     const sent = await api(`/api/channels/${EVERYTHING_CHANNEL_ID}/messages`, 'POST', { text: '帮我回应一下', clientMessageId: 'm-1' })
@@ -541,10 +398,10 @@ test('Social HTTP & audio WebSocket: mode API, consents, typed routing, audio fo
     fake.emit('response', { trigger: 'ambient_pause', text: 'SILENT', toolCalls: [] })
     await wait(10)
     // 模型配置回显与测试接口（缺 Key 失败）
-    const qwenCfg = await api('/api/models/qwen/test', 'POST', { apiKey: '' })
-    assert.equal(qwenCfg.status, 400)
-    assert.equal(qwenCfg.body.ok, false)
-    assert.equal(qwenCfg.body.code, 'QWEN_KEY_MISSING')
+    const doubaoCfg = await api('/api/models/doubao/test', 'POST', { apiKey: '' })
+    assert.equal(doubaoCfg.status, 400)
+    assert.equal(doubaoCfg.body.ok, false)
+    assert.equal(doubaoCfg.body.code, 'DOUBAO_KEY_MISSING')
 
     // 调试/恢复接口
     const cur = await api('/api/social/session/current')

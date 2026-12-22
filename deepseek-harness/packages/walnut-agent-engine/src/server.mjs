@@ -515,28 +515,6 @@ export async function startWalnutServer(options = {}) {
           return sendJson(res, Number(err?.statusCode) || 400, { ok: false, code: err?.code ?? 'CONSENT_ERROR', error: err?.message ?? String(err) })
         }
       }
-      // Qwen realtime model config & connection test
-      if (req.method === 'POST' && path === '/api/models/qwen/test') {
-        const body = await readJsonBody(req).catch(() => ({}))
-        const result = await social.testQwenConnection(body ?? {})
-        return sendJson(res, result.ok ? 200 : 400, result)
-      }
-      if (req.method === 'POST' && path === '/api/models/qwen/config') {
-        const body = await readJsonBody(req)
-        const patch = body?.qwen ?? body ?? {}
-        const status = await social.applyQwenConfigUpdate({
-          ...(patch.apiKey !== undefined ? { apiKey: patch.apiKey } : {}),
-          ...(patch.region !== undefined ? { region: patch.region } : {}),
-          ...(patch.workspaceId !== undefined ? { workspaceId: patch.workspaceId } : {}),
-          ...(patch.model !== undefined ? { model: patch.model } : {}),
-          ...(patch.url !== undefined ? { url: patch.url } : {}),
-        })
-        return sendJson(res, 200, { ok: true, qwen: social.getPublicQwenConfig(), status: { ...buildAmbientStatus(), ...status } })
-      }
-      if (req.method === 'POST' && path === '/api/models/qwen/clear') {
-        const status = await social.applyQwenConfigUpdate({ apiKey: '' })
-        return sendJson(res, 200, { ok: true, qwen: social.getPublicQwenConfig(), status: { ...buildAmbientStatus(), ...status } })
-      }
       // Doubao realtime model config & connection test
       if (req.method === 'POST' && path === '/api/models/doubao/test') {
         const body = await readJsonBody(req).catch(() => ({}))
