@@ -24,6 +24,8 @@
 
 ---
 
+> 💡 **Open to Work**：作者正在寻找 **大模型应用 / AI 工程 / Personal Agent** 方向的工作机会，欢迎团队联系：[whfzgyx@gmail.com](mailto:whfzgyx@gmail.com)
+
 ## 为什么是「随身老爷爷」？
 
 **核桃 AI 想成为你兜里的「外置大脑」。**
@@ -97,3 +99,11 @@ walnut-agent/
 ```
 
 </details>
+
+---
+
+## 关于作者 & 联系我
+
+我是 Walnut Agent（核桃 AI）的作者，目前正在寻找 **LLM 应用开发 / AI 工程 / Personal Agent** 方向的工作机会。如果你对这个项目感兴趣，或者团队正在招人，欢迎直接邮件联系：
+
+- **Email**：[whfzgyx@gmail.com](mailto:whfzgyx@gmail.com)
